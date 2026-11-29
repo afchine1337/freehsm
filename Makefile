@@ -1083,6 +1083,10 @@ tests/test_public_session: tests/test_public_session.c libfreehsm.so
 tests/test_set_pin: tests/test_set_pin.c libfreehsm.so
 	$(CC) $(CFLAGS) -o $@ $< -ldl
 
+# Concurrent C_SetPIN from the same old PIN: one succeeds (#46).
+tests/test_set_pin_race: tests/test_set_pin_race.c libfreehsm.so
+	$(CC) $(CFLAGS) -pthread -o $@ $< -ldl
+
 # AES-GCM decryption in parts: the tag is held back, then verified (#35).
 tests/test_gcm_multipart_decrypt: tests/test_gcm_multipart_decrypt.c libfreehsm.so
 	$(CC) $(CFLAGS) -o $@ $< -ldl
@@ -1495,6 +1499,7 @@ TEST_BINS = \
 	tests/test_private_attr \
 	tests/test_public_session \
 	tests/test_set_pin \
+	tests/test_set_pin_race \
 	tests/test_gcm_multipart_decrypt \
 	tests/test_single_part_after_update \
 	tests/test_usage_defaults \
@@ -1720,6 +1725,8 @@ tests: $(TEST_BINS) tools/fhsm-token tools/fhsm-csr tools/fhsm-ca tools/fhsm-sig
 		$(TEST_LD) ./tests/test_public_session
 	FHSM_INTEGRITY_ALLOW_UNSIGNED=1 FHSM_TOKENS_DIR=$$(mktemp -d) OPENSSL_CONF=/dev/null \
 		$(TEST_LD) ./tests/test_set_pin
+	FHSM_INTEGRITY_ALLOW_UNSIGNED=1 FHSM_TOKENS_DIR=$$(mktemp -d) OPENSSL_CONF=/dev/null \
+		$(TEST_LD) ./tests/test_set_pin_race
 	FHSM_INTEGRITY_ALLOW_UNSIGNED=1 FHSM_TOKENS_DIR=$$(mktemp -d) OPENSSL_CONF=/dev/null \
 		$(TEST_LD) ./tests/test_gcm_multipart_decrypt
 	FHSM_INTEGRITY_ALLOW_UNSIGNED=1 FHSM_TOKENS_DIR=$$(mktemp -d) OPENSSL_CONF=/dev/null \

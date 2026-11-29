@@ -1806,13 +1806,26 @@ again:
  * that moved mid-session fail an operation on a token that is legitimately
  * open, and buy nothing -- the caller reaching this point has already proved
  * PIN knowledge, which is all §5.6 asks of them. */
+/* The salt, nonce and wrapped DEK of a role: what a PIN opens. C_SetPIN
+ * keeps the one it verified the old PIN against, to install the new PIN only
+ * over that one (#46). */
+#define WRAP_SNAP_LEN (16 + 12 + DEK_LEN + 16)
+
+static void wrap_snapshot(const fhsm_token_t *t, fhsm_role_t role, uint8_t *out) {
+    memcpy(out,      (role == FHSM_ROLE_SO) ? t->salt_so       : t->salt_user,       16);
+    memcpy(out + 16, (role == FHSM_ROLE_SO) ? t->so_wrap_nonce : t->user_wrap_nonce, 12);
+    memcpy(out + 28, (role == FHSM_ROLE_SO) ? t->so_wrap_ct    : t->user_wrap_ct,    DEK_LEN + 16);
+}
+
 /* The body of fhsm_token_verify_pin. When `dek_out` is not NULL and the PIN
  * verifies, the unwrapped DEK is copied there (DEK_LEN bytes, the caller's
  * secure memory) -- what C_SetPIN needs to wrap it again under the new PIN
- * when nobody is logged in and the live DEK is gone. */
+ * when nobody is logged in and the live DEK is gone. When `wrap_out` is not
+ * NULL, the wrap the PIN opened is copied there (WRAP_SNAP_LEN bytes), read
+ * under the same hold of t->mu as the check. */
 static fhsm_rv_t token_verify_pin_dek(fhsm_token_t *t, fhsm_role_t role,
                                       const char *pin, size_t pin_len,
-                                      uint8_t *dek_out) {
+                                      uint8_t *dek_out, uint8_t *wrap_out) {
     if (!t || !pin) return FHSM_RV_ARGUMENTS_BAD;
     if (role != FHSM_ROLE_SO && role != FHSM_ROLE_USER)
         return FHSM_RV_ARGUMENTS_BAD;
@@ -1868,6 +1881,7 @@ again: ;   /* a label must precede a statement, not the declaration below */
     fhsm_zeroize(kek, sizeof(kek));
     int verified = (dec_rv == FHSM_RV_OK && pt_len == DEK_LEN);
     if (verified && dek_out) memcpy(dek_out, scratch, DEK_LEN);
+    if (verified && wrap_out) wrap_snapshot(t, role, wrap_out);
     fhsm_zeroize(scratch, DEK_LEN);
     fhsm_secure_free(scratch);
 
@@ -1888,7 +1902,7 @@ again: ;   /* a label must precede a statement, not the declaration below */
 
 fhsm_rv_t fhsm_token_verify_pin(fhsm_token_t *t, fhsm_role_t role,
                                  const char *pin, size_t pin_len) {
-    return token_verify_pin_dek(t, role, pin, pin_len, NULL);
+    return token_verify_pin_dek(t, role, pin, pin_len, NULL, NULL);
 }
 
 /* PKCS#11 v3.2 §5.6.8 (C_Logout): "When C_Logout successfully executes, any
@@ -2064,6 +2078,16 @@ out:
  *
  * A wrong old PIN counts as a failed attempt and is throttled, as in
  * fhsm_token_verify_pin: C_SetPIN is not a PIN oracle.
+ *
+ * The check and the install are two holds of t->mu, with the RNG and, for
+ * a caller that lost the race, the other call's PBKDF2 between them. Calls
+ * from the same old PIN in several sessions each found it, and each
+ * installed its own: all answered CKR_OK, and only the last PIN worked. A
+ * PIN rotation could be undone by whoever held the old PIN (#46). The wrap
+ * the old PIN opened is now kept, and the new one is installed only over
+ * it: a call that finds another PIN in place is CKR_PIN_INCORRECT, as it
+ * would be after the other in any serial order. It does not count as a
+ * failed attempt: the caller did know the PIN that was current.
  * ----------------------------------------------------------------------- */
 fhsm_rv_t fhsm_token_set_pin(fhsm_token_t *t, fhsm_role_t role,
                               const char *old_pin, const char *new_pin) {
@@ -2079,10 +2103,12 @@ fhsm_rv_t fhsm_token_set_pin(fhsm_token_t *t, fhsm_role_t role,
 
     uint8_t *dek = fhsm_secure_zalloc(DEK_LEN);
     if (!dek) return FHSM_RV_HOST_MEMORY;
+    uint8_t verified_wrap[WRAP_SNAP_LEN], current_wrap[WRAP_SNAP_LEN];
 
     /* Step 1 : the old PIN. old_pin really is a C string here: it arrived
      * through fhsm_copy_to_cstr in C_SetPIN. */
-    fhsm_rv_t rv = token_verify_pin_dek(t, role, old_pin, strlen(old_pin), dek);
+    fhsm_rv_t rv = token_verify_pin_dek(t, role, old_pin, strlen(old_pin), dek,
+                                        verified_wrap);
     if (rv != FHSM_RV_OK) {
         fhsm_zeroize(dek, DEK_LEN);
         fhsm_secure_free(dek);
@@ -2101,6 +2127,13 @@ fhsm_rv_t fhsm_token_set_pin(fhsm_token_t *t, fhsm_role_t role,
      * DEK is live, the one just unwrapped must still be it. */
     if (t->dek_live && t->dek && fhsm_ct_memcmp(t->dek, dek, DEK_LEN) != 0) {
         rv = FHSM_RV_FUNCTION_FAILED;
+        goto out;
+    }
+    /* And the PIN verified must still be the PIN in place: another C_SetPIN
+     * from the same old PIN may have installed its own since (#46). */
+    wrap_snapshot(t, role, current_wrap);
+    if (memcmp(current_wrap, verified_wrap, WRAP_SNAP_LEN) != 0) {
+        rv = FHSM_RV_PIN_INCORRECT;
         goto out;
     }
     rv = fhsm_pbkdf2(FHSM_HASH_SHA256,
@@ -2132,6 +2165,8 @@ out:
     fhsm_zeroize(new_ct, sizeof(new_ct));
     fhsm_zeroize(dek, DEK_LEN);
     fhsm_secure_free(dek);
+    fhsm_zeroize(verified_wrap, sizeof verified_wrap);
+    fhsm_zeroize(current_wrap, sizeof current_wrap);
     (void)fhsm_audit_event(FHSM_EV_SET_PIN, -1, -1, role, rv, FHSM_AUDIT_END);
     return rv;
 }

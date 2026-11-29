@@ -145,6 +145,19 @@ project adheres to [Semantic Versioning](https://semver.org/).
   describes. It is refused where NIST's rules apply, and left out of the
   `nist-approved-only` build, as `CKM_EXTRACT_KEY_FROM_KEY` is. The
   concatenations stay.
+* **Concurrent `C_SetPIN` calls from the same old PIN could all succeed**
+  (#46). The old PIN was checked under one hold of the token mutex and the
+  new one installed under another. Several threads of one process, each
+  with the current PIN, could all find it, all install their own PIN and
+  all be told `CKR_OK`; only the last one stored worked, and every caller's
+  audit event said OK. A PIN rotation meant to revoke a leaked PIN could be
+  undone by whoever held it, by calling at the same moment. The wrap the
+  old PIN opened is now kept, and the new PIN is installed only over it: a
+  call that finds another PIN in place is `CKR_PIN_INCORRECT`, as in any
+  serial order of the calls. The user PIN, from a public session or the
+  user's, and the SO PIN. The token file was never left inconsistent.
+  Present since 2.8.0 (#36). Reported by Alexandre Laroche.
+  `tests/test_set_pin_race.c`.
 
 ## [2.8.0] --- 2026-11-22
 
