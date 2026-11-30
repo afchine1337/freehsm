@@ -233,6 +233,26 @@ part `C_DigestUpdate` had taken, and `CKA_KEY_GEN_MECHANISM`, which took a
 new token format -- and secp256k1 and brainpool public keys refused by
 `C_CreateObject` on curves the module generates on (#39). In v2.8.0.
 
+**#41 to #43, #46 to #48** — his retest of v2.8.0. Two are advisories:
+`C_DeriveKey` took a key named in a mechanism parameter whatever its
+`CKA_ALLOWED_MECHANISMS` said (#47, GHSA-4prj-44j8-656c), and a derivation
+could cut a protected key short, so that an HMAC recovered it a byte at a
+time (#48, GHSA-376j-37f4-x496). With them, concurrent `C_SetPIN` calls
+from the same old PIN that all succeeded (#46), a ChaCha20 64-bit counter
+one block short (#41), DSA keys that could not be imported (#42), and the
+key rules of the IKE derivations (#43). In v2.9.0.
+
+---
+
+## Jakub Jelen (`Jakuje`)
+
+**#40** — a pull request that gives the module's OpenSSL calls a library
+context of their own. With pkcs11-provider configured for FreeHSM, decoding
+a stored key picked pkcs11-provider's key management, the key went back
+into the token, and the calls nested until `CKR_HOST_MEMORY`. **#45** —
+public objects could not be created before `C_Login`, which pkcs11-provider
+needs for the keys an application hands it. In v2.9.0.
+
 ---
 
 ## How this project treats reports

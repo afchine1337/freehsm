@@ -5,7 +5,18 @@ All notable changes to FreeHSM C are documented in this file.
 The format follows [Keep a Changelog](https://keepachangelog.com/), and the
 project adheres to [Semantic Versioning](https://semver.org/).
 
-## [Unreleased]
+## [2.9.0] --- 2026-12-01
+
+*Minor, with security fixes. Alexandre Laroche's retest of 2.8.0 (#41 to
+#43, #46 to #48): a secret key could be recovered through derivations that
+ignored the `CKA_ALLOWED_MECHANISMS` of a key named in their parameter
+(GHSA-4prj-44j8-656c) or cut a protected key short
+(GHSA-376j-37f4-x496), and concurrent `C_SetPIN` calls from the same old
+PIN could all succeed. `CKM_XOR_BASE_AND_DATA` is no longer approved.
+Public session objects can be made without a login (#45), and a private
+key asked `CKA_PRIVATE=FALSE` is public outside strict mode. DSA and DH
+keys can be imported. The module's OpenSSL calls run in a library context
+of their own (#40, contributed by Jakub Jelen).*
 
 ### Added
 * **Public session objects without a login** (#45). PKCS#11 v3.2 §5.6 gives
@@ -119,7 +130,8 @@ project adheres to [Semantic Versioning](https://semver.org/).
   a logged-in user recovered the key, sensitive and unextractable as it
   was. Each of these keys is now refused `CKR_MECHANISM_INVALID` when its
   list leaves the mechanism out, as the base key is. Present since 2.2.0.
-  Reported by Alexandre Laroche. `tests/test_derive_aux_allowed.c`.
+  Reported by Alexandre Laroche. GHSA-4prj-44j8-656c.
+  `tests/test_derive_aux_allowed.c`.
 * **A protected key could be cut short by a derivation, and recovered a
   byte at a time** (#48). `CKM_XOR_BASE_AND_DATA` makes a key as long as its
   data, `CKM_EXTRACT_KEY_FROM_KEY` as long as the template asks, and
@@ -138,7 +150,7 @@ project adheres to [Semantic Versioning](https://semver.org/).
   application that cuts a sensitive SKEYID_e to its cipher's length is
   refused too; the mechanism is not approved and was refused in strict mode
   already. Present since 2.2.0 (XOR), 2.8.0 (the other two). Reported by
-  Alexandre Laroche. `tests/test_derive_cut.c`.
+  Alexandre Laroche. GHSA-376j-37f4-x496. `tests/test_derive_cut.c`.
 * **`CKM_XOR_BASE_AND_DATA` is no longer approved** (#48). It was listed
   approved and taken in strict mode, where the cut above worked too; XOR
   with data is no key derivation SP 800-56C, SP 800-108 or SP 800-135

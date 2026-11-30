@@ -638,18 +638,136 @@ and fixed the same day; released on 2026-11-11.
 
 ---
 
+## `C_DeriveKey` ignored `CKA_ALLOWED_MECHANISMS` on a parameter's keys (2026-12-01)
+
+**Advisory:** [GHSA-4prj-44j8-656c](https://github.com/afchine1337/freehsm/security/advisories/GHSA-4prj-44j8-656c)
+· Moderate · CWE-863
+
+**A logged-in session could recover a secret key with `CKA_DERIVE=TRUE`
+whose `CKA_ALLOWED_MECHANISMS` left `CKM_CONCATENATE_BASE_AND_KEY` out,
+sensitive and unextractable as it was.** Affects v2.2.0 to v2.8.0, in both
+profiles. Fixed in v2.9.0.
+
+**Cause.** PKCS#11 v3.2 §4.9 limits the mechanisms a key is used with.
+`C_DeriveKey` checked the list on the base key only. The second key of
+`CKM_CONCATENATE_BASE_AND_KEY`, the `hSaltKey` of `CKM_HKDF_DERIVE` and
+`CKM_HKDF_DATA`, and the keys named by the four IKE derivations are used
+with the mechanism as much as the base key is, and were taken whatever
+their list said.
+
+**Conditions.** A session logged in as the user, and a secret key with
+`CKA_DERIVE=TRUE`, which is FALSE by default for keys this module generates
+or imports.
+
+**Effect.** The key, refused as a base key, was taken as the second key of a
+concatenation onto a 16-byte base of known value. The result was cut with
+`CKM_XOR_BASE_AND_DATA` to one unknown byte at a time, and an HMAC under
+each cut key matched against 256 guesses: an AES-256 key restricted to
+`CKM_AES_GCM` came back in 33 derivations. Before v2.6.0 the concatenated
+key could be read directly (GHSA-4x45-2v79-28cj). The HKDF salt key and
+the IKE keys go through an HMAC; no disclosure was found there, but they
+too were used with a mechanism their list left out.
+
+**Fixed.** Each key a parameter names is checked against the mechanism
+where it is read, and refused `CKR_MECHANISM_INVALID` when its list leaves
+the mechanism out, as the base key is. The cut used in the second step is
+fixed separately (below). `tests/test_derive_aux_allowed.c`.
+
+**If you ran an affected version.**
+
+- If something other than your own application could log in to the token,
+  and the token holds secret keys with `CKA_DERIVE=TRUE` kept from the
+  concatenation only by `CKA_ALLOWED_MECHANISMS`, treat them as exposed and
+  replace them.
+- The module does not change `CKA_DERIVE` on an existing key, so a key
+  created with it TRUE is protected only by upgrading.
+
+**Found by** Alexandre Laroche, in a public report (#47) with conformance
+tests.
+
+**Timeline.** Present since v2.2.0, which introduced the concatenation and
+`CKA_ALLOWED_MECHANISMS`. Reported on 2026-11-27; fixed on main the same
+day; released on 2026-12-01.
+
+---
+
+## A protected key cut short by a derivation and recovered a byte at a time (2026-12-01)
+
+**Advisory:** [GHSA-376j-37f4-x496](https://github.com/afchine1337/freehsm/security/advisories/GHSA-376j-37f4-x496)
+· Moderate · CWE-200
+
+**A logged-in session could recover a sensitive or unextractable secret key
+with `CKA_DERIVE=TRUE`, one byte per derivation.** Affects v2.6.0 to
+v2.8.0, in both profiles, strict mode and the `nist-approved-only` build
+included. Fixed in v2.9.0.
+
+**Cause.** Three derivations copy a base key's bytes into a key of a length
+the caller chooses: `CKM_XOR_BASE_AND_DATA` (as long as its data),
+`CKM_EXTRACT_KEY_FROM_KEY` (as long as the template asks, since v2.8.0) and
+`CKM_IKE1_EXTENDED_DERIVE` without `hKeygxy` (SKEYID_e cut to the length
+asked, since v2.8.0). From a protected base, each gave a key holding the
+base's first bytes. That key keeps the base's protection, so its value
+cannot be read, but it can sign.
+
+**Conditions.** A session logged in as the user, and a secret key with
+`CKA_DERIVE=TRUE`. `CKA_SENSITIVE`, `CKA_EXTRACTABLE`,
+`CKA_ALWAYS_SENSITIVE` and `CKA_NEVER_EXTRACTABLE` did not stop it. Keys with
+`CKA_DERIVE=FALSE`, and private keys, are not reachable.
+`CKM_XOR_BASE_AND_DATA` was listed as approved, so strict mode did not stop
+it either.
+
+**Effect.** An HMAC under a key whose bytes are all known but the last
+leaves 256 guesses for that byte. A 32-byte generic secret came back in 32
+derivations, and any secret key type, an AES-256 key for one, in 33 by
+first appending it to a known base with `CKM_CONCATENATE_BASE_AND_KEY`.
+This is the attack J. Clulow described in 2003 ("On the Security of
+PKCS #11", CHES 2003). Up to v2.5.1 the derived key could be read directly
+(GHSA-4x45-2v79-28cj).
+
+**Fixed.** A derivation that copies a protected key's bytes into a shorter
+key is refused `CKR_KEY_FUNCTION_NOT_PERMITTED`, on all three paths. The
+output is compared with the base's own length: a floor on the length would
+be reached with the known bytes a concatenation puts in front. As long or
+longer is taken, and a key in the clear is cut as before.
+`CKM_XOR_BASE_AND_DATA` is no longer approved: it is refused where NIST's
+rules apply and left out of the `nist-approved-only` build.
+`tests/test_derive_cut.c`.
+
+**If you ran an affected version.**
+
+- If something other than your own application could log in to the token,
+  and the token holds secret keys with `CKA_DERIVE=TRUE`, treat them as
+  exposed and replace them, unless their `CKA_ALLOWED_MECHANISMS` left out
+  `CKM_XOR_BASE_AND_DATA`, `CKM_EXTRACT_KEY_FROM_KEY`,
+  `CKM_CONCATENATE_BASE_AND_KEY` and `CKM_IKE1_EXTENDED_DERIVE`. Even then,
+  before v2.9.0 that list was not read on a concatenation's second key
+  (above).
+- An IKEv1 application that cuts a sensitive SKEYID_e to its cipher's
+  length is refused after the upgrade.
+
+**Found by** Alexandre Laroche, in a public report (#48) with conformance
+tests.
+
+**Timeline.** The cut and the HMAC oracle reach a protected key since
+v2.6.0, when derived keys began to inherit their base's protection; before,
+the value read directly. Reported on 2026-11-27; fixed on main the same
+day; released on 2026-12-01.
+
+---
+
 ## Supported versions
 
 | Version | Supported |
 |---|---|
-| `2.8.0` | ✅ — supported, active development |
-| `2.7.0` | ✅ — supported; no known vulnerability, upgrade for the conformance fixes |
-| `2.6.1` | ⚠️ — **affected by the private data object disclosure**; upgrade to v2.7.0 |
-| `2.6.0` | ⚠️ — affected by the private data object disclosure and **the unextractable-key wrapping**; upgrade to v2.7.0 |
-| `2.5.1` | ⚠️ — affected by the above and **the concatenation/XOR key disclosure**; after a `C_Logout` it does not enforce a public key's `CKA_ALLOWED_MECHANISMS` (low); upgrade to v2.7.0 |
-| `2.2.0` – `2.5.0` | ⚠️ — affected by the above, **the wrong-PIN object-store defect** and the `C_InitToken` check; upgrade to v2.7.0 |
-| `2.1.x` | ⚠️ — affected by the private data object disclosure, the unextractable-key wrapping, the wrong-PIN defect, the `C_InitToken` check and the `C_DecryptFinal` out-of-bounds write; upgrade to v2.7.0 |
-| `2.0.x` | ⚠️ — affected by the above, and by the `C_UnwrapKey` stack overflow; upgrade to v2.7.0 |
+| `2.9.0` | ✅ — supported, active development |
+| `2.8.0` | ⚠️ — **affected by the two derivation disclosures** and the concurrent `C_SetPIN`; upgrade to v2.9.0 |
+| `2.7.0` | ⚠️ — **affected by the two derivation disclosures**; upgrade to v2.9.0 |
+| `2.6.1` | ⚠️ — affected by the derivation disclosures and **the private data object disclosure**; upgrade to v2.9.0 |
+| `2.6.0` | ⚠️ — affected by the derivation disclosures, the private data object disclosure and **the unextractable-key wrapping**; upgrade to v2.9.0 |
+| `2.5.1` | ⚠️ — affected by the above and **the concatenation/XOR key disclosure**; after a `C_Logout` it does not enforce a public key's `CKA_ALLOWED_MECHANISMS` (low); upgrade to v2.9.0 |
+| `2.2.0` – `2.5.0` | ⚠️ — affected by the above, **the wrong-PIN object-store defect** and the `C_InitToken` check; upgrade to v2.9.0 |
+| `2.1.x` | ⚠️ — affected by the private data object disclosure, the unextractable-key wrapping, the wrong-PIN defect, the `C_InitToken` check and the `C_DecryptFinal` out-of-bounds write; upgrade to v2.9.0 |
+| `2.0.x` | ⚠️ — affected by the above, and by the `C_UnwrapKey` stack overflow; upgrade to v2.9.0 |
 | `1.5.x` – `1.6.x` | ⚠️ — affected by all of them; no backports planned, upgrade |
 | `1.4.0` | ❌ — **published unsigned** (see above); unusable as shipped, do not work around it |
 | `1.1.x` – `1.3.x` | ❌ — end of life. Affected by the `C_DecryptFinal` write, and all `1.1.x` additionally by the integrity self-test defect |
