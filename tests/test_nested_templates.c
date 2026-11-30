@@ -103,15 +103,22 @@ static CK_BYTE  g_yes = 1, g_no = 0;
 static const CK_BYTE g_val[16] = { 1,2,3,4,5,6,7,8,9,10,11,12,13,14,15,16 };
 
 /* The key that carries the policy: it wraps, unwraps and derives, and names
- * one template that objects created through it must match. */
-static CK_RV make_policy_key(CK_SESSION_HANDLE s, CK_ULONG which_tmpl,
-                             CK_ATTRIBUTE *nested, CK_ULONG nested_bytes,
-                             CK_OBJECT_HANDLE *out)
+ * one template that objects created through it must match.
+ *
+ * Of the type and length asked. The derive sections need a generic secret:
+ * CKM_CONCATENATE_BASE_AND_DATA refuses an AES base with
+ * CKR_KEY_TYPE_INCONSISTENT, and with an AES policy key both of them skipped
+ * every check behind an `if` that never held. Eight bytes of base and eight
+ * of data make the sixteen new_key_template asks for. */
+static CK_RV make_policy_key_kt(CK_SESSION_HANDLE s, CK_ULONG which_tmpl,
+                                CK_ATTRIBUTE *nested, CK_ULONG nested_bytes,
+                                CK_ULONG *kt, CK_ULONG vlen,
+                                CK_OBJECT_HANDLE *out)
 {
     CK_ATTRIBUTE t[] = {
         { CKA_CLASS,       &g_klass, sizeof g_klass },
-        { CKA_KEY_TYPE,    &g_aes,   sizeof g_aes },
-        { CKA_VALUE,       (void*)g_val, sizeof g_val },
+        { CKA_KEY_TYPE,    kt,       sizeof *kt },
+        { CKA_VALUE,       (void*)g_val, vlen },
         { CKA_TOKEN,       &g_no,  1 },
         { CKA_SENSITIVE,   &g_no,  1 },
         { CKA_EXTRACTABLE, &g_yes, 1 },
@@ -122,6 +129,14 @@ static CK_RV make_policy_key(CK_SESSION_HANDLE s, CK_ULONG which_tmpl,
     };
     *out = 0;
     return C_CreateObject(s, t, sizeof t / sizeof t[0], out);
+}
+
+static CK_RV make_policy_key(CK_SESSION_HANDLE s, CK_ULONG which_tmpl,
+                             CK_ATTRIBUTE *nested, CK_ULONG nested_bytes,
+                             CK_OBJECT_HANDLE *out)
+{
+    return make_policy_key_kt(s, which_tmpl, nested, nested_bytes,
+                              &g_aes, sizeof g_val, out);
 }
 
 /* A template for the object being created, with whichever label is asked for. */
@@ -247,10 +262,11 @@ int main(void)
     /* ---------------- CKA_DERIVE_TEMPLATE ---------------- */
     {
         CK_OBJECT_HANDLE kd = 0;
-        ok(make_policy_key(s, CKA_DERIVE_TEMPLATE, nested, sizeof nested, &kd) == CKR_OK,
+        ok(make_policy_key_kt(s, CKA_DERIVE_TEMPLATE, nested, sizeof nested,
+                              &g_gen, 8, &kd) == CKR_OK,
            "a key carrying CKA_DERIVE_TEMPLATE is accepted at creation");
 
-        CK_BYTE data[16] = { 9 };
+        CK_BYTE data[8] = { 9 };
         CK_KEY_DERIVATION_STRING_DATA sd = { data, sizeof data };
         CK_MECHANISM dm = { CKM_CONCATENATE_BASE_AND_DATA, &sd, sizeof sd };
         CK_ATTRIBUTE nt[8]; CK_ULONG nc;
@@ -258,15 +274,12 @@ int main(void)
 
         nc = new_key_template(nt, ALLOWED, CKK_GENERIC_SECRET);
         CK_RV rv = C_DeriveKey(s, &dm, kd, nt, nc, &out);
-        if (rv != CKR_OK) {
-            printf("  (CKM_CONCATENATE_BASE_AND_DATA unavailable: 0x%lx)\n", rv);
-        } else {
-            ok(1, "  a matching template derives");
-            out = 0;
-            nc = new_key_template(nt, DENIED, CKK_GENERIC_SECRET);
-            ok(C_DeriveKey(s, &dm, kd, nt, nc, &out) == CKR_TEMPLATE_INCONSISTENT,
-               "  a violating label is CKR_TEMPLATE_INCONSISTENT");
-        }
+        if (rv != CKR_OK) printf("  (C_DeriveKey answered 0x%lx)\n", rv);
+        ok(rv == CKR_OK, "  a matching template derives");
+        out = 0;
+        nc = new_key_template(nt, DENIED, CKK_GENERIC_SECRET);
+        ok(C_DeriveKey(s, &dm, kd, nt, nc, &out) == CKR_TEMPLATE_INCONSISTENT,
+           "  a violating label is CKR_TEMPLATE_INCONSISTENT");
     }
 
     /* ---------------- CKA_WRAP_TEMPLATE ---------------- */
@@ -365,7 +378,9 @@ int main(void)
         }
         CK_MECHANISM kwmech = { CKM_AES_KEY_WRAP, NULL, 0 };
         CK_BYTE wrapped[64]; CK_ULONG wl = sizeof wrapped;
-        if (C_WrapKey(s, &kwmech, kw_copy, src, wrapped, &wl) == CKR_OK) {
+        CK_RV wr = C_WrapKey(s, &kwmech, kw_copy, src, wrapped, &wl);
+        ok(wr == CKR_OK, "  the copy wraps a key to unwrap");
+        if (wr == CKR_OK) {
             CK_ATTRIBUTE nt[8]; CK_ULONG nc;
             CK_OBJECT_HANDLE out = 0;
 
@@ -382,7 +397,8 @@ int main(void)
 
         /* 2. Copying a key with CKA_DERIVE_TEMPLATE */
         CK_OBJECT_HANDLE kd = 0, kd_copy = 0;
-        if (make_policy_key(s, CKA_DERIVE_TEMPLATE, nested, sizeof nested, &kd) != CKR_OK) {
+        if (make_policy_key_kt(s, CKA_DERIVE_TEMPLATE, nested, sizeof nested,
+                               &g_gen, 8, &kd) != CKR_OK) {
             fprintf(stderr, "policy key derive\n"); return 2;
         }
         ok(C_CopyObject(s, kd, ctmpl, 1, &kd_copy) == CKR_OK && kd_copy != 0,
@@ -393,19 +409,18 @@ int main(void)
            && qd.ulValueLen == sizeof(CK_ATTRIBUTE),
            "  copied key reports CKA_DERIVE_TEMPLATE with size of 1 attribute");
 
-        CK_BYTE data[16] = { 9 };
+        CK_BYTE data[8] = { 9 };
         CK_KEY_DERIVATION_STRING_DATA sd = { data, sizeof data };
         CK_MECHANISM dm = { CKM_CONCATENATE_BASE_AND_DATA, &sd, sizeof sd };
         CK_ATTRIBUTE dnt[8]; CK_ULONG dnc;
         CK_OBJECT_HANDLE dout = 0;
         dnc = new_key_template(dnt, ALLOWED, CKK_GENERIC_SECRET);
-        if (C_DeriveKey(s, &dm, kd_copy, dnt, dnc, &dout) == CKR_OK) {
-            ok(1, "  copied derive key allows matching template");
-            dout = 0;
-            dnc = new_key_template(dnt, DENIED, CKK_GENERIC_SECRET);
-            ok(C_DeriveKey(s, &dm, kd_copy, dnt, dnc, &dout) == CKR_TEMPLATE_INCONSISTENT,
-               "  copied derive key refuses violating template");
-        }
+        ok(C_DeriveKey(s, &dm, kd_copy, dnt, dnc, &dout) == CKR_OK,
+           "  copied derive key allows matching template");
+        dout = 0;
+        dnc = new_key_template(dnt, DENIED, CKK_GENERIC_SECRET);
+        ok(C_DeriveKey(s, &dm, kd_copy, dnt, dnc, &dout) == CKR_TEMPLATE_INCONSISTENT,
+           "  copied derive key refuses violating template");
 
         /* 3. Copying a key with CKA_WRAP_TEMPLATE */
         CK_OBJECT_HANDLE kwrap = 0, kwrap_copy = 0;
@@ -423,8 +438,10 @@ int main(void)
         CK_OBJECT_HANDLE good = 0, bad = 0;
         CK_ATTRIBUTE gt[] = { { CKA_CLASS, &g_klass, sizeof g_klass }, { CKA_KEY_TYPE, &g_aes, sizeof g_aes }, { CKA_VALUE, (void*)g_val, sizeof g_val }, { CKA_TOKEN, &g_no, 1 }, { CKA_SENSITIVE, &g_no, 1 }, { CKA_EXTRACTABLE, &g_yes, 1 }, { CKA_LABEL, (void*)ALLOWED, (CK_ULONG)strlen(ALLOWED) } };
         CK_ATTRIBUTE bt[] = { { CKA_CLASS, &g_klass, sizeof g_klass }, { CKA_KEY_TYPE, &g_aes, sizeof g_aes }, { CKA_VALUE, (void*)g_val, sizeof g_val }, { CKA_TOKEN, &g_no, 1 }, { CKA_SENSITIVE, &g_no, 1 }, { CKA_EXTRACTABLE, &g_yes, 1 }, { CKA_LABEL, (void*)DENIED, (CK_ULONG)strlen(DENIED) } };
-        if (C_CreateObject(s, gt, sizeof gt / sizeof gt[0], &good) == CKR_OK
-            && C_CreateObject(s, bt, sizeof bt / sizeof bt[0], &bad) == CKR_OK) {
+        int targets = C_CreateObject(s, gt, sizeof gt / sizeof gt[0], &good) == CKR_OK
+                      && C_CreateObject(s, bt, sizeof bt / sizeof bt[0], &bad) == CKR_OK;
+        ok(targets, "  two keys to wrap are created");
+        if (targets) {
             CK_BYTE outbuf[64]; CK_ULONG outl = sizeof outbuf;
             ok(C_WrapKey(s, &kwmech, kwrap_copy, good, outbuf, &outl) == CKR_OK,
                "  copied wrapping key wraps matching target");
@@ -432,6 +449,39 @@ int main(void)
             ok(C_WrapKey(s, &kwmech, kwrap_copy, bad, outbuf, &outl) == CKR_TEMPLATE_INCONSISTENT,
                "  copied wrapping key refuses non-matching target");
         }
+
+        /* 4. The advisory's case. An unwrap template demanding
+         * CKA_EXTRACTABLE=FALSE keeps a key unwrapped with it inside the
+         * token. A copy that lost the template unwrapped the same blob as an
+         * extractable key, which any key of the caller's could then wrap out.
+         * CKA_SENSITIVE=TRUE was never lost this way -- it also sets a bit in
+         * the first flags byte, which a copy keeps -- so this is the entry
+         * that shows the defect. */
+        CK_ATTRIBUTE xnested[1] = { { CKA_EXTRACTABLE, &g_no, 1 } };
+        CK_OBJECT_HANDLE kx = 0, kx_copy = 0;
+        ok(make_policy_key(s, CKA_UNWRAP_TEMPLATE, xnested, sizeof xnested, &kx) == CKR_OK,
+           "a key whose unwrap template asks CKA_EXTRACTABLE=FALSE");
+        ok(C_CopyObject(s, kx, ctmpl, 1, &kx_copy) == CKR_OK && kx_copy != 0,
+           "  is copied");
+        CK_BYTE xw[64]; CK_ULONG xwl = sizeof xw;
+        ok(C_WrapKey(s, &kwmech, kx, src, xw, &xwl) == CKR_OK,
+           "  and wraps a key");
+        CK_ULONG xlen = 16;
+        CK_ATTRIBUTE xt[] = {
+            { CKA_CLASS, &g_klass, sizeof g_klass },
+            { CKA_KEY_TYPE, &g_aes, sizeof g_aes },
+            { CKA_VALUE_LEN, &xlen, sizeof xlen },
+            { CKA_TOKEN, &g_no, 1 },
+            { CKA_EXTRACTABLE, &g_yes, 1 },
+        };
+        CK_OBJECT_HANDLE xo = 0;
+        ok(C_UnwrapKey(s, &kwmech, kx_copy, xw, xwl, xt, 5, &xo)
+           == CKR_TEMPLATE_INCONSISTENT,
+           "  the copy refuses to unwrap it extractable");
+        xo = 0;
+        xt[4].pValue = &g_no;
+        ok(C_UnwrapKey(s, &kwmech, kx_copy, xw, xwl, xt, 5, &xo) == CKR_OK,
+           "  and unwraps it unextractable");
     }
 
     /* A key with no nested template is unrestricted, which is every key

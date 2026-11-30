@@ -4716,8 +4716,14 @@ static CK_RV fhsm_check_nested_tmpl(fhsm_token_t *t, CK_OBJECT_HANDLE hKey,
 
     fhsm_policy_attr_t ent[FHSM_POLICY_ATTR_MAX];
     uint8_t cnt = (uint8_t)FHSM_POLICY_ATTR_MAX;
-    if (fhsm_token_object_get_tmpl(t, (uint32_t)hKey, which, ent, &cnt) != FHSM_RV_OK)
-        return FHSM_RV_OK;
+    /* The key says it has a policy. If the policy cannot be read, the answer
+     * is a refusal, not "no policy": this returned CKR_OK, and a copy that
+     * carried the presence bit without the template (#44) was taken as
+     * unrestricted through exactly this kind of gap. An empty template is
+     * still a template, and still accepts everything; that is what its
+     * creator asked for. */
+    { fhsm_rv_t gr = fhsm_token_object_get_tmpl(t, (uint32_t)hKey, which, ent, &cnt);
+      if (gr != FHSM_RV_OK) return gr; }
     for (uint8_t k = 0; k < cnt; ++k) {
         long i = find_attr(tmpl, n, ent[k].type);
         if (i < 0) return CKR_TEMPLATE_INCONSISTENT;       /* omitted */
@@ -4788,9 +4794,10 @@ static CK_RV fhsm_check_wrap_tmpl(fhsm_token_t *t, CK_OBJECT_HANDLE hWrapping,
     if (!(f2 & FHSM_OBJF2_HAS_WRAP_TMPL)) return FHSM_RV_OK;
     fhsm_policy_attr_t ent[FHSM_POLICY_ATTR_MAX];
     uint8_t cnt = (uint8_t)FHSM_POLICY_ATTR_MAX;
-    if (fhsm_token_object_get_tmpl(t, (uint32_t)hWrapping, FHSM_TMPL_WRAP,
-                                    ent, &cnt) != FHSM_RV_OK)
-        return FHSM_RV_OK;
+    /* Refused when unreadable, as in fhsm_check_nested_tmpl. */
+    { fhsm_rv_t gr = fhsm_token_object_get_tmpl(t, (uint32_t)hWrapping, FHSM_TMPL_WRAP,
+                                                 ent, &cnt);
+      if (gr != FHSM_RV_OK) return gr; }
     for (uint8_t k = 0; k < cnt; ++k) {
         uint8_t got[FHSM_POLICY_VALUE_MAX];
         long gl = fhsm_read_obj_attr(t, hKey, ent[k].type, got, sizeof got);
