@@ -10,7 +10,8 @@ found two ways to recover a secret key through `C_DeriveKey`: a key named
 in a mechanism parameter was used whatever its `CKA_ALLOWED_MECHANISMS`
 said, and a protected key could be cut short and then recovered a byte at
 a time with an HMAC. Both are fixed, with an advisory each. So is a race in
-`C_SetPIN`. Public session objects can now be made without a login, which
+`C_SetPIN`. Jakub Jelen found, and fixed, a third: a copy of a key lost the
+nested templates that bound its source (#44). Public session objects can now be made without a login, which
 pkcs11-provider needs (#45), and a private key asked `CKA_PRIVATE=FALSE` is
 public outside strict mode. DSA and DH keys can be imported. The module's
 OpenSSL calls run in a library context of their own, contributed by Jakub
@@ -31,7 +32,7 @@ Jelen (#40).
 - **A private key created with `CKA_PRIVATE=FALSE` is a public object**,
   outside strict mode. It was private whatever the template said.
 
-Two security advisories accompany this release; `SECURITY.md` has them.
+Three security advisories accompany this release; `SECURITY.md` has them.
 
 ---
 
@@ -80,6 +81,24 @@ If something other than your own application could log in to the token and
 the token holds secret keys with `CKA_DERIVE=TRUE`, treat them as exposed
 and replace them. The module does not change `CKA_DERIVE` on an existing
 key, so such a key is protected only by upgrading.
+
+## Copies and their policy (#44)
+
+**GHSA-7f5w-rrv2-g6gr.** `C_CopyObject` copied the flags saying a key carried
+`CKA_WRAP_TEMPLATE`, `CKA_UNWRAP_TEMPLATE` or `CKA_DERIVE_TEMPLATE`, but
+not the templates. A key whose template read back empty was taken as
+unrestricted, so the copy wrapped, unwrapped and derived whatever the
+source's templates said. An unwrapping key whose template demanded
+`CKA_EXTRACTABLE=FALSE` was copied, and the copy unwrapped the same blob as
+an extractable key. Affects v2.2.0 to v2.8.0. `CKA_ALLOWED_MECHANISMS` was
+lost the same way, and there the copy refused every mechanism.
+
+A copy now keeps all four, and a key whose template cannot be read is
+refused rather than taken as unrestricted. Found and fixed by Jakub Jelen,
+from adding FreeHSM to pkcs11-provider's test suite. If something other
+than your own application could copy such a key, treat what its template
+protected as exposed. `CKA_COPYABLE=FALSE`, which `C_SetAttributeValue` can
+set and not unset, closes the path on an affected version.
 
 ## `C_SetPIN` from the same old PIN (#46)
 
@@ -149,6 +168,9 @@ raw x before, with `CKR_OK`, and could not be used.
   parameter key without `CKA_DERIVE`: `CKR_OK`, where it was
   `CKR_KEY_FUNCTION_NOT_PERMITTED`.
 - The losing `C_SetPIN` of concurrent calls: `CKR_PIN_INCORRECT`.
+- A copy of a key with a nested template: bound by it. A copy of a key
+  with `CKA_ALLOWED_MECHANISMS`: limited to the list, where it refused
+  every mechanism.
 - Public session objects before a login: `CKR_OK`.
 - DSA and DH key import: `CKR_OK`, where it was
   `CKR_TEMPLATE_INCONSISTENT`; a DH private key with x out of range:
@@ -163,7 +185,8 @@ New: `tests/test_derive_aux_allowed.c`, `tests/test_derive_cut.c`,
 `tests/test_public_session.c`, `tests/test_app_context.c`. Extended:
 `tests/test_dsa.c`, `tests/test_dh_pkcs.c`, `tests/test_dh_x942.c`,
 `tests/test_chacha20_poly1305.c`, `tests/test_ike_prf.c`,
-`tests/test_extract_pub_from_priv.c`, `tests/test_key_history.c`.
+`tests/test_extract_pub_from_priv.c`, `tests/test_key_history.c`,
+`tests/test_allowed_mechanisms.c`, `tests/test_nested_templates.c`.
 
 `make tests` in both profiles, green.
 

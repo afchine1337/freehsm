@@ -251,7 +251,11 @@ context of their own. With pkcs11-provider configured for FreeHSM, decoding
 a stored key picked pkcs11-provider's key management, the key went back
 into the token, and the calls nested until `CKR_HOST_MEMORY`. **#45** —
 public objects could not be created before `C_Login`, which pkcs11-provider
-needs for the keys an application hands it. In v2.9.0.
+needs for the keys an application hands it. **#44** — a pull request, from
+adding FreeHSM to pkcs11-provider's test suite: `C_CopyObject` kept the
+flags saying a key had `CKA_ALLOWED_MECHANISMS` and nested templates, but
+not the lists themselves, so a copy refused every mechanism and was bound by
+none of its source's templates (GHSA-7f5w-rrv2-g6gr). In v2.9.0.
 
 ---
 

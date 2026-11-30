@@ -755,15 +755,63 @@ day; released on 2026-12-01.
 
 ---
 
+## `C_CopyObject` dropped a key's nested templates (2026-12-01)
+
+**Advisory:** [GHSA-7f5w-rrv2-g6gr](https://github.com/afchine1337/freehsm/security/advisories/GHSA-7f5w-rrv2-g6gr)
+· Moderate · CWE-863
+
+**A copy of a key carrying `CKA_WRAP_TEMPLATE`, `CKA_UNWRAP_TEMPLATE` or
+`CKA_DERIVE_TEMPLATE` was not bound by it.** Affects v2.2.0 to v2.8.0, in
+both profiles. Fixed in v2.9.0.
+
+**Cause.** The three templates are stored in the object record since
+v2.2.0, with a presence bit each in the object's second flags byte.
+`C_CopyObject` copied the flags byte but not the templates, and
+`fhsm_check_nested_tmpl` read the bit, found no entries and accepted every
+template.
+
+**Conditions.** A session that can reach the key, and `CKA_COPYABLE=TRUE`,
+the default.
+
+**Effect.** The copy wrapped any key whatever the source's
+`CKA_WRAP_TEMPLATE`, and unwrapped or derived into any attributes whatever
+its `CKA_UNWRAP_TEMPLATE` or `CKA_DERIVE_TEMPLATE`. An unwrapping key whose
+template demanded `CKA_EXTRACTABLE=FALSE` was copied, the copy unwrapped
+the same blob as an extractable key, and any key of the caller's could wrap
+it out. The `CKA_SENSITIVE=TRUE` entry of an unwrap template was not lost:
+it also sets a bit of the first flags byte, which a copy keeps.
+
+**Fixed.** A copy keeps its source's three templates and its
+`CKA_ALLOWED_MECHANISMS`, and a key whose template cannot be read is refused
+rather than taken as unrestricted. `tests/test_nested_templates.c`.
+
+**If you ran an affected version.**
+
+- If something other than your own application could reach a key carrying
+  a nested template and copy it, treat what that template protected as
+  exposed: the keys it would have kept unextractable or sensitive, and the
+  keys it would have kept from being wrapped.
+- `CKA_COPYABLE` can be set to FALSE on an existing key with
+  `C_SetAttributeValue`, and not back; that closes the path on an affected
+  version.
+
+**Found by** Jakub Jelen, while adding FreeHSM to pkcs11-provider's test
+suite, who sent the fix with it (#44).
+
+**Timeline.** Present since v2.2.0. Reported with the fix on 2026-11-25;
+merged on 2026-11-30; released on 2026-12-01.
+
+---
+
 ## Supported versions
 
 | Version | Supported |
 |---|---|
 | `2.9.0` | ✅ — supported, active development |
-| `2.8.0` | ⚠️ — **affected by the two derivation disclosures** and the concurrent `C_SetPIN`; upgrade to v2.9.0 |
-| `2.7.0` | ⚠️ — **affected by the two derivation disclosures**; upgrade to v2.9.0 |
-| `2.6.1` | ⚠️ — affected by the derivation disclosures and **the private data object disclosure**; upgrade to v2.9.0 |
-| `2.6.0` | ⚠️ — affected by the derivation disclosures, the private data object disclosure and **the unextractable-key wrapping**; upgrade to v2.9.0 |
+| `2.8.0` | ⚠️ — **affected by the two derivation disclosures, the copied-template loss** and the concurrent `C_SetPIN`; upgrade to v2.9.0 |
+| `2.7.0` | ⚠️ — **affected by the two derivation disclosures and the copied-template loss**; upgrade to v2.9.0 |
+| `2.6.1` | ⚠️ — affected by the derivation disclosures, the copied-template loss and **the private data object disclosure**; upgrade to v2.9.0 |
+| `2.6.0` | ⚠️ — affected by the above and **the unextractable-key wrapping**; upgrade to v2.9.0 |
 | `2.5.1` | ⚠️ — affected by the above and **the concatenation/XOR key disclosure**; after a `C_Logout` it does not enforce a public key's `CKA_ALLOWED_MECHANISMS` (low); upgrade to v2.9.0 |
 | `2.2.0` – `2.5.0` | ⚠️ — affected by the above, **the wrong-PIN object-store defect** and the `C_InitToken` check; upgrade to v2.9.0 |
 | `2.1.x` | ⚠️ — affected by the private data object disclosure, the unextractable-key wrapping, the wrong-PIN defect, the `C_InitToken` check and the `C_DecryptFinal` out-of-bounds write; upgrade to v2.9.0 |

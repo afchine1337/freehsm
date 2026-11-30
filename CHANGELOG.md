@@ -12,7 +12,9 @@ project adheres to [Semantic Versioning](https://semver.org/).
 ignored the `CKA_ALLOWED_MECHANISMS` of a key named in their parameter
 (GHSA-4prj-44j8-656c) or cut a protected key short
 (GHSA-376j-37f4-x496), and concurrent `C_SetPIN` calls from the same old
-PIN could all succeed. `CKM_XOR_BASE_AND_DATA` is no longer approved.
+PIN could all succeed. A copy of a key lost its nested templates and so
+their protection (GHSA-7f5w-rrv2-g6gr), found by Jakub Jelen with pkcs11-provider's
+test suite (#44). `CKM_XOR_BASE_AND_DATA` is no longer approved.
 Public session objects can be made without a login (#45), and a private
 key asked `CKA_PRIVATE=FALSE` is public outside strict mode. DSA and DH
 keys can be imported. The module's OpenSSL calls run in a library context
@@ -74,6 +76,14 @@ of their own (#40, contributed by Jakub Jelen).*
   `tests/test_dh_pkcs.c`, `tests/test_dh_x942.c`.
 
 ### Fixed
+* **A copy of a key keeps its `CKA_ALLOWED_MECHANISMS`** (#44). It kept the
+  flag saying the source had a list, not the list, so the copy refused
+  every mechanism. Contributed by Jakub Jelen.
+  `tests/test_allowed_mechanisms.c`.
+* **The checks of `CKA_DERIVE_TEMPLATE` in `tests/test_nested_templates.c`
+  run.** They derived from an AES key, which
+  `CKM_CONCATENATE_BASE_AND_DATA` refuses, and skipped on the refusal
+  without failing, since 2.8.0's key type checks.
 * **X9.42 DH keys work in a signed module.** With the providers a signed
   module loads (fips and base), OpenSSL has no decoder for an X9.42 DH key,
   and the stored key read back as a legacy one whose parameters could not be
@@ -157,6 +167,19 @@ of their own (#40, contributed by Jakub Jelen).*
   describes. It is refused where NIST's rules apply, and left out of the
   `nist-approved-only` build, as `CKM_EXTRACT_KEY_FROM_KEY` is. The
   concatenations stay.
+* **`C_CopyObject` dropped a key's nested templates** (#44). A copy kept
+  the flags saying its source carried `CKA_WRAP_TEMPLATE`,
+  `CKA_UNWRAP_TEMPLATE` or `CKA_DERIVE_TEMPLATE`, but not the templates, and
+  a key whose template read back empty was taken as unrestricted. The copy
+  wrapped any key, and unwrapped or derived into any attributes, whatever
+  the source required: an unwrapping key whose template demanded
+  `CKA_EXTRACTABLE=FALSE` was copied, and the copy unwrapped the same blob
+  as an extractable key. A `CKA_SENSITIVE=TRUE` entry of an unwrap template
+  was kept, through a bit of the first flags byte. A copy now keeps its
+  source's three templates, and a key whose template cannot be read is
+  refused rather than taken as unrestricted. Present since 2.2.0.
+  Reported, with the fix, by Jakub Jelen. GHSA-7f5w-rrv2-g6gr.
+  `tests/test_nested_templates.c`.
 * **Concurrent `C_SetPIN` calls from the same old PIN could all succeed**
   (#46). The old PIN was checked under one hold of the token mutex and the
   new one installed under another. Several threads of one process, each

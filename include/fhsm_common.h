@@ -149,7 +149,8 @@ extern "C" {
  *
  * 2.9.0, MINOR: security fixes (C_DeriveKey ignored CKA_ALLOWED_MECHANISMS
  * on the keys a parameter names; a protected key could be cut short by a
- * derivation and recovered a byte at a time; concurrent C_SetPIN calls) and
+ * derivation and recovered a byte at a time; a copy lost its source's
+ * nested templates; concurrent C_SetPIN calls) and
  * new capabilities: public session objects without a login, a private key
  * asked CKA_PRIVATE=FALSE made public, DSA and DH key import. A derivation
  * that shortens a protected key is refused, CKM_XOR_BASE_AND_DATA leaves the
