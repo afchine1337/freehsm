@@ -177,7 +177,22 @@ jobs:
           # length). The two left are listed in
           # tests/pkcs11_check_known_failures.txt: the CTS variant detection
           # (mingulov/pkcs11-check#89) and Camellia-CTR nonces (#92).
-          /opt/p11check/bin/pip install --quiet 'pkcs11-check==0.3.0' 'pytest<9.2'
+          #
+          # 0.3.0 -> 0.3.2 on 2026-11-30, the same way:
+          #
+          #   nist  passed 62988 · fail 0     all  passed 84465 · fail 1
+          #
+          # The five known failures of 0.3.0 (#89, #92 to #95) are fixed
+          # upstream and removed. The one left is the harness's:
+          # test_xor_short_default_1byte_recovery reads a sensitive child's
+          # value to learn its length (mingulov/pkcs11-check#114). Two files,
+          # test_nested_template_enforcement_extended.py and
+          # test_remaining_gaps.py, crash with SIGSEGV in both profiles: the
+          # harness fills the buffer of a CKA_*_TEMPLATE read with a pattern,
+          # so the nested pValue pointers are that pattern, and the module
+          # writes through them (mingulov/pkcs11-check#113). Crashes are not
+          # gated; the report shows them.
+          /opt/p11check/bin/pip install --quiet 'pkcs11-check==0.3.2' 'pytest<9.2'
           ln -sf /opt/p11check/bin/pkcs11-check /usr/local/bin/pkcs11-check
           ln -sf /opt/p11check/bin/pkcs11-check-report /usr/local/bin/pkcs11-check-report
           pkcs11-check version
@@ -195,7 +210,7 @@ jobs:
         uses: actions/cache@v6
         with:
           path: /root/.local/share/pkcs11-check/data
-          key: p11check-data-0.3.0
+          key: p11check-data-0.3.2
 
       - name: Fetch third-party vectors
         if: env.FULL_CORPUS == '1'
@@ -332,7 +347,7 @@ jobs:
           apt-get install -y -qq opensc python3-pip python3-venv
           python3 -m venv /opt/p11check
           # Same pins as the job above; see the note there before changing them.
-          /opt/p11check/bin/pip install --quiet 'pkcs11-check==0.3.0' 'pytest<9.2'
+          /opt/p11check/bin/pip install --quiet 'pkcs11-check==0.3.2' 'pytest<9.2'
           ln -sf /opt/p11check/bin/pkcs11-check /usr/local/bin/pkcs11-check
           ln -sf /opt/p11check/bin/pkcs11-check-report /usr/local/bin/pkcs11-check-report
           pkcs11-check version
@@ -342,7 +357,7 @@ jobs:
         uses: actions/cache@v6
         with:
           path: /root/.local/share/pkcs11-check/data
-          key: p11check-data-0.3.0
+          key: p11check-data-0.3.2
 
       - name: Fetch third-party vectors
         if: env.FULL_CORPUS == '1'

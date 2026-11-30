@@ -118,7 +118,10 @@ jobs:
           # tree of that day: 457 conform, 30 not in ref, 0 divergent. The
           # conform count grew with the mechanisms of 2.8.0, not with the
           # reference.
-          /tmp/p11spec/bin/pip install --quiet 'pkcs11-check==0.3.0'
+          #
+          # 0.3.0 -> 0.3.2 on 2026-11-30: 530 conform, 30 not in ref,
+          # 0 divergent, the growth again from the tree.
+          /tmp/p11spec/bin/pip install --quiet 'pkcs11-check==0.3.2'
           # Locate types_std.py without importing it: the module uses
           # `from typing import Self` (3.11+) and importing it would tie this
           # step to the runner's Python version. We only need to read the file.

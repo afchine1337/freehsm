@@ -19,6 +19,8 @@
 # signed module (reports/pkcs11-check-nist-0.2.3, reports/pkcs11-check-all-0.2.3).
 # Moved to 0.3.0 on 2026-11-21, after runs by hand with an unsigned module
 # (reports/pkcs11-check-nist-0.3.0b, reports/pkcs11-check-all-0.3.0).
+# Moved to 0.3.2 on 2026-11-30, the same way (reports/pkcs11-check-nist-0.3.2,
+# reports/pkcs11-check-all-0.3.2).
 #
 # The three 0.2.3 entries -- the PKCS#1 v1.5 structured oracle and the two
 # C_AsyncGetID probes -- were removed on 2026-11-22. In the full-corpus runs
@@ -29,46 +31,18 @@
 # corpus it runs on push.
 # ===========================================================================
 
-# 0.3.0: the CKM_AES_CTS variant detection imports its probe key with
-# C_CreateObject in a session that is not logged in. The module answers
-# CKR_USER_NOT_LOGGED_IN, the detection fails, and the 7,499 CTS vectors are
-# skipped. The harness's to change: mingulov/pkcs11-check#89.
-*  pkcs11_check/testcases/acvp/aes/test_cts.py::test_cts_variant_detected
+# Removed on 2026-11-30 with the move to 0.3.2, fixed upstream in 0.3.1 and
+# passing in both profiles: the CTS variant detection (#89; the detection
+# still runs logged out and the 7,499 vectors are still skipped, but the test
+# no longer fails), Camellia-CTR nonces (#92), the Montgomery import (#93),
+# the X9.31 oracle (#94) and the fixed-width RSA components (#95).
 
-# 0.3.0: encrypts twice with the same all-zero counter block, only
-# ulCounterBits differing (32, then 64), and expects two ciphertexts. Over
-# two blocks the counter never wraps, so any correct CTR gives one.
-# mingulov/pkcs11-check#92. Camellia runs only where a provider other than
-# the FIPS one serves it, so this fails in the unsigned job, not the gated one.
-all-mechanisms  pkcs11_check/testcases/test_camellia.py::TestCamelliaCTR::test_camellia_ctr_different_nonces
-
-# 0.3.0, signed jobs only: imports an X25519 private key without asking
-# whether the module serves Montgomery curves. The FIPS provider has no
-# X25519, so the module lists no Montgomery mechanism and answers
-# CKR_CURVE_NOT_SUPPORTED, which the test does not count as a refusal. The
-# unsigned runs, where the default provider serves X25519, pass it.
-# Upstream: mingulov/pkcs11-check#93.
-*  pkcs11_check/testcases/test_object.py::TestAttributeValueEncodings::test_private_ec_family_value_raw_known_material[montgomery]
-
-# 0.3.0: the X9.31 oracle opens the signature as s^e mod n and checks the
-# block. X9.31 signs min(s, n - s), as OpenSSL's RSA_X931_PADDING does, and a
-# verifier takes n minus the result when its last nibble is not 0xC; the
-# oracle does not, so it refuses every signature where s > n/2, about half
-# of them. The module's own verification and tests/test_rsa_x931.c accept
-# both. Each test fails or passes by chance, so the gate's "did not fail"
-# notice for these two means nothing. mingulov/pkcs11-check#94. X9.31 is
-# offered only where a provider other than the FIPS one serves RSA, so in
-# the unsigned job.
-all-mechanisms  pkcs11_check/testcases/test_rsa_extended.py::TestRSAX931::test_sign_verify_sha1
-all-mechanisms  pkcs11_check/testcases/test_rsa_extended.py::TestRSAX931::test_sign_verify_sha256
-
-
-# 0.3.0: imports a fresh RSA-2048 key and expects each CRT component back at
-# a fixed width (d at 256 bytes; dmp1, dmq1 and iqmp at 128). These are Big
-# integers, and the module returns the minimal encoding (BN_num_bytes), so
-# the test fails whenever one of the four has a leading zero byte: about one
-# run in 64. Seen on 2026-11-22 (CKA_EXPONENT_1) and 2026-11-24 on 5e4a78b53
-# (CKA_PRIVATE_EXPONENT, signed nist-approved-only), passing on the runs
-# around both. The gate's "did not fail" notice for it means nothing.
-# mingulov/pkcs11-check#95.
-*  pkcs11_check/testcases/test_sensitivity.py::TestProtectedComponentMatrix::test_unsealed_components_readable[rsa-import-unsealed]
+# 0.3.2: the control leg of the 1-byte recovery oracle derives with
+# CKM_XOR_BASE_AND_DATA from a readable base, omitting the key type and the
+# length, then reads the child's CKA_VALUE to check it is one byte. The child
+# template does not say CKA_SENSITIVE, the token's default for a secret key
+# is TRUE, so the value is unavailable; the test counts that as a length of
+# -1 and fails where its sibling shapes skip. The child is one byte
+# (CKA_VALUE_LEN 1). mingulov/pkcs11-check#114. XOR is not offered in the
+# nist-approved-only build since #48.
+all-mechanisms  pkcs11_check/testcases/test_misc_kdf.py::TestByteRecoveryOracle::test_xor_short_default_1byte_recovery
