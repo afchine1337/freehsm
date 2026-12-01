@@ -300,6 +300,14 @@ static void test_generate(CK_SESSION_HANDLE s)
     }
 
     {
+        CK_MECHANISM x = { CKM_X9_42_DH_PARAMETER_GEN, NULL, 0 };
+        CK_ULONG pb = 1024;
+        CK_ATTRIBUTE t[] = { { CKA_TOKEN, &g_no, 1 }, { CKA_PRIME_BITS, &pb, sizeof pb } };
+        CK_OBJECT_HANDLE y = 0;
+        ok(C_GenerateKey(s, &x, t, 2, &y) == CKR_TEMPLATE_INCOMPLETE,
+           "X9.42 without CKA_SUBPRIME_BITS: CKR_TEMPLATE_INCOMPLETE, no default");
+    }
+    {
         CK_MECHANISM m = { CKM_DSA_PARAMETER_GEN, NULL, 0 };
         CK_ULONG bits = 1000, two = 2048;
         CK_BYTE one[1] = { 5 };
