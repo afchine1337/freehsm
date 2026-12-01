@@ -328,6 +328,17 @@ FHSM_EXPORT CK_RV C_VerifyInit(CK_SESSION_HANDLE hSession,
 FHSM_EXPORT CK_RV C_Verify(CK_SESSION_HANDLE hSession,
                             unsigned char *pData, CK_ULONG ulDataLen,
                             unsigned char *pSignature, CK_ULONG ulSignatureLen);
+/* Signatures with data recovery (§5.13.5-6, §5.15.5-6). */
+FHSM_EXPORT CK_RV C_SignRecoverInit(CK_SESSION_HANDLE hSession,
+                                     CK_MECHANISM *pMechanism, CK_OBJECT_HANDLE hKey);
+FHSM_EXPORT CK_RV C_SignRecover(CK_SESSION_HANDLE hSession,
+                                 unsigned char *pData, CK_ULONG ulDataLen,
+                                 unsigned char *pSignature, CK_ULONG *pulSignatureLen);
+FHSM_EXPORT CK_RV C_VerifyRecoverInit(CK_SESSION_HANDLE hSession,
+                                       CK_MECHANISM *pMechanism, CK_OBJECT_HANDLE hKey);
+FHSM_EXPORT CK_RV C_VerifyRecover(CK_SESSION_HANDLE hSession,
+                                   unsigned char *pSignature, CK_ULONG ulSignatureLen,
+                                   unsigned char *pData, CK_ULONG *pulDataLen);
 /* PKCS#11 v3.2: the signature at Init, the data after (§5.15.7-10). */
 FHSM_EXPORT CK_RV C_VerifySignatureInit(CK_SESSION_HANDLE hSession,
                                          CK_MECHANISM *pMechanism, CK_OBJECT_HANDLE hKey,
@@ -2393,6 +2404,10 @@ CK_RV C_GetMechanismInfo(CK_SLOT_ID slotID, CK_ULONG type, CK_VOID_PTR pInfo) {
     if (type == 0x00001087UL /* CKM_AES_GCM */ || type == 0x00001088UL /* CKM_AES_CCM */
         || type == 0x00004021UL /* CKM_CHACHA20_POLY1305 */)
         info->flags |= 0x00000002UL | 0x00000004UL | 0x00000020UL;
+    /* CKM_RSA_PKCS and CKM_RSA_X_509 sign and verify with recovery
+     * (CKF_SIGN_RECOVER, CKF_VERIFY_RECOVER). */
+    if (type == 0x00000001UL || type == 0x00000003UL)
+        info->flags |= 0x00001000UL | 0x00004000UL;
     /* And every mechanism that signs or verifies, single and multipart
      * (CKF_MESSAGE_SIGN, CKF_MESSAGE_VERIFY, CKF_MULTI_MESSAGE), but
      * CKM_AES_GMAC, whose required parameter carries a pointer
@@ -2608,13 +2623,12 @@ CK_RV C_SetPIN(CK_SESSION_HANDLE hSession,
 #define CKA_UNWRAP_ATTR     0x00000107UL
 #define CKA_SIGN_ATTR       0x00000108UL
 #define CKA_VERIFY_ATTR     0x0000010AUL
-/* The two the table forgot. This module implements neither recover
- * operation, and it never will -- C_SignRecover is a signature scheme whose
- * message is recovered from the signature, which nothing here does. But
- * "not supported" and "I do not know this attribute" are different answers,
- * and PKCS#11 defines both attributes for every key object. Returning
- * CKR_ATTRIBUTE_TYPE_INVALID tells a caller asking about capabilities that
- * the question was malformed; CK_FALSE tells it the truth.
+/* The two the table forgot. PKCS#11 defines both for every key object,
+ * and they were answered CK_FALSE, since neither recover operation was
+ * implemented. Since 2.10.0 C_SignRecover and C_VerifyRecover are, for RSA,
+ * and the attributes are stored (FHSM_OBJF3_SIGN_RECOVER,
+ * FHSM_OBJF3_VERIFY_RECOVER): FALSE unless a template or C_SetAttributeValue
+ * makes them TRUE.
  *
  * Found by OpenSC's pkcs11-tool, which prints a warning for each -- a third
  * party enumerating a key noticed what seven wired attributes and two
@@ -2771,6 +2785,12 @@ static fhsm_msg_t g_msg_enc[FHSM_MAX_SESSIONS];
 static fhsm_msg_t g_msg_dec[FHSM_MAX_SESSIONS];
 static fhsm_msg_t g_msg_sig[FHSM_MAX_SESSIONS];
 static fhsm_msg_t g_msg_ver[FHSM_MAX_SESSIONS];
+
+/* C_SignRecoverInit and C_VerifyRecoverInit: the operation's mechanism and
+ * key, one of each per session. */
+typedef struct { int active; CK_ULONG mech; CK_OBJECT_HANDLE key; } fhsm_recover_t;
+static fhsm_recover_t g_sr[FHSM_MAX_SESSIONS];
+static fhsm_recover_t g_vr[FHSM_MAX_SESSIONS];
 
 /* End the open multipart message, if any; the process stays. */
 static void msg_end_message(fhsm_msg_t *m) {
@@ -4004,6 +4024,12 @@ static fhsm_rv_t fhsm_obj_add(fhsm_token_t *t, CK_SESSION_HANDLE hSession,
      * through, and the value the template's must match is the one stored. */
     { CK_RV kr = fhsm_tmpl_check_value(tmpl, n, cls, kt, value, value_len, &f3);
       if (kr != FHSM_RV_OK) return (fhsm_rv_t)kr; }
+    /* CKA_SIGN_RECOVER on a private key, CKA_VERIFY_RECOVER on a public one:
+     * FALSE unless asked. */
+    if (cls == CKO_PRIVATE_KEY && tmpl_bbool(tmpl, n, CKA_SIGN_RECOVER_ATTR, 0))
+        f3 |= FHSM_OBJF3_SIGN_RECOVER;
+    if (cls == CKO_PUBLIC_KEY && tmpl_bbool(tmpl, n, CKA_VERIFY_RECOVER_ATTR, 0))
+        f3 |= FHSM_OBJF3_VERIFY_RECOVER;
     return fhsm_token_object_add_ex(t, cls, kt, label, value, value_len,
                                     id, id_len, flags, f3, owner, out_handle);
 }
@@ -12466,8 +12492,13 @@ CK_RV C_GetAttributeValue(CK_SESSION_HANDLE hSession, CK_OBJECT_HANDLE hObject,
              * operation, which is a capability statement, not a reason to
              * reject the question. */
             case CKA_SIGN_RECOVER_ATTR:
-            case CKA_VERIFY_RECOVER_ATTR:
-                bval = 0; src = &bval; src_len = 1; break;
+            case CKA_VERIFY_RECOVER_ATTR: {
+                uint8_t f3 = 0;
+                (void)fhsm_token_object_get_flags3(t, (uint32_t)hObject, &f3);
+                const uint8_t bit = pTemplate[i].type == CKA_SIGN_RECOVER_ATTR
+                                  ? FHSM_OBJF3_SIGN_RECOVER : FHSM_OBJF3_VERIFY_RECOVER;
+                bval = (f3 & bit) ? 1 : 0; src = &bval; src_len = 1; break;
+            }
             /* Date attributes : empty (unset) by default. A zero-length
              * value is the PKCS#11 encoding for "no date". */
             /* Dates and CKA_APPLICATION used to answer empty for every
@@ -12710,6 +12741,7 @@ CK_RV C_SetAttributeValue(CK_SESSION_HANDLE hSession,
     uint8_t f2_new = f2_now;
     int f2_touched = 0;
     int kcv_destroy = 0;
+    uint8_t rec_set = 0, rec_clear = 0;     /* FHSM_OBJF3_*_RECOVER */
     /* The class decides whether the object has dates at all. */
     uint32_t obj_class = 0, obj_kt = 0;
     (void)fhsm_token_object_get(t, (uint32_t)hObject, NULL, NULL, &obj_class, &obj_kt);
@@ -12838,6 +12870,20 @@ CK_RV C_SetAttributeValue(CK_SESSION_HANDLE hSession,
                     return 0x00000012UL;             /* CKR_ATTRIBUTE_TYPE_INVALID */
                 { CK_RV cr = fhsm_object_id_check(a); if (cr != FHSM_RV_OK) return cr; }
                 break;
+            case CKA_SIGN_RECOVER_ATTR:
+            case CKA_VERIFY_RECOVER_ATTR: {
+                /* Modifiable on a private key and a public key respectively
+                 * (§4.10, §4.9), either way. */
+                const int sr = a->type == CKA_SIGN_RECOVER_ATTR;
+                if (obj_class != (sr ? CKO_PRIVATE_KEY : CKO_PUBLIC_KEY))
+                    return 0x00000012UL;             /* CKR_ATTRIBUTE_TYPE_INVALID */
+                if (a->ulValueLen != 1 || !a->pValue)
+                    return FHSM_RV_ATTRIBUTE_VALUE_INVALID;
+                const uint8_t bit = sr ? FHSM_OBJF3_SIGN_RECOVER : FHSM_OBJF3_VERIFY_RECOVER;
+                if (*(const uint8_t *)a->pValue) { rec_set |= bit; rec_clear &= (uint8_t)~bit; }
+                else                             { rec_clear |= bit; rec_set &= (uint8_t)~bit; }
+                break;
+            }
             case CKA_CHECK_VALUE_ATTR:
                 /* §4.11: "C_SetAttributeValue may be used to destroy the
                  * attribute, by supplying no-value". A value is the key's to
@@ -12957,12 +13003,13 @@ CK_RV C_SetAttributeValue(CK_SESSION_HANDLE hSession,
         fhsm_rv_t r = fhsm_token_object_set_flags2(t, (uint32_t)hObject, f2_new);
         if (r != FHSM_RV_OK) return r;
     }
-    if (kcv_destroy) {
+    if (kcv_destroy || rec_set || rec_clear) {
         uint8_t f3 = 0;
         fhsm_rv_t r = fhsm_token_object_get_flags3(t, (uint32_t)hObject, &f3);
-        if (r == FHSM_RV_OK && !(f3 & FHSM_OBJF3_NO_CHECK_VALUE))
-            r = fhsm_token_object_set_flags3(t, (uint32_t)hObject,
-                                             (uint8_t)(f3 | FHSM_OBJF3_NO_CHECK_VALUE));
+        uint8_t nf3 = (uint8_t)((f3 | rec_set) & (uint8_t)~rec_clear);
+        if (kcv_destroy) nf3 |= FHSM_OBJF3_NO_CHECK_VALUE;
+        if (r == FHSM_RV_OK && nf3 != f3)
+            r = fhsm_token_object_set_flags3(t, (uint32_t)hObject, nf3);
         if (r != FHSM_RV_OK) return r;
     }
     if (sd || ed || ap) {
@@ -13203,6 +13250,16 @@ CK_RV C_CopyObject(CK_SESSION_HANDLE hSession, CK_OBJECT_HANDLE hObject,
                     return 0x00000012UL;             /* CKR_ATTRIBUTE_TYPE_INVALID */
                 { CK_RV cr = fhsm_object_id_check(a); if (cr != FHSM_RV_OK) return cr; }
                 break;
+            case CKA_SIGN_RECOVER_ATTR:
+            case CKA_VERIFY_RECOVER_ATTR:
+                /* Modifiable, so a copy may change them; applied to copy_f3
+                 * below. */
+                if (src_class != (a->type == CKA_SIGN_RECOVER_ATTR ? CKO_PRIVATE_KEY
+                                                                     : CKO_PUBLIC_KEY))
+                    return 0x00000012UL;             /* CKR_ATTRIBUTE_TYPE_INVALID */
+                if (a->ulValueLen != 1 || !a->pValue)
+                    return FHSM_RV_ATTRIBUTE_VALUE_INVALID;
+                break;
             case CKA_CHECK_VALUE_ATTR: {
                 /* As in a creation template (§4.11): the copy's value is the
                  * source's, so a given check value must be its own, and an
@@ -13261,6 +13318,15 @@ CK_RV C_CopyObject(CK_SESSION_HANDLE hSession, CK_OBJECT_HANDLE hObject,
       if (ki >= 0) {
           if (pTemplate[ki].ulValueLen == 0) copy_f3 |= FHSM_OBJF3_NO_CHECK_VALUE;
           else copy_f3 &= (uint8_t)~FHSM_OBJF3_NO_CHECK_VALUE;
+      } }
+    { static const struct { CK_ULONG a; uint8_t bit; } rb[2] = {
+          { CKA_SIGN_RECOVER_ATTR, FHSM_OBJF3_SIGN_RECOVER },
+          { CKA_VERIFY_RECOVER_ATTR, FHSM_OBJF3_VERIFY_RECOVER } };
+      for (int q = 0; q < 2; ++q) {
+          long ri = find_attr(pTemplate, ulCount, rb[q].a);
+          if (ri < 0) continue;
+          if (*(const uint8_t *)pTemplate[ri].pValue) copy_f3 |= rb[q].bit;
+          else copy_f3 &= (uint8_t)~rb[q].bit;
       } }
 
     /* Persist the new object, a session object from the start when it is
@@ -14251,6 +14317,8 @@ static void fhsm_session_ops_reset(CK_SESSION_HANDLE h) {
     msg_clear(&g_msg_dec[h]);
     msg_clear(&g_msg_sig[h]);
     msg_clear(&g_msg_ver[h]);
+    memset(&g_sr[h], 0, sizeof g_sr[h]);
+    memset(&g_vr[h], 0, sizeof g_vr[h]);
     memset(&g_oaep_enc[h], 0, sizeof(g_oaep_enc[h]));
     memset(&g_oaep_dec[h], 0, sizeof(g_oaep_dec[h]));
     if (h < sizeof(g_finds) / sizeof(g_finds[0]))
@@ -19329,6 +19397,165 @@ CK_RV C_VerifyFinal(CK_SESSION_HANDLE hSession, unsigned char *pSig,
  * C_VerifySignatureUpdate. A C_VerifySignature after an Update is refused,
  * as C_Verify refuses one, and ends it too.
  * ------------------------------------------------------------------------- */
+/* ---------------------------------------------------------------------------
+ * C_SignRecoverInit / C_SignRecover / C_VerifyRecoverInit / C_VerifyRecover
+ * (PKCS#11 v3.2 §5.13.5-6, §5.15.5-6): signatures from which the data is
+ * recovered, for CKM_RSA_PKCS (PKCS #1 v1.5 block type 1 over the data, at
+ * most k - 11 bytes) and CKM_RSA_X_509 (raw RSA over the data left-padded to
+ * k bytes). Both where the module advertises them: the all-mechanisms
+ * build. Slots 46, 47, 52 and 53,
+ * which answered CKR_FUNCTION_NOT_SUPPORTED.
+ *
+ * The key must say CKA_SIGN_RECOVER or CKA_VERIFY_RECOVER, not CKA_SIGN or
+ * CKA_VERIFY: the operations are separate permissions. A key with
+ * CKA_ALWAYS_AUTHENTICATE is refused: the context login is tied to the
+ * operations C_Login knows of, and these are not among them.
+ *
+ * C_VerifyRecover recovers into a scratch buffer before it looks at the
+ * caller's, since CKR_SIGNATURE_INVALID outranks CKR_BUFFER_TOO_SMALL
+ * (§5.15.6). CKM_RSA_X_509 recovers the whole k-byte block.
+ * ------------------------------------------------------------------------- */
+static CK_RV recover_init(CK_SESSION_HANDLE h, fhsm_recover_t *tab, CK_MECHANISM *pMech,
+                          CK_OBJECT_HANDLE hKey, int sign) {
+    fhsm_token_t *t = fhsm_session_token(h);
+    if (!t || h == 0 || h >= FHSM_MAX_SESSIONS) return FHSM_RV_SESSION_HANDLE_INVALID;
+    fhsm_recover_t *r = &tab[h];
+    if (!pMech) { memset(r, 0, sizeof *r); return FHSM_RV_OK; }
+    if (r->active) return FHSM_RV_OPERATION_ACTIVE;
+    const CK_ULONG mech = pMech->mechanism;
+    if (mech != 0x00000001UL /* CKM_RSA_PKCS */ && mech != 0x00000003UL /* CKM_RSA_X_509 */)
+        return FHSM_RV_MECHANISM_INVALID;
+    /* Only where the module advertises the mechanism: neither is in the
+     * nist-approved-only build, where CKM_RSA_PKCS is the non-approved
+     * v1.5 encryption scheme in the table and C_GetMechanismInfo refuses
+     * it. */
+    if (!fhsm_mech_advertised(fhsm_mechanism_lookup((uint32_t)mech)))
+        return FHSM_RV_MECHANISM_INVALID;
+    if (pMech->pParameter || pMech->ulParameterLen) return FHSM_RV_MECHANISM_PARAM_INVALID;
+    { CK_RV kc = fhsm_key_handle_visible(t, hKey, FHSM_RV_KEY_HANDLE_INVALID); if (kc != FHSM_RV_OK) return kc; }
+    const uint8_t *v = NULL; size_t vl = 0; uint32_t cl = 0, kt = 0;
+    fhsm_rv_t gr = fhsm_token_object_get(t, (uint32_t)hKey, &v, &vl, &cl, &kt);
+    if (gr != FHSM_RV_OK) return fhsm_object_lookup_rv(gr);
+    if (cl != (sign ? CKO_PRIVATE_KEY : CKO_PUBLIC_KEY) || kt != 0x00000000UL /* CKK_RSA */)
+        return 0x00000063UL;                         /* CKR_KEY_TYPE_INCONSISTENT */
+    uint8_t f1 = 0, f3 = 0;
+    (void)fhsm_token_object_get_flags(t, (uint32_t)hKey, &f1);
+    (void)fhsm_token_object_get_flags3(t, (uint32_t)hKey, &f3);
+    if (!(f3 & (sign ? FHSM_OBJF3_SIGN_RECOVER : FHSM_OBJF3_VERIFY_RECOVER))
+        || (f1 & FHSM_OBJF_ALWAYS_AUTH))
+        return 0x00000068UL;                         /* CKR_KEY_FUNCTION_NOT_PERMITTED */
+    { CK_RV ac = fhsm_check_allowed_mech(t, hKey, mech); if (ac != FHSM_RV_OK) return ac; }
+    r->active = 1; r->mech = mech; r->key = hKey;
+    return FHSM_RV_OK;
+}
+
+CK_RV C_SignRecoverInit(CK_SESSION_HANDLE hSession, CK_MECHANISM *pMechanism,
+                        CK_OBJECT_HANDLE hKey) {
+    FHSM_API_SHARED(); FHSM_REQUIRE_INITIALIZED();
+    return recover_init(hSession, g_sr, pMechanism, hKey, 1);
+}
+
+CK_RV C_VerifyRecoverInit(CK_SESSION_HANDLE hSession, CK_MECHANISM *pMechanism,
+                          CK_OBJECT_HANDLE hKey) {
+    FHSM_API_SHARED(); FHSM_REQUIRE_INITIALIZED();
+    return recover_init(hSession, g_vr, pMechanism, hKey, 0);
+}
+
+/* The operation's key, private or public, as an EVP_PKEY, and k. */
+static CK_RV recover_key(CK_SESSION_HANDLE h, const fhsm_recover_t *r, int sign,
+                         EVP_PKEY **out, size_t *k) {
+    fhsm_token_t *t = fhsm_session_token(h);
+    if (!t) return FHSM_RV_SESSION_HANDLE_INVALID;
+    const uint8_t *v = NULL; size_t vl = 0; uint32_t cl = 0, kt = 0;
+    fhsm_rv_t gr = fhsm_token_object_get(t, (uint32_t)r->key, &v, &vl, &cl, &kt);
+    if (gr != FHSM_RV_OK) return fhsm_object_lookup_rv(gr);
+    const unsigned char *p = v;
+    EVP_PKEY *pk = sign ? fhsm_d2i_private(NULL, &p, (long)vl) : fhsm_d2i_pubkey(NULL, &p, (long)vl);
+    if (!pk) return FHSM_RV_FUNCTION_FAILED;
+    const int sz = EVP_PKEY_get_size(pk);
+    if (sz <= 0 || sz > 2048) { EVP_PKEY_free(pk); return 0x00000062UL; }   /* CKR_KEY_SIZE_RANGE */
+    *out = pk; *k = (size_t)sz;
+    return FHSM_RV_OK;
+}
+
+CK_RV C_SignRecover(CK_SESSION_HANDLE hSession, unsigned char *pData, CK_ULONG ulDataLen,
+                    unsigned char *pSignature, CK_ULONG *pulSignatureLen) {
+    FHSM_API_SHARED(); FHSM_REQUIRE_INITIALIZED();
+    if (hSession == 0 || hSession >= FHSM_MAX_SESSIONS || !g_sr[hSession].active)
+        return FHSM_RV_OPERATION_NOT_INITIALIZED;
+    fhsm_recover_t *r = &g_sr[hSession];
+    if (!pulSignatureLen || (ulDataLen && !pData)) { r->active = 0; return FHSM_RV_ARGUMENTS_BAD; }
+    EVP_PKEY *pk = NULL; size_t k = 0;
+    CK_RV rv = recover_key(hSession, r, 1, &pk, &k);
+    if (rv != FHSM_RV_OK) { r->active = 0; return rv; }
+    const int raw = r->mech == 0x00000003UL;
+    if (raw ? ulDataLen > k : ulDataLen + 11 > k) {
+        EVP_PKEY_free(pk); r->active = 0; return FHSM_RV_DATA_LEN_RANGE;
+    }
+    if (pSignature == NULL) { EVP_PKEY_free(pk); *pulSignatureLen = (CK_ULONG)k; return FHSM_RV_OK; }
+    if (*pulSignatureLen < k) {
+        EVP_PKEY_free(pk); *pulSignatureLen = (CK_ULONG)k; return 0x00000150UL;
+    }
+    uint8_t in[2048];
+    size_t inl = ulDataLen;
+    if (raw) {                                  /* left-padded to k (§6.1.4) */
+        memset(in, 0, k - ulDataLen);
+        if (ulDataLen) memcpy(in + (k - ulDataLen), pData, ulDataLen);
+        inl = k;
+    } else if (ulDataLen) {
+        memcpy(in, pData, ulDataLen);
+    }
+    EVP_PKEY_CTX *c = EVP_PKEY_CTX_new(pk, NULL);
+    size_t sl = k;
+    int ok = c && EVP_PKEY_sign_init(c) > 0
+          && EVP_PKEY_CTX_set_rsa_padding(c, raw ? RSA_NO_PADDING : RSA_PKCS1_PADDING) > 0
+          && EVP_PKEY_sign(c, pSignature, &sl, in, inl) > 0;
+    EVP_PKEY_CTX_free(c);
+    EVP_PKEY_free(pk);
+    OPENSSL_cleanse(in, sizeof in);
+    r->active = 0;
+    /* A raw block not below the modulus is not a value RSA can sign. */
+    if (!ok) return raw ? 0x00000020UL /* CKR_DATA_INVALID */ : FHSM_RV_FUNCTION_FAILED;
+    *pulSignatureLen = (CK_ULONG)sl;
+    return FHSM_RV_OK;
+}
+
+CK_RV C_VerifyRecover(CK_SESSION_HANDLE hSession, unsigned char *pSignature,
+                      CK_ULONG ulSignatureLen, unsigned char *pData, CK_ULONG *pulDataLen) {
+    FHSM_API_SHARED(); FHSM_REQUIRE_INITIALIZED();
+    if (hSession == 0 || hSession >= FHSM_MAX_SESSIONS || !g_vr[hSession].active)
+        return FHSM_RV_OPERATION_NOT_INITIALIZED;
+    fhsm_recover_t *r = &g_vr[hSession];
+    if (!pulDataLen || !pSignature) { r->active = 0; return FHSM_RV_ARGUMENTS_BAD; }
+    EVP_PKEY *pk = NULL; size_t k = 0;
+    CK_RV rv = recover_key(hSession, r, 0, &pk, &k);
+    if (rv != FHSM_RV_OK) { r->active = 0; return rv; }
+    if (ulSignatureLen != k) {
+        EVP_PKEY_free(pk); r->active = 0; return 0x000000C1UL;   /* CKR_SIGNATURE_LEN_RANGE */
+    }
+    const int raw = r->mech == 0x00000003UL;
+    uint8_t out[2048];
+    size_t ol = sizeof out;
+    EVP_PKEY_CTX *c = EVP_PKEY_CTX_new(pk, NULL);
+    int ok = c && EVP_PKEY_verify_recover_init(c) > 0
+          && EVP_PKEY_CTX_set_rsa_padding(c, raw ? RSA_NO_PADDING : RSA_PKCS1_PADDING) > 0
+          && EVP_PKEY_verify_recover(c, out, &ol, pSignature, ulSignatureLen) > 0;
+    EVP_PKEY_CTX_free(c);
+    EVP_PKEY_free(pk);
+    if (!ok) { r->active = 0; return FHSM_RV_SIGNATURE_INVALID; }
+    if (raw && ol < k) {                       /* the whole block, leading zeros kept */
+        memmove(out + (k - ol), out, ol);
+        memset(out, 0, k - ol);
+        ol = k;
+    }
+    if (pData == NULL) { *pulDataLen = (CK_ULONG)ol; return FHSM_RV_OK; }
+    if (*pulDataLen < ol) { *pulDataLen = (CK_ULONG)ol; return 0x00000150UL; }
+    memcpy(pData, out, ol);
+    *pulDataLen = (CK_ULONG)ol;
+    r->active = 0;
+    return FHSM_RV_OK;
+}
+
 static void vsig_end(CK_SESSION_HANDLE hSession) {
     fhsm_op_t *op = op_slot(g_op_ver, hSession);
     if (op && op->active) op_reset(op);
@@ -20746,6 +20973,10 @@ static void fhsm_fill_v240_table(void) {
     fhsm_function_list.pfn[49] = (void*)(uintptr_t)C_Verify;           /* slot 49 */
     fhsm_function_list.pfn[50] = (void*)(uintptr_t)C_VerifyUpdate;     /* slot 50 (v1.4.0) */
     fhsm_function_list.pfn[51] = (void*)(uintptr_t)C_VerifyFinal;      /* slot 51 (v1.4.0) */
+    fhsm_function_list.pfn[46] = (void*)(uintptr_t)C_SignRecoverInit;   /* slot 46 (2.10.0) */
+    fhsm_function_list.pfn[47] = (void*)(uintptr_t)C_SignRecover;       /* slot 47 (2.10.0) */
+    fhsm_function_list.pfn[52] = (void*)(uintptr_t)C_VerifyRecoverInit; /* slot 52 (2.10.0) */
+    fhsm_function_list.pfn[53] = (void*)(uintptr_t)C_VerifyRecover;     /* slot 53 (2.10.0) */
     /* Key generation */
     fhsm_function_list.pfn[58] = (void*)(uintptr_t)C_GenerateKey;      /* slot 58 */
     fhsm_function_list.pfn[59] = (void*)(uintptr_t)C_GenerateKeyPair;  /* slot 59 */

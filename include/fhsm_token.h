@@ -472,6 +472,13 @@ fhsm_rv_t fhsm_token_object_set_flags2(fhsm_token_t *t, uint32_t handle,
  * it "should not be usable to obtain any part of the key value". (2.10.0) */
 #define FHSM_OBJF3_NO_CHECK_VALUE    0x10
 
+/* CKA_SIGN_RECOVER of a private key and CKA_VERIFY_RECOVER of a public key,
+ * TRUE (2.10.0). Clear: FALSE, what every key reported before. A build that
+ * predates the bits clears them, and the key can no longer sign or verify
+ * with recovery: a permission lost, never one gained. */
+#define FHSM_OBJF3_SIGN_RECOVER      0x20
+#define FHSM_OBJF3_VERIFY_RECOVER    0x40
+
 fhsm_rv_t fhsm_token_object_get_flags3(fhsm_token_t *t, uint32_t handle,
                                         uint8_t *out_flags3);
 fhsm_rv_t fhsm_token_object_set_flags3(fhsm_token_t *t, uint32_t handle,

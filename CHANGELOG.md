@@ -55,6 +55,13 @@ project adheres to [Semantic Versioning](https://semver.org/).
   `CK_MAC_GENERAL_PARAMS`, a `CK_RSA_PKCS_PSS_PARAMS` or a
   `CK_TLS_MAC_PARAMS`. An IV or a signing context is
   `CKR_MECHANISM_PARAM_INVALID`. `tests/test_message_sign.c`.
+* **`C_SignRecoverInit`, `C_SignRecover`, `C_VerifyRecoverInit`,
+  `C_VerifyRecover`** (PKCS#11 v3.2 §5.13.5-6, §5.15.5-6), slots 46, 47,
+  52 and 53, for `CKM_RSA_PKCS` (block type 1 over at most k - 11 bytes)
+  and `CKM_RSA_X_509`, in the all-mechanisms build, which advertises them. `CKA_SIGN_RECOVER` and
+  `CKA_VERIFY_RECOVER`, always reported FALSE, are now kept: FALSE unless a
+  template asks, modifiable either way, and required by the operations. A
+  key with `CKA_ALWAYS_AUTHENTICATE` is refused. `tests/test_sign_recover.c`.
 
 ## [2.9.0] --- 2026-12-01
 
