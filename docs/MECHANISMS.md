@@ -4,8 +4,8 @@
 
 **Profile generated**: `nist-approved-only`
 **Total mechanisms**: 258
-**Approved**: 151
-**Non-approved**: 107
+**Approved**: 150
+**Non-approved**: 108
 
 ## Reading this table
 
@@ -310,7 +310,7 @@ refused. It previously became `CKM_AES_CMAC` silently. Set
 | `CKM_CONCATENATE_BASE_AND_DATA` | `0x00000362` | derive | ✅ | `dispatch_concat_base_and_data` | PKCS#11 v3.2 §6.20.2 |
 | | | | | | _Also exposed as CKM_CONCATENATE_BASE_AND_DATA_KDF (alias)._ |
 | `CKM_CONCATENATE_DATA_AND_BASE` | `0x00000363` | derive | ✅ | `dispatch_concat_data_and_base` | PKCS#11 v3.2 §6.20.3 |
-| `CKM_XOR_BASE_AND_DATA` | `0x00000364` | derive | ✅ | `dispatch_xor_base_and_data` | PKCS#11 v3.2 §6.20.4 |
+| `CKM_XOR_BASE_AND_DATA` | `0x00000364` | derive | ❌ | `dispatch_xor_base_and_data` | PKCS#11 v3.2 §6.20.4 |
 | `CKM_EXTRACT_KEY_FROM_KEY` | `0x00000365` | derive | ❌ | `dispatch_xor_base_and_data` | PKCS#11 v3.2 6.43 |
 
 ## KDF-hash

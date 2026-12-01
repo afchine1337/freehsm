@@ -1009,7 +1009,7 @@ const fhsm_mech_entry_t fhsm_mechanism_table[] = {
     { 0x00000360u, "CKM_CONCATENATE_BASE_AND_KEY", "KDF-concat", "derive", 1, dispatch_concat_base_and_key },
     { 0x00000362u, "CKM_CONCATENATE_BASE_AND_DATA", "KDF-concat", "derive", 1, dispatch_concat_base_and_data },
     { 0x00000363u, "CKM_CONCATENATE_DATA_AND_BASE", "KDF-concat", "derive", 1, dispatch_concat_data_and_base },
-    { 0x00000364u, "CKM_XOR_BASE_AND_DATA", "KDF-concat", "derive", 1, dispatch_xor_base_and_data },
+    { 0x00000364u, "CKM_XOR_BASE_AND_DATA", "KDF-concat", "derive", 0, dispatch_reject_fips },
     { 0x00000365u, "CKM_EXTRACT_KEY_FROM_KEY", "KDF-concat", "derive", 0, dispatch_reject_fips },
     { 0x00000392u, "CKM_SHA1_KEY_DERIVATION", "KDF-hash", "derive", 0, dispatch_reject_fips },
     { 0x00000393u, "CKM_SHA256_KEY_DERIVATION", "KDF-hash", "derive", 0, dispatch_reject_fips },
