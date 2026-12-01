@@ -1078,6 +1078,10 @@ tests/test_message_sign: tests/test_message_sign.c libfreehsm.so
 tests/test_sign_recover: tests/test_sign_recover.c libfreehsm.so
 	$(CC) $(CFLAGS) -o $@ $< -ldl
 
+# Domain parameter objects: import, readback, generation, use in a key pair.
+tests/test_domain_params: tests/test_domain_params.c libfreehsm.so
+	$(CC) $(CFLAGS) -o $@ $< -ldl
+
 # CKA_WRAP_WITH_TRUSTED: the refusal half. The positive half needs an SO
 # session to mint a CKA_TRUSTED wrapper and is left to pkcs11-check.
 tests/test_wrap_with_trusted: tests/test_wrap_with_trusted.c libfreehsm.so
@@ -1522,6 +1526,7 @@ TEST_BINS = \
 	tests/test_message_crypt \
 	tests/test_message_sign \
 	tests/test_sign_recover \
+	tests/test_domain_params \
 	tests/test_wrap_with_trusted \
 	tests/test_wrap_unextractable \
 	tests/test_pub_value_absent \
@@ -1751,6 +1756,8 @@ tests: $(TEST_BINS) tools/fhsm-token tools/fhsm-csr tools/fhsm-ca tools/fhsm-sig
 		$(TEST_LD) ./tests/test_message_sign
 	FHSM_INTEGRITY_ALLOW_UNSIGNED=1 FHSM_TOKENS_DIR=$$(mktemp -d) OPENSSL_CONF=/dev/null \
 		$(TEST_LD) ./tests/test_sign_recover
+	FHSM_INTEGRITY_ALLOW_UNSIGNED=1 FHSM_TOKENS_DIR=$$(mktemp -d) OPENSSL_CONF=/dev/null \
+		$(TEST_LD) ./tests/test_domain_params
 	FHSM_INTEGRITY_ALLOW_UNSIGNED=1 FHSM_TOKENS_DIR=$$(mktemp -d) OPENSSL_CONF=/dev/null \
 		$(TEST_LD) ./tests/test_wrap_with_trusted
 	FHSM_INTEGRITY_ALLOW_UNSIGNED=1 FHSM_TOKENS_DIR=$$(mktemp -d) OPENSSL_CONF=/dev/null \

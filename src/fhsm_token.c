@@ -567,7 +567,10 @@ _Static_assert(FHSM_OBJ_OBJECT_ID_MAX <= FHSM_OBJ_LABEL_LEN,
  * FHSM_OBJF3_PUBLIC. fhsm_obj_private in fhsm_pkcs11.c applies the same rule
  * to a handle. */
 static int obj_is_private(const fhsm_object_t *o) {
-    if (o->class == FHSM_CKO_PUBLIC_KEY || o->class == FHSM_CKO_CERTIFICATE)
+    /* Domain parameters (2.10.0) are public, as public keys are: an older
+     * build that predates them reads them as private, which is stricter. */
+    if (o->class == FHSM_CKO_PUBLIC_KEY || o->class == FHSM_CKO_CERTIFICATE
+        || o->class == 0x06u /* CKO_DOMAIN_PARAMETERS */)
         return 0;
     if ((o->class == FHSM_CKO_DATA || o->class == FHSM_CKO_SECRET_KEY
          || o->class == FHSM_CKO_PRIVATE_KEY)

@@ -1155,6 +1155,23 @@ MECHANISMS: tuple[Mech, ...] = (
     Mech("CKM_X9_42_DH_DERIVE",      0x00000031, "DH",  "derive",  "dispatch_xor_base_and_data",
          fips="approved", key_type="CKK_X9_42_DH",
          refs=("ANSI X9.42", "SP 800-56A rev. 3", "PKCS#11 v3.2 6.4.14")),
+    # Domain parameter generation (2.10.0): a CKO_DOMAIN_PARAMETERS object
+    # from C_GenerateKey, of the CKA_PRIME_BITS (and CKA_SUBPRIME_BITS) the
+    # template asks. Not approved: FIPS 186-5 withdrew DSA, and SP 800-56A
+    # rev. 3 takes the named safe-prime groups, which are not generated.
+    # C_GenerateKey computes them; the handlers named are only references.
+    Mech("CKM_DSA_PARAMETER_GEN",    0x00002000, "DSA", "keygen", "dispatch_ec_keypair",
+         fips="non-approved", key_type="CKK_DSA",
+         min_key_bits=1024, max_key_bits=3072,
+         refs=("FIPS 186-4 A.1.1.2, A.2.1", "PKCS#11 v3.2 6.2.7")),
+    Mech("CKM_DH_PKCS_PARAMETER_GEN", 0x00002001, "DH", "keygen", "dispatch_ec_keypair",
+         fips="non-approved", key_type="CKK_DH",
+         min_key_bits=1024, max_key_bits=4096,
+         refs=("PKCS #3", "PKCS#11 v3.2 6.4.9")),
+    Mech("CKM_X9_42_DH_PARAMETER_GEN", 0x00002002, "DH", "keygen", "dispatch_ec_keypair",
+         fips="non-approved", key_type="CKK_X9_42_DH",
+         min_key_bits=1024, max_key_bits=3072,
+         refs=("ANSI X9.42", "FIPS 186-4 A.1.1.2", "PKCS#11 v3.2 6.4.13")),
     # RSA X9.31 (2.8.0): key pairs with strong primes, and signatures with
     # the X9.31 block -- CKM_RSA_X9_31 on the caller's hash || trailer ID,
     # CKM_SHA1_RSA_X9_31 hashing with SHA-1. Not approved: FIPS 186-5 withdrew
