@@ -38,6 +38,7 @@ typedef struct { CK_ULONG mechanism; void *pParameter; CK_ULONG ulParameterLen; 
 #define CKR_OK                        0UL
 #define CKR_MECHANISM_INVALID         0x70UL
 #define CKR_ATTRIBUTE_VALUE_INVALID   0x13UL
+#define CKR_KEY_FUNCTION_NOT_PERMITTED 0x68UL
 #define CKF_RW                        6UL
 #define CKA_CLASS                     0UL
 #define CKA_TOKEN                     1UL
@@ -272,6 +273,40 @@ int main(void)
            "C_CopyObject copies key with empty CKA_ALLOWED_MECHANISMS");
         ok(init_then_finish(1, s, &ecb, copy_empty) == CKR_MECHANISM_INVALID,
            "  copied key refuses AES-ECB");
+    }
+
+    /* ---- C_CopyObject: inheriting the usage attributes ---- */
+    printf("\nC_CopyObject: inheriting CKA_DECRYPT=FALSE\n\n");
+    {
+        static const CK_BYTE val[16] = { 1,2,3,4,5,6,7,8,9,10,11,12,13,14,15,16 };
+        CK_ULONG klass = CKO_SECRET_KEY, ktype = CKK_AES;
+        CK_BYTE yes = 1, no = 0;
+        CK_ATTRIBUTE t[] = {
+            { CKA_CLASS, &klass, sizeof klass },
+            { CKA_KEY_TYPE, &ktype, sizeof ktype },
+            { CKA_VALUE, (void*)val, sizeof val },
+            { CKA_TOKEN, &no, 1 },
+            { CKA_ENCRYPT, &yes, 1 },
+            { CKA_DECRYPT, &no, 1 },
+        };
+        CK_OBJECT_HANDLE orig = 0, copy = 0;
+        ok(C_CreateObject(s, t, sizeof t / sizeof t[0], &orig) == CKR_OK,
+           "original key with CKA_DECRYPT=FALSE created");
+        ok(init_then_finish(0, s, &ecb, orig) == CKR_KEY_FUNCTION_NOT_PERMITTED,
+           "  original key refuses to decrypt");
+
+        CK_ATTRIBUTE tmpl[1] = { { CKA_TOKEN, &no, 1 } };
+        ok(C_CopyObject(s, orig, tmpl, 1, &copy) == CKR_OK && copy != 0,
+           "C_CopyObject copies the key into a session object");
+
+        CK_BYTE dec = 9, enc = 9;
+        CK_ATTRIBUTE q[2] = { { CKA_DECRYPT, &dec, 1 }, { CKA_ENCRYPT, &enc, 1 } };
+        ok(C_GetAttributeValue(s, copy, q, 2) == CKR_OK && dec == 0 && enc == 1,
+           "  copied key reads back CKA_DECRYPT=FALSE, CKA_ENCRYPT=TRUE");
+        ok(init_then_finish(0, s, &ecb, copy) == CKR_KEY_FUNCTION_NOT_PERMITTED,
+           "  copied key refuses to decrypt");
+        ok(init_then_finish(1, s, &ecb, copy) == CKR_OK,
+           "  copied key encrypts");
     }
 
     C_Finalize(NULL);

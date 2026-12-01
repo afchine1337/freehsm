@@ -13708,6 +13708,18 @@ CK_RV C_CopyObject(CK_SESSION_HANDLE hSession, CK_OBJECT_HANDLE hObject,
                                              want_token ? 0 : (uint32_t)hSession,
                                              &new_handle);
     if (r2 != FHSM_RV_OK) return r2;
+    /* The copy keeps the source's usage (CKA_ENCRYPT, CKA_DECRYPT,
+     * CKA_SIGN, CKA_VERIFY, CKA_WRAP, CKA_UNWRAP, CKA_DERIVE), which the
+     * template cannot change. A copy without the stored usage reads as a
+     * key with no restriction: it reported the class defaults and passed
+     * every fhsm_check_usage(), so a key made only to decrypt could sign
+     * once copied. */
+    { uint8_t su = 0;
+      if (fhsm_token_object_get_usage(t, (uint32_t)hObject, &su) == FHSM_RV_OK
+          && (su & FHSM_USAGE_VALID)) {
+          fhsm_rv_t ur = fhsm_token_object_set_usage(t, new_handle, su);
+          if (ur != FHSM_RV_OK) { (void)fhsm_token_object_destroy(t, new_handle); return ur; }
+      } }
     { CK_RV ar = fhsm_apply_allowed_mechs(t, pTemplate, ulCount, new_handle);
       if (ar != FHSM_RV_OK) { (void)fhsm_token_object_destroy(t, new_handle); return ar; } }
     /* Without CKA_ALLOWED_MECHANISMS in the template, the copy keeps the
