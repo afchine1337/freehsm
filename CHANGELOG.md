@@ -30,6 +30,21 @@ project adheres to [Semantic Versioning](https://semver.org/).
   signature over 64 KiB is reported as `CKR_SIGNATURE_LEN_RANGE` when the
   operation ends, since `C_VerifySignatureInit` has no such return.
   `tests/test_verify_signature.c`.
+* **Message-based encryption and decryption** (PKCS#11 v3.0 §5.9, §5.11):
+  `C_MessageEncryptInit`, `C_EncryptMessage`, `C_EncryptMessageBegin`,
+  `C_EncryptMessageNext`, `C_MessageEncryptFinal` and their five decryption
+  counterparts, slots 72 to 81 of the v3.0 function list. One key for many
+  messages, each with its own IV or nonce, AAD and tag, for `CKM_AES_GCM`,
+  `CKM_AES_CCM` and `CKM_CHACHA20_POLY1305`, which now advertise
+  `CKF_MESSAGE_ENCRYPT`, `CKF_MESSAGE_DECRYPT` and `CKF_MULTI_MESSAGE`. The
+  IV generators of GCM and CCM: `CKG_GENERATE` and `CKG_GENERATE_RANDOM`
+  from the DRBG, `CKG_GENERATE_COUNTER` and `CKG_GENERATE_COUNTER_XOR` with
+  the caller's fixed bits, the IV written back. Each message runs through
+  `C_EncryptInit` / `C_Encrypt` or `C_DecryptInit` / `C_Decrypt`, so the
+  mechanisms' rules are theirs; a multipart message is collected and
+  processed at its last part, and a decryption gives no plaintext before
+  its tag is checked. The message signing functions are not offered yet.
+  `tests/test_message_crypt.c`.
 
 ## [2.9.0] --- 2026-12-01
 

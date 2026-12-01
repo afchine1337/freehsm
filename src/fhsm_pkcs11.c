@@ -337,6 +337,39 @@ FHSM_EXPORT CK_RV C_VerifySignature(CK_SESSION_HANDLE hSession,
 FHSM_EXPORT CK_RV C_VerifySignatureUpdate(CK_SESSION_HANDLE hSession,
                                            unsigned char *pPart, CK_ULONG ulPartLen);
 FHSM_EXPORT CK_RV C_VerifySignatureFinal(CK_SESSION_HANDLE hSession);
+/* PKCS#11 v3.0 message-based encryption and decryption (§5.9, §5.11). */
+FHSM_EXPORT CK_RV C_MessageEncryptInit(CK_SESSION_HANDLE hSession,
+                                        CK_MECHANISM *pMechanism, CK_OBJECT_HANDLE hKey);
+FHSM_EXPORT CK_RV C_EncryptMessage(CK_SESSION_HANDLE hSession,
+                                    void *pParameter, CK_ULONG ulParameterLen,
+                                    unsigned char *pAssociatedData, CK_ULONG ulAssociatedDataLen,
+                                    unsigned char *pPlaintext, CK_ULONG ulPlaintextLen,
+                                    unsigned char *pCiphertext, CK_ULONG *pulCiphertextLen);
+FHSM_EXPORT CK_RV C_EncryptMessageBegin(CK_SESSION_HANDLE hSession,
+                                         void *pParameter, CK_ULONG ulParameterLen,
+                                         unsigned char *pAssociatedData, CK_ULONG ulAssociatedDataLen);
+FHSM_EXPORT CK_RV C_EncryptMessageNext(CK_SESSION_HANDLE hSession,
+                                        void *pParameter, CK_ULONG ulParameterLen,
+                                        unsigned char *pPlaintextPart, CK_ULONG ulPlaintextPartLen,
+                                        unsigned char *pCiphertextPart, CK_ULONG *pulCiphertextPartLen,
+                                        CK_FLAGS flags);
+FHSM_EXPORT CK_RV C_MessageEncryptFinal(CK_SESSION_HANDLE hSession);
+FHSM_EXPORT CK_RV C_MessageDecryptInit(CK_SESSION_HANDLE hSession,
+                                        CK_MECHANISM *pMechanism, CK_OBJECT_HANDLE hKey);
+FHSM_EXPORT CK_RV C_DecryptMessage(CK_SESSION_HANDLE hSession,
+                                    void *pParameter, CK_ULONG ulParameterLen,
+                                    unsigned char *pAssociatedData, CK_ULONG ulAssociatedDataLen,
+                                    unsigned char *pCiphertext, CK_ULONG ulCiphertextLen,
+                                    unsigned char *pPlaintext, CK_ULONG *pulPlaintextLen);
+FHSM_EXPORT CK_RV C_DecryptMessageBegin(CK_SESSION_HANDLE hSession,
+                                         void *pParameter, CK_ULONG ulParameterLen,
+                                         unsigned char *pAssociatedData, CK_ULONG ulAssociatedDataLen);
+FHSM_EXPORT CK_RV C_DecryptMessageNext(CK_SESSION_HANDLE hSession,
+                                        void *pParameter, CK_ULONG ulParameterLen,
+                                        unsigned char *pCiphertextPart, CK_ULONG ulCiphertextPartLen,
+                                        unsigned char *pPlaintextPart, CK_ULONG *pulPlaintextPartLen,
+                                        CK_FLAGS flags);
+FHSM_EXPORT CK_RV C_MessageDecryptFinal(CK_SESSION_HANDLE hSession);
 /* Multi-part streaming variants. */
 FHSM_EXPORT CK_RV C_DigestUpdate(CK_SESSION_HANDLE hSession,
                                    unsigned char *pPart, CK_ULONG ulPartLen);
@@ -2327,6 +2360,12 @@ CK_RV C_GetMechanismInfo(CK_SLOT_ID slotID, CK_ULONG type, CK_VOID_PTR pInfo) {
         info->ulMaxKeySize *= 8;
     }
     info->flags = fhsm_mech_flags_for(e->operation);
+    /* The three AEAD mechanisms take the message-based functions too, single
+     * and multipart (CKF_MESSAGE_ENCRYPT | CKF_MESSAGE_DECRYPT |
+     * CKF_MULTI_MESSAGE). */
+    if (type == 0x00001087UL /* CKM_AES_GCM */ || type == 0x00001088UL /* CKM_AES_CCM */
+        || type == 0x00004021UL /* CKM_CHACHA20_POLY1305 */)
+        info->flags |= 0x00000002UL | 0x00000004UL | 0x00000020UL;
     /* AES-CBC and AES-CBC-PAD also wrap and unwrap, where C_WrapKey takes
      * them: the all-mechanisms build in permissive mode. Added here rather
      * than in the generated table, which knows the profile but not the
@@ -2657,6 +2696,54 @@ static void vsig_clear(CK_SESSION_HANDLE h) {
  * caller is not one of its four functions. */
 static int vsig_refused(CK_SESSION_HANDLE h) {
     return h < FHSM_MAX_SESSIONS && g_vsig[h].on && !g_vsig[h].inner;
+}
+
+/* Message-based encryption and decryption (PKCS#11 v3.0 §5.9, §5.11), one
+ * state per session and direction. `on` from C_Message*Init to
+ * C_Message*Final; `in_msg` while a multipart message is open, between
+ * C_*MessageBegin and the C_*MessageNext that ends it. The message itself is
+ * collected in `buf` and processed whole at its end, through C_EncryptInit /
+ * C_Encrypt or C_DecryptInit / C_Decrypt, so the AEAD mechanisms, their key
+ * checks and their parameter rules are the ones the single-part functions
+ * apply. A decryption releases no plaintext before its tag is checked, which
+ * §6.13 asks of an AEAD; an encryption gains nothing from streaming here and
+ * stays one code path.
+ *
+ * The IV or nonce of a multipart message is fixed at Begin, where it may be
+ * generated and is returned, and the AAD given at Begin is kept; the tag goes
+ * to or comes from the parameter of the last Next. `counter` is the message
+ * counter of CKG_GENERATE_COUNTER and CKG_GENERATE_COUNTER_XOR, from zero at
+ * Init (§6.13.3). */
+typedef struct {
+    int       on;
+    int       in_msg;
+    CK_ULONG  mech;
+    CK_OBJECT_HANDLE key;
+    uint64_t  counter;
+    uint8_t   iv[64];
+    size_t    iv_len;
+    uint8_t  *aad;
+    size_t    aad_len;
+    uint8_t  *buf;
+    size_t    len;
+    size_t    cap;
+} fhsm_msg_t;
+static fhsm_msg_t g_msg_enc[FHSM_MAX_SESSIONS];
+static fhsm_msg_t g_msg_dec[FHSM_MAX_SESSIONS];
+
+/* End the open multipart message, if any; the process stays. */
+static void msg_end_message(fhsm_msg_t *m) {
+    if (m->aad) OPENSSL_clear_free(m->aad, m->aad_len ? m->aad_len : 1);
+    if (m->buf) OPENSSL_clear_free(m->buf, m->cap ? m->cap : 1);
+    m->aad = NULL; m->aad_len = 0;
+    m->buf = NULL; m->len = 0; m->cap = 0;
+    OPENSSL_cleanse(m->iv, sizeof m->iv); m->iv_len = 0;
+    m->in_msg = 0;
+}
+
+static void msg_clear(fhsm_msg_t *m) {
+    msg_end_message(m);
+    memset(m, 0, sizeof *m);
 }
 
 /* Per-session active operation (Encrypt / Decrypt / Sign with key context). */
@@ -14119,6 +14206,8 @@ static void fhsm_session_ops_reset(CK_SESSION_HANDLE h) {
     for (size_t i = 0; i < sizeof(tabs) / sizeof(tabs[0]); ++i)
         op_reset(tabs[i]);
     vsig_clear(h);
+    msg_clear(&g_msg_enc[h]);
+    msg_clear(&g_msg_dec[h]);
     memset(&g_oaep_enc[h], 0, sizeof(g_oaep_enc[h]));
     memset(&g_oaep_dec[h], 0, sizeof(g_oaep_dec[h]));
     if (h < sizeof(g_finds) / sizeof(g_finds[0]))
@@ -19281,6 +19370,469 @@ CK_RV C_VerifySignatureFinal(CK_SESSION_HANDLE hSession) {
     return rv;
 }
 
+/* ---------------------------------------------------------------------------
+ * Message-based encryption and decryption (PKCS#11 v3.0 §5.9, §5.11): one
+ * key and mechanism for many messages, each with its own IV or nonce, AAD
+ * and tag. Slots 72 to 81 of the v3.0 function list, which answered
+ * CKR_FUNCTION_NOT_SUPPORTED.
+ *
+ * The AEAD mechanisms, with their message parameters (§6.13.3, §6.13.5,
+ * §6.61):
+ *   CKM_AES_GCM            CK_GCM_MESSAGE_PARAMS
+ *   CKM_AES_CCM            CK_CCM_MESSAGE_PARAMS
+ *   CKM_CHACHA20_POLY1305  CK_SALSA20_CHACHA20_POLY1305_MSG_PARAMS
+ * Each message is processed through C_EncryptInit / C_Encrypt or
+ * C_DecryptInit / C_Decrypt with the single-part parameters built from the
+ * message's: the tag is taken from what C_Encrypt appends and given to
+ * pTag, or appended from pTag before C_Decrypt. See fhsm_msg_t.
+ *
+ * The IV generators of GCM and CCM (§6.13.3): CKG_NO_GENERATE, the IV is
+ * the caller's; CKG_GENERATE and CKG_GENERATE_RANDOM, the non-fixed bits
+ * from the DRBG -- a counter would repeat across sessions under one key;
+ * CKG_GENERATE_COUNTER, a counter from zero in the non-fixed bits;
+ * CKG_GENERATE_COUNTER_XOR, the counter xored into them. The fixed bits are
+ * the ulIvFixedBits leading bits of pIv, kept as given, and the whole IV is
+ * written back to pIv. A counter that no longer fits the non-fixed bits is
+ * refused rather than wrapped.
+ *
+ * The mechanism at C_Message*Init carries a message parameter block of the
+ * right size, as pkcs11-check sends it; its contents are not used, since
+ * every message brings its own. A missing or malformed one is
+ * CKR_MECHANISM_PARAM_INVALID.
+ * ------------------------------------------------------------------------- */
+#define FHSM_CKM_AES_GCM_MSG   0x00001087UL
+#define FHSM_CKM_AES_CCM_MSG   0x00001088UL
+#define FHSM_CKM_CHACHAPOLY    0x00004021UL
+#define FHSM_CKF_END_OF_MESSAGE 0x00000001UL
+
+typedef struct { unsigned char *pIv; CK_ULONG ulIvLen; CK_ULONG ulIvFixedBits;
+                 CK_ULONG ivGenerator; unsigned char *pTag; CK_ULONG ulTagBits; } msg_gcm_t;
+typedef struct { CK_ULONG ulDataLen; unsigned char *pNonce; CK_ULONG ulNonceLen;
+                 CK_ULONG ulNonceFixedBits; CK_ULONG nonceGenerator;
+                 unsigned char *pMAC; CK_ULONG ulMACLen; } msg_ccm_t;
+typedef struct { unsigned char *pNonce; CK_ULONG ulNonceLen; unsigned char *pTag; } msg_chacha_t;
+
+/* The size of the message parameter block of `mech`, 0 for a mechanism the
+ * message functions do not take. */
+static size_t msg_param_size(CK_ULONG mech) {
+    switch (mech) {
+        case FHSM_CKM_AES_GCM_MSG: return sizeof(msg_gcm_t);
+        case FHSM_CKM_AES_CCM_MSG: return sizeof(msg_ccm_t);
+        case FHSM_CKM_CHACHAPOLY:  return sizeof(msg_chacha_t);
+        default:                   return 0;
+    }
+}
+
+/* One message's parameters, read from the caller's block. */
+typedef struct {
+    unsigned char *iv;      /* pIv / pNonce, the caller's buffer */
+    size_t   iv_len;        /* in bytes */
+    size_t   fixed_bits;
+    CK_ULONG gen;
+    unsigned char *tag;     /* pTag / pMAC, the caller's buffer */
+    size_t   tag_len;       /* in bytes */
+} msg_params_t;
+
+static CK_RV msg_read_params(CK_ULONG mech, const void *p, CK_ULONG pl, msg_params_t *o) {
+    memset(o, 0, sizeof *o);
+    if (!p || pl != msg_param_size(mech)) return FHSM_RV_MECHANISM_PARAM_INVALID;
+    if (mech == FHSM_CKM_AES_GCM_MSG) {
+        msg_gcm_t g; memcpy(&g, p, sizeof g);
+        /* A tag length GCM has, in whole bytes; zero would leave no room in
+         * pTag for the 16 bytes the single-part path then produces. */
+        if (g.ulTagBits == 0 || g.ulTagBits > 128 || (g.ulTagBits & 7))
+            return FHSM_RV_MECHANISM_PARAM_INVALID;
+        o->iv = g.pIv; o->iv_len = g.ulIvLen; o->fixed_bits = g.ulIvFixedBits;
+        o->gen = g.ivGenerator; o->tag = g.pTag; o->tag_len = g.ulTagBits / 8;
+    } else if (mech == FHSM_CKM_AES_CCM_MSG) {
+        msg_ccm_t c; memcpy(&c, p, sizeof c);
+        o->iv = c.pNonce; o->iv_len = c.ulNonceLen; o->fixed_bits = c.ulNonceFixedBits;
+        o->gen = c.nonceGenerator; o->tag = c.pMAC; o->tag_len = c.ulMACLen;
+    } else {
+        msg_chacha_t c; memcpy(&c, p, sizeof c);
+        /* §6.61 counts ulNonceLen in bits; pkcs11-check and others send the
+         * byte count. 96 bits or 12 bytes is the IETF nonce, the only one
+         * the mechanism takes here. */
+        if (c.ulNonceLen != 96 && c.ulNonceLen != 12) return FHSM_RV_MECHANISM_PARAM_INVALID;
+        o->iv = c.pNonce; o->iv_len = 12; o->gen = 0 /* CKG_NO_GENERATE */;
+        o->tag = c.pTag; o->tag_len = 16;
+    }
+    if (!o->iv || o->iv_len == 0 || o->iv_len > 64 /* fhsm_msg_t.iv */
+        || !o->tag || o->tag_len == 0 || o->tag_len > 16)
+        return FHSM_RV_MECHANISM_PARAM_INVALID;
+    return FHSM_RV_OK;
+}
+
+/* Fill the IV of an encryption by its generator (see above), into `iv`, from
+ * the caller's pIv for the fixed bits. */
+static CK_RV msg_make_iv(fhsm_msg_t *m, const msg_params_t *pp, uint8_t *iv) {
+    /* The generator and fixed bits matter to an encryption only; a
+     * decryption ignores them (§6.13.3), so they are checked here. */
+    if (pp->gen > 4 /* CKG_GENERATE_COUNTER_XOR */ || pp->fixed_bits > pp->iv_len * 8)
+        return FHSM_RV_MECHANISM_PARAM_INVALID;
+    memcpy(iv, pp->iv, pp->iv_len);
+    if (pp->gen == 0 /* CKG_NO_GENERATE */) return FHSM_RV_OK;
+    const size_t total = pp->iv_len * 8, free_bits = total - pp->fixed_bits;
+    if (free_bits == 0) return FHSM_RV_MECHANISM_PARAM_INVALID;
+    if (pp->gen == 1 /* CKG_GENERATE */ || pp->gen == 3 /* CKG_GENERATE_RANDOM */) {
+        uint8_t r[64];
+        fhsm_rv_t rr = fhsm_rng_bytes(r, pp->iv_len);
+        if (rr != FHSM_RV_OK) return rr;
+        for (size_t b = pp->fixed_bits; b < total; ++b) {
+            const uint8_t bit = (uint8_t)(0x80u >> (b & 7));
+            iv[b >> 3] = (uint8_t)((iv[b >> 3] & ~bit) | (r[b >> 3] & bit));
+        }
+        OPENSSL_cleanse(r, sizeof r);
+        return FHSM_RV_OK;
+    }
+    /* A counter, in the low free_bits of the IV: set, or xored in. */
+    const uint64_t c = m->counter;
+    if (free_bits < 64 && c >> free_bits) return FHSM_RV_MECHANISM_PARAM_INVALID;
+    for (size_t k = 0; k < free_bits && k < 64; ++k) {
+        const size_t b = total - 1 - k;
+        const uint8_t bit = (uint8_t)(0x80u >> (b & 7));
+        const int v = (int)((c >> k) & 1u);
+        if (pp->gen == 2 /* CKG_GENERATE_COUNTER */)
+            iv[b >> 3] = (uint8_t)(v ? (iv[b >> 3] | bit) : (iv[b >> 3] & ~bit));
+        else if (v)
+            iv[b >> 3] ^= bit;
+    }
+    if (pp->gen == 2)          /* the bits above the counter's 64 are zero */
+        for (size_t b = pp->fixed_bits; b + 64 < total; ++b)
+            iv[b >> 3] &= (uint8_t)~(0x80u >> (b & 7));
+    m->counter++;
+    return FHSM_RV_OK;
+}
+
+/* The single-part mechanism parameter of one message, in `blk`. */
+typedef union {
+    struct { unsigned char *pIv; CK_ULONG ulIvLen; CK_ULONG ulIvBits;
+             unsigned char *pAAD; CK_ULONG ulAADLen; CK_ULONG ulTagBits; } gcm;
+    struct { CK_ULONG ulDataLen; unsigned char *pNonce; CK_ULONG ulNonceLen;
+             unsigned char *pAAD; CK_ULONG ulAADLen; CK_ULONG ulMACLen; } ccm;
+    struct { unsigned char *pNonce; CK_ULONG ulNonceLen;
+             unsigned char *pAAD; CK_ULONG ulAADLen; } chacha;
+} msg_single_t;
+
+static void msg_single_mech(CK_ULONG mech, uint8_t *iv, size_t iv_len,
+                            const uint8_t *aad, size_t aad_len, size_t tag_len,
+                            size_t data_len, msg_single_t *blk, CK_MECHANISM *out) {
+    memset(blk, 0, sizeof *blk);
+    out->mechanism = mech;
+    out->pParameter = blk;
+    if (mech == FHSM_CKM_AES_GCM_MSG) {
+        blk->gcm.pIv = iv; blk->gcm.ulIvLen = iv_len; blk->gcm.ulIvBits = iv_len * 8;
+        blk->gcm.pAAD = (unsigned char *)(uintptr_t)aad; blk->gcm.ulAADLen = aad_len;
+        blk->gcm.ulTagBits = tag_len * 8;
+        out->ulParameterLen = sizeof blk->gcm;
+    } else if (mech == FHSM_CKM_AES_CCM_MSG) {
+        blk->ccm.ulDataLen = data_len; blk->ccm.pNonce = iv; blk->ccm.ulNonceLen = iv_len;
+        blk->ccm.pAAD = (unsigned char *)(uintptr_t)aad; blk->ccm.ulAADLen = aad_len;
+        blk->ccm.ulMACLen = tag_len;
+        out->ulParameterLen = sizeof blk->ccm;
+    } else {
+        blk->chacha.pNonce = iv; blk->chacha.ulNonceLen = iv_len;
+        blk->chacha.pAAD = (unsigned char *)(uintptr_t)aad; blk->chacha.ulAADLen = aad_len;
+        out->ulParameterLen = sizeof blk->chacha;
+    }
+}
+
+/* Encrypt one whole message: `in` of `inl` bytes to `out` (inl bytes) and
+ * the tag to tag_out. The output buffer has been checked by the caller. */
+static CK_RV msg_encrypt_one(CK_SESSION_HANDLE h, fhsm_msg_t *m, uint8_t *iv, size_t iv_len,
+                             const uint8_t *aad, size_t aad_len, size_t tag_len,
+                             const uint8_t *in, size_t inl, uint8_t *out, uint8_t *tag_out) {
+    msg_single_t blk; CK_MECHANISM mm;
+    msg_single_mech(m->mech, iv, iv_len, aad, aad_len, tag_len, inl, &blk, &mm);
+    CK_RV rv = C_EncryptInit(h, &mm, m->key);
+    if (rv != FHSM_RV_OK) return rv;
+    uint8_t *tmp = OPENSSL_malloc(inl + 16);
+    if (!tmp) { op_reset(op_slot(g_op_enc, h)); return FHSM_RV_HOST_MEMORY; }
+    static uint8_t none[1];
+    CK_ULONG tl = (CK_ULONG)(inl + 16);
+    rv = C_Encrypt(h, inl ? (unsigned char *)(uintptr_t)in : none, (CK_ULONG)inl, tmp, &tl);
+    if (rv == FHSM_RV_OK && tl != inl + tag_len) rv = FHSM_RV_FUNCTION_FAILED;
+    if (rv == FHSM_RV_OK) {
+        if (inl) memcpy(out, tmp, inl);
+        memcpy(tag_out, tmp + inl, tag_len);
+    }
+    OPENSSL_clear_free(tmp, inl + 16);
+    { fhsm_op_t *op = op_slot(g_op_enc, h); if (op && op->active) op_reset(op); }
+    return rv;
+}
+
+/* Decrypt one whole message, its tag appended from `tag`. */
+static CK_RV msg_decrypt_one(CK_SESSION_HANDLE h, fhsm_msg_t *m, uint8_t *iv, size_t iv_len,
+                             const uint8_t *aad, size_t aad_len, const uint8_t *tag,
+                             size_t tag_len, const uint8_t *in, size_t inl, uint8_t *out) {
+    msg_single_t blk; CK_MECHANISM mm;
+    msg_single_mech(m->mech, iv, iv_len, aad, aad_len, tag_len, inl, &blk, &mm);
+    uint8_t *joined = OPENSSL_malloc(inl + tag_len);
+    if (!joined) return FHSM_RV_HOST_MEMORY;
+    if (inl) memcpy(joined, in, inl);
+    memcpy(joined + inl, tag, tag_len);
+    CK_RV rv = C_DecryptInit(h, &mm, m->key);
+    if (rv == FHSM_RV_OK) {
+        static uint8_t none[1];
+        CK_ULONG ol = (CK_ULONG)(inl ? inl : 1);
+        rv = C_Decrypt(h, joined, (CK_ULONG)(inl + tag_len), inl ? out : none, &ol);
+        if (rv == FHSM_RV_OK && ol != inl) rv = FHSM_RV_FUNCTION_FAILED;
+        fhsm_op_t *op = op_slot(g_op_dec, h);
+        if (op && op->active) op_reset(op);
+    }
+    OPENSSL_clear_free(joined, inl + tag_len);
+    return rv;
+}
+
+/* C_MessageEncryptInit and C_MessageDecryptInit: the checks C_EncryptInit /
+ * C_DecryptInit make of the key and mechanism, made once here so that a
+ * process that cannot run is refused at its start. */
+static CK_RV msg_init(CK_SESSION_HANDLE h, fhsm_msg_t *tab, CK_MECHANISM *pMech,
+                      CK_OBJECT_HANDLE hKey, int enc) {
+    fhsm_token_t *t = fhsm_session_token(h);
+    if (!t || h == 0 || h >= FHSM_MAX_SESSIONS) return FHSM_RV_SESSION_HANDLE_INVALID;
+    fhsm_msg_t *m = &tab[h];
+    if (!pMech) { msg_clear(m); return FHSM_RV_OK; }   /* §5.9.1: terminate */
+    if (m->on) return FHSM_RV_OPERATION_ACTIVE;
+    const CK_ULONG mech = pMech->mechanism;
+    if (msg_param_size(mech) == 0 || !fhsm_provider_mech_available(mech))
+        return FHSM_RV_MECHANISM_INVALID;
+    if (mech == FHSM_CKM_CHACHAPOLY && (fhsm_build_fips_strict || fhsm_mode_is_fips()))
+        return FHSM_RV_MECHANISM_INVALID;
+    { CK_RV kc = fhsm_key_handle_visible(t, hKey, FHSM_RV_KEY_HANDLE_INVALID); if (kc != FHSM_RV_OK) return kc; }
+    { CK_RV kc = fhsm_require_key(t, hKey); if (kc != FHSM_RV_OK) return kc; }
+    { CK_RV tc = fhsm_check_key_mech_type(t, hKey, mech); if (tc != FHSM_RV_OK) return tc; }
+    { CK_RV ac = fhsm_check_allowed_mech(t, hKey, mech); if (ac != FHSM_RV_OK) return ac; }
+    { CK_RV uc = fhsm_check_usage(t, hKey, enc ? FHSM_USAGE_ENCRYPT : FHSM_USAGE_DECRYPT);
+      if (uc != FHSM_RV_OK) return uc; }
+    if (!pMech->pParameter || pMech->ulParameterLen != msg_param_size(mech))
+        return FHSM_RV_MECHANISM_PARAM_INVALID;
+    msg_clear(m);
+    m->on = 1; m->mech = mech; m->key = hKey;
+    return FHSM_RV_OK;
+}
+
+static fhsm_msg_t *msg_of(fhsm_msg_t *tab, CK_SESSION_HANDLE h) {
+    if (h == 0 || h >= FHSM_MAX_SESSIONS || !fhsm_session_token(h)) return NULL;
+    return &tab[h];
+}
+
+/* C_*MessageBegin: the IV and AAD of a multipart message. */
+static CK_RV msg_begin(CK_SESSION_HANDLE h, fhsm_msg_t *tab, int enc, void *pParameter,
+                       CK_ULONG ulParameterLen, unsigned char *pAAD, CK_ULONG ulAADLen) {
+    fhsm_msg_t *m = msg_of(tab, h);
+    if (!m) return FHSM_RV_SESSION_HANDLE_INVALID;
+    if (!m->on) return FHSM_RV_OPERATION_NOT_INITIALIZED;
+    if (m->in_msg) return FHSM_RV_OPERATION_ACTIVE;
+    msg_params_t pp;
+    CK_RV rv = msg_read_params(m->mech, pParameter, ulParameterLen, &pp);
+    if (rv != FHSM_RV_OK) return rv;
+    if ((ulAADLen && !pAAD) || ulAADLen > FHSM_AAD_MAX) return FHSM_RV_ARGUMENTS_BAD;
+    if (enc) {
+        rv = msg_make_iv(m, &pp, m->iv);
+        if (rv != FHSM_RV_OK) return rv;
+        memcpy(pp.iv, m->iv, pp.iv_len);
+    } else {
+        memcpy(m->iv, pp.iv, pp.iv_len);
+    }
+    m->iv_len = pp.iv_len;
+    if (ulAADLen) {
+        m->aad = OPENSSL_malloc(ulAADLen);
+        if (!m->aad) { msg_end_message(m); return FHSM_RV_HOST_MEMORY; }
+        memcpy(m->aad, pAAD, ulAADLen);
+        m->aad_len = ulAADLen;
+    }
+    m->in_msg = 1;
+    return FHSM_RV_OK;
+}
+
+/* Append a part to the open message; an error ends it. */
+static CK_RV msg_append(fhsm_msg_t *m, const unsigned char *part, size_t n) {
+    if (n == 0) return FHSM_RV_OK;
+    if (n > FHSM_MULTIPART_MAX || m->len > FHSM_MULTIPART_MAX - n) {
+        msg_end_message(m); return FHSM_RV_DATA_LEN_RANGE;
+    }
+    if (m->len + n > m->cap) {
+        size_t cap = m->cap ? m->cap : 256;
+        while (cap < m->len + n) cap *= 2;
+        if (cap > FHSM_MULTIPART_MAX) cap = FHSM_MULTIPART_MAX;
+        uint8_t *nb = OPENSSL_malloc(cap);
+        if (!nb) { msg_end_message(m); return FHSM_RV_HOST_MEMORY; }
+        if (m->len) memcpy(nb, m->buf, m->len);
+        if (m->buf) OPENSSL_clear_free(m->buf, m->cap);
+        m->buf = nb; m->cap = cap;
+    }
+    memcpy(m->buf + m->len, part, n);
+    m->len += n;
+    return FHSM_RV_OK;
+}
+
+/* C_*MessageNext. Every part but the last returns no output; the last
+ * returns the whole message, after its tag is produced or checked. */
+static CK_RV msg_next(CK_SESSION_HANDLE h, fhsm_msg_t *tab, int enc, void *pParameter,
+                      CK_ULONG ulParameterLen, unsigned char *pIn, CK_ULONG ulInLen,
+                      unsigned char *pOut, CK_ULONG *pulOutLen, CK_FLAGS flags) {
+    fhsm_msg_t *m = msg_of(tab, h);
+    if (!m) return FHSM_RV_SESSION_HANDLE_INVALID;
+    if (!m->on || !m->in_msg) return FHSM_RV_OPERATION_NOT_INITIALIZED;
+    if (!pulOutLen || (ulInLen && !pIn)) { msg_end_message(m); return FHSM_RV_ARGUMENTS_BAD; }
+    if (ulInLen > 0x7FFFFFFFUL) { msg_end_message(m); return FHSM_RV_DATA_LEN_RANGE; }
+    if (!(flags & FHSM_CKF_END_OF_MESSAGE)) {
+        if (pOut == NULL) { *pulOutLen = 0; return FHSM_RV_OK; }
+        CK_RV ar = msg_append(m, pIn, (size_t)ulInLen);
+        if (ar == FHSM_RV_OK) *pulOutLen = 0;
+        return ar;
+    }
+    if (ulInLen > FHSM_MULTIPART_MAX || m->len > FHSM_MULTIPART_MAX - ulInLen) {
+        msg_end_message(m); return FHSM_RV_DATA_LEN_RANGE;
+    }
+    const size_t total = m->len + (size_t)ulInLen;
+    if (pOut == NULL) { *pulOutLen = (CK_ULONG)total; return FHSM_RV_OK; }
+    if (*pulOutLen < total) { *pulOutLen = (CK_ULONG)total; return 0x00000150UL; }
+    msg_params_t pp;
+    CK_RV rv = msg_read_params(m->mech, pParameter, ulParameterLen, &pp);
+    if (rv == FHSM_RV_OK) rv = msg_append(m, pIn, (size_t)ulInLen);
+    if (rv == FHSM_RV_OK) {
+        static uint8_t none[1];
+        rv = enc ? msg_encrypt_one(h, m, m->iv, m->iv_len, m->aad, m->aad_len, pp.tag_len,
+                                   m->buf ? m->buf : none, m->len, pOut, pp.tag)
+                 : msg_decrypt_one(h, m, m->iv, m->iv_len, m->aad, m->aad_len, pp.tag,
+                                   pp.tag_len, m->buf ? m->buf : none, m->len, pOut);
+        *pulOutLen = rv == FHSM_RV_OK ? (CK_ULONG)total : 0;
+    }
+    msg_end_message(m);
+    return rv;
+}
+
+CK_RV C_MessageEncryptInit(CK_SESSION_HANDLE hSession, CK_MECHANISM *pMechanism,
+                           CK_OBJECT_HANDLE hKey) {
+    FHSM_API_SHARED(); FHSM_REQUIRE_INITIALIZED();
+    return msg_init(hSession, g_msg_enc, pMechanism, hKey, 1);
+}
+
+CK_RV C_EncryptMessage(CK_SESSION_HANDLE hSession, void *pParameter, CK_ULONG ulParameterLen,
+                       unsigned char *pAssociatedData, CK_ULONG ulAssociatedDataLen,
+                       unsigned char *pPlaintext, CK_ULONG ulPlaintextLen,
+                       unsigned char *pCiphertext, CK_ULONG *pulCiphertextLen) {
+    FHSM_API_SHARED(); FHSM_REQUIRE_INITIALIZED();
+    fhsm_msg_t *m = msg_of(g_msg_enc, hSession);
+    if (!m) return FHSM_RV_SESSION_HANDLE_INVALID;
+    if (!m->on) return FHSM_RV_OPERATION_NOT_INITIALIZED;
+    if (m->in_msg) return FHSM_RV_OPERATION_ACTIVE;
+    if (!pulCiphertextLen || (ulPlaintextLen && !pPlaintext)
+        || (ulAssociatedDataLen && !pAssociatedData))
+        return FHSM_RV_ARGUMENTS_BAD;
+    if (ulPlaintextLen > FHSM_MULTIPART_MAX || ulAssociatedDataLen > FHSM_AAD_MAX)
+        return FHSM_RV_DATA_LEN_RANGE;
+    if (pCiphertext == NULL) { *pulCiphertextLen = ulPlaintextLen; return FHSM_RV_OK; }
+    if (*pulCiphertextLen < ulPlaintextLen) {
+        *pulCiphertextLen = ulPlaintextLen; return 0x00000150UL;   /* CKR_BUFFER_TOO_SMALL */
+    }
+    msg_params_t pp;
+    CK_RV rv = msg_read_params(m->mech, pParameter, ulParameterLen, &pp);
+    if (rv != FHSM_RV_OK) return rv;
+    uint8_t iv[64];
+    rv = msg_make_iv(m, &pp, iv);
+    if (rv != FHSM_RV_OK) return rv;
+    /* pPlaintext and pCiphertext may be one buffer (§5.9.2): the plaintext is
+     * read whole by C_Encrypt before msg_encrypt_one writes. */
+    rv = msg_encrypt_one(hSession, m, iv, pp.iv_len, pAssociatedData, ulAssociatedDataLen,
+                         pp.tag_len, pPlaintext, ulPlaintextLen, pCiphertext, pp.tag);
+    if (rv == FHSM_RV_OK) {
+        memcpy(pp.iv, iv, pp.iv_len);
+        *pulCiphertextLen = ulPlaintextLen;
+    }
+    OPENSSL_cleanse(iv, sizeof iv);
+    return rv;
+}
+
+CK_RV C_EncryptMessageBegin(CK_SESSION_HANDLE hSession, void *pParameter,
+                            CK_ULONG ulParameterLen, unsigned char *pAssociatedData,
+                            CK_ULONG ulAssociatedDataLen) {
+    FHSM_API_SHARED(); FHSM_REQUIRE_INITIALIZED();
+    return msg_begin(hSession, g_msg_enc, 1, pParameter, ulParameterLen,
+                     pAssociatedData, ulAssociatedDataLen);
+}
+
+CK_RV C_EncryptMessageNext(CK_SESSION_HANDLE hSession, void *pParameter,
+                           CK_ULONG ulParameterLen, unsigned char *pPlaintextPart,
+                           CK_ULONG ulPlaintextPartLen, unsigned char *pCiphertextPart,
+                           CK_ULONG *pulCiphertextPartLen, CK_FLAGS flags) {
+    FHSM_API_SHARED(); FHSM_REQUIRE_INITIALIZED();
+    return msg_next(hSession, g_msg_enc, 1, pParameter, ulParameterLen, pPlaintextPart,
+                    ulPlaintextPartLen, pCiphertextPart, pulCiphertextPartLen, flags);
+}
+
+CK_RV C_MessageEncryptFinal(CK_SESSION_HANDLE hSession) {
+    FHSM_API_SHARED(); FHSM_REQUIRE_INITIALIZED();
+    fhsm_msg_t *m = msg_of(g_msg_enc, hSession);
+    if (!m) return FHSM_RV_SESSION_HANDLE_INVALID;
+    if (!m->on) return FHSM_RV_OPERATION_NOT_INITIALIZED;
+    msg_clear(m);
+    return FHSM_RV_OK;
+}
+
+CK_RV C_MessageDecryptInit(CK_SESSION_HANDLE hSession, CK_MECHANISM *pMechanism,
+                           CK_OBJECT_HANDLE hKey) {
+    FHSM_API_SHARED(); FHSM_REQUIRE_INITIALIZED();
+    return msg_init(hSession, g_msg_dec, pMechanism, hKey, 0);
+}
+
+CK_RV C_DecryptMessage(CK_SESSION_HANDLE hSession, void *pParameter, CK_ULONG ulParameterLen,
+                       unsigned char *pAssociatedData, CK_ULONG ulAssociatedDataLen,
+                       unsigned char *pCiphertext, CK_ULONG ulCiphertextLen,
+                       unsigned char *pPlaintext, CK_ULONG *pulPlaintextLen) {
+    FHSM_API_SHARED(); FHSM_REQUIRE_INITIALIZED();
+    fhsm_msg_t *m = msg_of(g_msg_dec, hSession);
+    if (!m) return FHSM_RV_SESSION_HANDLE_INVALID;
+    if (!m->on) return FHSM_RV_OPERATION_NOT_INITIALIZED;
+    if (m->in_msg) return FHSM_RV_OPERATION_ACTIVE;
+    if (!pulPlaintextLen || (ulCiphertextLen && !pCiphertext)
+        || (ulAssociatedDataLen && !pAssociatedData))
+        return FHSM_RV_ARGUMENTS_BAD;
+    if (ulCiphertextLen > FHSM_MULTIPART_MAX || ulAssociatedDataLen > FHSM_AAD_MAX)
+        return 0x00000041UL;                         /* CKR_ENCRYPTED_DATA_LEN_RANGE */
+    if (pPlaintext == NULL) { *pulPlaintextLen = ulCiphertextLen; return FHSM_RV_OK; }
+    if (*pulPlaintextLen < ulCiphertextLen) {
+        *pulPlaintextLen = ulCiphertextLen; return 0x00000150UL;   /* CKR_BUFFER_TOO_SMALL */
+    }
+    msg_params_t pp;
+    CK_RV rv = msg_read_params(m->mech, pParameter, ulParameterLen, &pp);
+    if (rv != FHSM_RV_OK) return rv;
+    uint8_t iv[64];
+    memcpy(iv, pp.iv, pp.iv_len);
+    rv = msg_decrypt_one(hSession, m, iv, pp.iv_len, pAssociatedData, ulAssociatedDataLen,
+                         pp.tag, pp.tag_len, pCiphertext, ulCiphertextLen, pPlaintext);
+    *pulPlaintextLen = rv == FHSM_RV_OK ? ulCiphertextLen : 0;
+    return rv;
+}
+
+CK_RV C_DecryptMessageBegin(CK_SESSION_HANDLE hSession, void *pParameter,
+                            CK_ULONG ulParameterLen, unsigned char *pAssociatedData,
+                            CK_ULONG ulAssociatedDataLen) {
+    FHSM_API_SHARED(); FHSM_REQUIRE_INITIALIZED();
+    return msg_begin(hSession, g_msg_dec, 0, pParameter, ulParameterLen,
+                     pAssociatedData, ulAssociatedDataLen);
+}
+
+CK_RV C_DecryptMessageNext(CK_SESSION_HANDLE hSession, void *pParameter,
+                           CK_ULONG ulParameterLen, unsigned char *pCiphertextPart,
+                           CK_ULONG ulCiphertextPartLen, unsigned char *pPlaintextPart,
+                           CK_ULONG *pulPlaintextPartLen, CK_FLAGS flags) {
+    FHSM_API_SHARED(); FHSM_REQUIRE_INITIALIZED();
+    return msg_next(hSession, g_msg_dec, 0, pParameter, ulParameterLen, pCiphertextPart,
+                    ulCiphertextPartLen, pPlaintextPart, pulPlaintextPartLen, flags);
+}
+
+CK_RV C_MessageDecryptFinal(CK_SESSION_HANDLE hSession) {
+    FHSM_API_SHARED(); FHSM_REQUIRE_INITIALIZED();
+    fhsm_msg_t *m = msg_of(g_msg_dec, hSession);
+    if (!m) return FHSM_RV_SESSION_HANDLE_INVALID;
+    if (!m->on) return FHSM_RV_OPERATION_NOT_INITIALIZED;
+    msg_clear(m);
+    return FHSM_RV_OK;
+}
+
 /* AES-GCM Update/Final via EVP_CIPHER_CTX. */
 /* Multipart cipher kind : 0 = GCM (stream + auth tag), 1 = CTR (stream),
  * 2 = ECB/CBC (block, no padding), 3 = CBC-PAD (block, PKCS#7 padding).
@@ -19996,6 +20548,18 @@ static void fhsm_fill_v3_0_table(void) {
      * lead to the same table. */
     fhsm_function_list_3_0.pfn[68] = (void*)(uintptr_t)C_GetInterfaceList;
     fhsm_function_list_3_0.pfn[69] = (void*)(uintptr_t)C_GetInterface;
+    /* Message-based encryption and decryption (2.10.0), in the order of the
+     * v3.0 pkcs11f.h: 70 C_LoginUser, 71 C_SessionCancel, then these ten. */
+    fhsm_function_list_3_0.pfn[72] = (void*)(uintptr_t)C_MessageEncryptInit;
+    fhsm_function_list_3_0.pfn[73] = (void*)(uintptr_t)C_EncryptMessage;
+    fhsm_function_list_3_0.pfn[74] = (void*)(uintptr_t)C_EncryptMessageBegin;
+    fhsm_function_list_3_0.pfn[75] = (void*)(uintptr_t)C_EncryptMessageNext;
+    fhsm_function_list_3_0.pfn[76] = (void*)(uintptr_t)C_MessageEncryptFinal;
+    fhsm_function_list_3_0.pfn[77] = (void*)(uintptr_t)C_MessageDecryptInit;
+    fhsm_function_list_3_0.pfn[78] = (void*)(uintptr_t)C_DecryptMessage;
+    fhsm_function_list_3_0.pfn[79] = (void*)(uintptr_t)C_DecryptMessageBegin;
+    fhsm_function_list_3_0.pfn[80] = (void*)(uintptr_t)C_DecryptMessageNext;
+    fhsm_function_list_3_0.pfn[81] = (void*)(uintptr_t)C_MessageDecryptFinal;
 }
 
 static void fhsm_init_v3_0_table(void) {

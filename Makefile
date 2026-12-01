@@ -1063,6 +1063,11 @@ tests/test_check_value: tests/test_check_value.c libfreehsm.so
 tests/test_verify_signature: tests/test_verify_signature.c libfreehsm.so
 	$(CC) $(CFLAGS) -o $@ $< -ldl
 
+# Message-based encryption and decryption (v3.0): AES-GCM against C_Encrypt,
+# the IV generators, multipart messages, AES-CCM, ChaCha20-Poly1305.
+tests/test_message_crypt: tests/test_message_crypt.c libfreehsm.so
+	$(CC) $(CFLAGS) -o $@ $< -ldl
+
 # CKA_WRAP_WITH_TRUSTED: the refusal half. The positive half needs an SO
 # session to mint a CKA_TRUSTED wrapper and is left to pkcs11-check.
 tests/test_wrap_with_trusted: tests/test_wrap_with_trusted.c libfreehsm.so
@@ -1504,6 +1509,7 @@ TEST_BINS = \
 	tests/test_nested_templates \
 	tests/test_check_value \
 	tests/test_verify_signature \
+	tests/test_message_crypt \
 	tests/test_wrap_with_trusted \
 	tests/test_wrap_unextractable \
 	tests/test_pub_value_absent \
@@ -1727,6 +1733,8 @@ tests: $(TEST_BINS) tools/fhsm-token tools/fhsm-csr tools/fhsm-ca tools/fhsm-sig
 		$(TEST_LD) ./tests/test_check_value
 	FHSM_INTEGRITY_ALLOW_UNSIGNED=1 FHSM_TOKENS_DIR=$$(mktemp -d) OPENSSL_CONF=/dev/null \
 		$(TEST_LD) ./tests/test_verify_signature
+	FHSM_INTEGRITY_ALLOW_UNSIGNED=1 FHSM_TOKENS_DIR=$$(mktemp -d) OPENSSL_CONF=/dev/null \
+		$(TEST_LD) ./tests/test_message_crypt
 	FHSM_INTEGRITY_ALLOW_UNSIGNED=1 FHSM_TOKENS_DIR=$$(mktemp -d) OPENSSL_CONF=/dev/null \
 		$(TEST_LD) ./tests/test_wrap_with_trusted
 	FHSM_INTEGRITY_ALLOW_UNSIGNED=1 FHSM_TOKENS_DIR=$$(mktemp -d) OPENSSL_CONF=/dev/null \
