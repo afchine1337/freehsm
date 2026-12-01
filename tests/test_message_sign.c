@@ -139,6 +139,16 @@ static void exercise(CK_SESSION_HANDLE s, const char *name, CK_MECHANISM *m,
        "C_Sign, for reference");
     ok(C_MessageSignInit(s, m, sk) == CKR_OK, "C_MessageSignInit");
     ok(C_MessageSignInit(s, m, sk) == CKR_OPERATION_ACTIVE, "  a second one: CKR_OPERATION_ACTIVE");
+    {
+        /* None of these mechanisms has a per-message parameter: one given,
+         * whatever its claimed length, is refused, not ignored. */
+        CK_BYTE junk[8] = {0};
+        CK_ULONG jl = sizeof sig;
+        ok(C_SignMessageBegin(s, junk, (CK_ULONG)1 << 62) == CKR_MECHANISM_PARAM_INVALID
+           && C_SignMessage(s, junk, sizeof junk, g_data, DL, sig, &jl) == CKR_MECHANISM_PARAM_INVALID
+           && C_SignMessageNext(s, NULL, 0, g_data, 1, NULL, NULL) == CKR_OPERATION_NOT_INITIALIZED,
+           "a per-message parameter: CKR_MECHANISM_PARAM_INVALID, no message opened");
+    }
 
     CK_ULONG need = 0, small = 1;
     ok(C_SignMessage(s, NULL, 0, g_data, DL, NULL, &need) == CKR_OK && need >= (deterministic ? rl : 1),

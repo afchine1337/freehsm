@@ -19908,6 +19908,15 @@ static int msg_sig_param_ok(CK_ULONG mech, const void *p, CK_ULONG pl) {
     return 0;
 }
 
+/* The per-message pParameter of C_SignMessage, C_VerifyMessage and their
+ * Begin and Next: none of the mechanisms taken has one, so anything but
+ * (NULL, 0) is CKR_MECHANISM_PARAM_INVALID. It was ignored, and a length of
+ * 2^63 came back CKR_OK (pkcs11-check
+ * TestMessageApiLengthBoundary::test_*_message_multipart_isize_input_len). */
+static CK_RV msg_sig_no_param(const void *p, CK_ULONG pl) {
+    return (pl == 0 && p == NULL) ? FHSM_RV_OK : FHSM_RV_MECHANISM_PARAM_INVALID;
+}
+
 static CK_RV msg_sig_init(CK_SESSION_HANDLE h, fhsm_msg_t *tab, CK_MECHANISM *pMech,
                           CK_OBJECT_HANDLE hKey, int sign) {
     if (!fhsm_session_token(h) || h == 0 || h >= FHSM_MAX_SESSIONS)
@@ -19987,11 +19996,11 @@ CK_RV C_SignMessage(CK_SESSION_HANDLE hSession, void *pParameter, CK_ULONG ulPar
                     unsigned char *pData, CK_ULONG ulDataLen,
                     unsigned char *pSignature, CK_ULONG *pulSignatureLen) {
     FHSM_API_SHARED(); FHSM_REQUIRE_INITIALIZED();
-    (void)pParameter; (void)ulParameterLen;
     fhsm_msg_t *m = msg_of(g_msg_sig, hSession);
     if (!m) return FHSM_RV_SESSION_HANDLE_INVALID;
     if (!m->on) return FHSM_RV_OPERATION_NOT_INITIALIZED;
     if (m->in_msg) return FHSM_RV_OPERATION_ACTIVE;
+    { CK_RV pr = msg_sig_no_param(pParameter, ulParameterLen); if (pr != FHSM_RV_OK) return pr; }
     if (!pulSignatureLen || (ulDataLen && !pData)) return FHSM_RV_ARGUMENTS_BAD;
     if (ulDataLen > FHSM_MULTIPART_MAX) return FHSM_RV_DATA_LEN_RANGE;
     return msg_sign_one(hSession, m, pData, ulDataLen, pSignature, pulSignatureLen);
@@ -20000,11 +20009,11 @@ CK_RV C_SignMessage(CK_SESSION_HANDLE hSession, void *pParameter, CK_ULONG ulPar
 CK_RV C_SignMessageBegin(CK_SESSION_HANDLE hSession, void *pParameter,
                          CK_ULONG ulParameterLen) {
     FHSM_API_SHARED(); FHSM_REQUIRE_INITIALIZED();
-    (void)pParameter; (void)ulParameterLen;
     fhsm_msg_t *m = msg_of(g_msg_sig, hSession);
     if (!m) return FHSM_RV_SESSION_HANDLE_INVALID;
     if (!m->on) return FHSM_RV_OPERATION_NOT_INITIALIZED;
     if (m->in_msg) return FHSM_RV_OPERATION_ACTIVE;
+    { CK_RV pr = msg_sig_no_param(pParameter, ulParameterLen); if (pr != FHSM_RV_OK) return pr; }
     m->in_msg = 1;
     return FHSM_RV_OK;
 }
@@ -20013,10 +20022,11 @@ CK_RV C_SignMessageNext(CK_SESSION_HANDLE hSession, void *pParameter, CK_ULONG u
                         unsigned char *pDataPart, CK_ULONG ulDataPartLen,
                         unsigned char *pSignature, CK_ULONG *pulSignatureLen) {
     FHSM_API_SHARED(); FHSM_REQUIRE_INITIALIZED();
-    (void)pParameter; (void)ulParameterLen;
     fhsm_msg_t *m = msg_of(g_msg_sig, hSession);
     if (!m) return FHSM_RV_SESSION_HANDLE_INVALID;
     if (!m->on || !m->in_msg) return FHSM_RV_OPERATION_NOT_INITIALIZED;
+    { CK_RV pr = msg_sig_no_param(pParameter, ulParameterLen);
+      if (pr != FHSM_RV_OK) { msg_end_message(m); return pr; } }
     if (ulDataPartLen && !pDataPart) { msg_end_message(m); return FHSM_RV_ARGUMENTS_BAD; }
     if (ulDataPartLen > 0x7FFFFFFFUL) { msg_end_message(m); return FHSM_RV_DATA_LEN_RANGE; }
     if (!pulSignatureLen)                     /* more to follow (§5.14.4) */
@@ -20052,11 +20062,11 @@ CK_RV C_VerifyMessage(CK_SESSION_HANDLE hSession, void *pParameter, CK_ULONG ulP
                       unsigned char *pData, CK_ULONG ulDataLen,
                       unsigned char *pSignature, CK_ULONG ulSignatureLen) {
     FHSM_API_SHARED(); FHSM_REQUIRE_INITIALIZED();
-    (void)pParameter; (void)ulParameterLen;
     fhsm_msg_t *m = msg_of(g_msg_ver, hSession);
     if (!m) return FHSM_RV_SESSION_HANDLE_INVALID;
     if (!m->on) return FHSM_RV_OPERATION_NOT_INITIALIZED;
     if (m->in_msg) return FHSM_RV_OPERATION_ACTIVE;
+    { CK_RV pr = msg_sig_no_param(pParameter, ulParameterLen); if (pr != FHSM_RV_OK) return pr; }
     if ((ulDataLen && !pData) || !pSignature) return FHSM_RV_ARGUMENTS_BAD;
     if (ulDataLen > FHSM_MULTIPART_MAX) return FHSM_RV_DATA_LEN_RANGE;
     return msg_verify_one(hSession, m, pData, ulDataLen, pSignature, ulSignatureLen);
@@ -20065,11 +20075,11 @@ CK_RV C_VerifyMessage(CK_SESSION_HANDLE hSession, void *pParameter, CK_ULONG ulP
 CK_RV C_VerifyMessageBegin(CK_SESSION_HANDLE hSession, void *pParameter,
                            CK_ULONG ulParameterLen) {
     FHSM_API_SHARED(); FHSM_REQUIRE_INITIALIZED();
-    (void)pParameter; (void)ulParameterLen;
     fhsm_msg_t *m = msg_of(g_msg_ver, hSession);
     if (!m) return FHSM_RV_SESSION_HANDLE_INVALID;
     if (!m->on) return FHSM_RV_OPERATION_NOT_INITIALIZED;
     if (m->in_msg) return FHSM_RV_OPERATION_ACTIVE;
+    { CK_RV pr = msg_sig_no_param(pParameter, ulParameterLen); if (pr != FHSM_RV_OK) return pr; }
     m->in_msg = 1;
     return FHSM_RV_OK;
 }
@@ -20078,10 +20088,11 @@ CK_RV C_VerifyMessageNext(CK_SESSION_HANDLE hSession, void *pParameter, CK_ULONG
                           unsigned char *pDataPart, CK_ULONG ulDataPartLen,
                           unsigned char *pSignature, CK_ULONG ulSignatureLen) {
     FHSM_API_SHARED(); FHSM_REQUIRE_INITIALIZED();
-    (void)pParameter; (void)ulParameterLen;
     fhsm_msg_t *m = msg_of(g_msg_ver, hSession);
     if (!m) return FHSM_RV_SESSION_HANDLE_INVALID;
     if (!m->on || !m->in_msg) return FHSM_RV_OPERATION_NOT_INITIALIZED;
+    { CK_RV pr = msg_sig_no_param(pParameter, ulParameterLen);
+      if (pr != FHSM_RV_OK) { msg_end_message(m); return pr; } }
     if (ulDataPartLen && !pDataPart) { msg_end_message(m); return FHSM_RV_ARGUMENTS_BAD; }
     if (ulDataPartLen > 0x7FFFFFFFUL) { msg_end_message(m); return FHSM_RV_DATA_LEN_RANGE; }
     if (!pSignature)                          /* more to follow (§5.16.4) */
