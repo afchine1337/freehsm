@@ -21,6 +21,15 @@ project adheres to [Semantic Versioning](https://semver.org/).
   under 16 bytes on a SHA-1 rule, where three bytes of SHA-1 would expose it.
   It was absent, and pkcs11-check skipped its tests.
   `tests/test_check_value.c`.
+* **`C_VerifySignatureInit`, `C_VerifySignature`, `C_VerifySignatureUpdate`,
+  `C_VerifySignatureFinal`** (PKCS#11 v3.2 §5.15.7-10): verification with
+  the signature given at Init and the data after, in the v3.2 function list
+  (slots 94 to 97), where they answered `CKR_FUNCTION_NOT_SUPPORTED`. Every
+  mechanism `C_VerifyInit` takes, through the same code. An operation
+  started by one Init is not run by the other family's functions. A
+  signature over 64 KiB is reported as `CKR_SIGNATURE_LEN_RANGE` when the
+  operation ends, since `C_VerifySignatureInit` has no such return.
+  `tests/test_verify_signature.c`.
 
 ## [2.9.0] --- 2026-12-01
 

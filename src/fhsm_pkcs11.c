@@ -328,6 +328,15 @@ FHSM_EXPORT CK_RV C_VerifyInit(CK_SESSION_HANDLE hSession,
 FHSM_EXPORT CK_RV C_Verify(CK_SESSION_HANDLE hSession,
                             unsigned char *pData, CK_ULONG ulDataLen,
                             unsigned char *pSignature, CK_ULONG ulSignatureLen);
+/* PKCS#11 v3.2: the signature at Init, the data after (§5.15.7-10). */
+FHSM_EXPORT CK_RV C_VerifySignatureInit(CK_SESSION_HANDLE hSession,
+                                         CK_MECHANISM *pMechanism, CK_OBJECT_HANDLE hKey,
+                                         unsigned char *pSignature, CK_ULONG ulSignatureLen);
+FHSM_EXPORT CK_RV C_VerifySignature(CK_SESSION_HANDLE hSession,
+                                     unsigned char *pData, CK_ULONG ulDataLen);
+FHSM_EXPORT CK_RV C_VerifySignatureUpdate(CK_SESSION_HANDLE hSession,
+                                           unsigned char *pPart, CK_ULONG ulPartLen);
+FHSM_EXPORT CK_RV C_VerifySignatureFinal(CK_SESSION_HANDLE hSession);
 /* Multi-part streaming variants. */
 FHSM_EXPORT CK_RV C_DigestUpdate(CK_SESSION_HANDLE hSession,
                                    unsigned char *pPart, CK_ULONG ulPartLen);
@@ -2612,6 +2621,43 @@ typedef struct fhsm_find_state_s {
     int       active;
 } fhsm_find_state_t;
 static fhsm_find_state_t g_finds[FHSM_MAX_SESSIONS];   /* one slot per session */
+
+/* C_VerifySignatureInit's signature, per session (PKCS#11 v3.2 §5.15.7).
+ * The operation itself is the session's verify operation, g_op_ver, which
+ * C_VerifyInit starts: one implementation of every verification mechanism,
+ * reached two ways. This holds what the second way adds, the signature given
+ * up front, until C_VerifySignature or C_VerifySignatureFinal hands it to
+ * C_Verify or C_VerifyFinal.
+ *
+ * `on` while the session's verify operation is one C_VerifySignatureInit
+ * started. C_Verify, C_VerifyUpdate and C_VerifyFinal refuse it then, as
+ * C_VerifySignature refuses one C_VerifyInit started: neither family runs
+ * the other's operation. `inner` is set around the calls the four functions
+ * make into the other three. `too_long`: the signature was over
+ * FHSM_VSIG_MAX, which C_VerifySignatureInit cannot report (its return
+ * values have no CKR_SIGNATURE_LEN_RANGE), so the end of the operation
+ * does. */
+#define FHSM_VSIG_MAX 65536u   /* SLH-DSA's largest is 49856 bytes */
+typedef struct {
+    uint8_t *sig;
+    size_t   len;
+    int      on;
+    int      inner;
+    int      too_long;
+} fhsm_vsig_t;
+static fhsm_vsig_t g_vsig[FHSM_MAX_SESSIONS];
+
+static void vsig_clear(CK_SESSION_HANDLE h) {
+    if (h >= FHSM_MAX_SESSIONS) return;
+    if (g_vsig[h].sig) OPENSSL_clear_free(g_vsig[h].sig, g_vsig[h].len ? g_vsig[h].len : 1);
+    memset(&g_vsig[h], 0, sizeof g_vsig[h]);
+}
+
+/* 1 when the session's verify operation is C_VerifySignatureInit's and the
+ * caller is not one of its four functions. */
+static int vsig_refused(CK_SESSION_HANDLE h) {
+    return h < FHSM_MAX_SESSIONS && g_vsig[h].on && !g_vsig[h].inner;
+}
 
 /* Per-session active operation (Encrypt / Decrypt / Sign with key context). */
 typedef struct fhsm_op_s {
@@ -14055,20 +14101,24 @@ static fhsm_rv_t op_append_multipart(fhsm_op_t *op, const uint8_t *part,
     return FHSM_RV_OK;
 }
 
+/* Release one operation slot and leave it inactive. */
+static void op_reset(fhsm_op_t *op) {
+    EVP_CIPHER_CTX_free((EVP_CIPHER_CTX *)op->cipher_ctx);
+    EVP_MD_CTX_free((EVP_MD_CTX *)op->md_ctx);
+    EVP_MAC_CTX_free((EVP_MAC_CTX *)op->mac_ctx);
+    /* Before the memset, which would otherwise lose the pointer. */
+    op_free_aad(op);
+    op_free_multipart(op);
+    memset(op, 0, sizeof(*op));
+}
+
 static void fhsm_session_ops_reset(CK_SESSION_HANDLE h) {
     if (h == 0 || h >= FHSM_MAX_SESSIONS) return;
     fhsm_op_t *tabs[] = { &g_op_enc[h], &g_op_dec[h], &g_op_sig[h],
                           &g_op_dig[h], &g_op_ver[h] };
-    for (size_t i = 0; i < sizeof(tabs) / sizeof(tabs[0]); ++i) {
-        fhsm_op_t *op = tabs[i];
-        EVP_CIPHER_CTX_free((EVP_CIPHER_CTX *)op->cipher_ctx);
-        EVP_MD_CTX_free((EVP_MD_CTX *)op->md_ctx);
-        EVP_MAC_CTX_free((EVP_MAC_CTX *)op->mac_ctx);
-        /* Before the memset, which would otherwise lose the pointer. */
-        op_free_aad(op);
-        op_free_multipart(op);
-        memset(op, 0, sizeof(*op));
-    }
+    for (size_t i = 0; i < sizeof(tabs) / sizeof(tabs[0]); ++i)
+        op_reset(tabs[i]);
+    vsig_clear(h);
     memset(&g_oaep_enc[h], 0, sizeof(g_oaep_enc[h]));
     memset(&g_oaep_dec[h], 0, sizeof(g_oaep_dec[h]));
     if (h < sizeof(g_finds) / sizeof(g_finds[0]))
@@ -17800,6 +17850,7 @@ CK_RV C_Verify(CK_SESSION_HANDLE hSession, unsigned char *pData,
     FHSM_API_SHARED(); FHSM_REQUIRE_INITIALIZED();
     fhsm_op_t *op = op_slot(g_op_ver, hSession);
     if (!op || !op->active) return FHSM_RV_OPERATION_NOT_INITIALIZED;
+    if (vsig_refused(hSession)) return FHSM_RV_OPERATION_NOT_INITIALIZED;
     if (op_single_part_refused(op)) return FHSM_RV_OPERATION_ACTIVE;
     /* Reject an absurd input length before touching the data (#125 isize).
      * The same 2 GiB ceiling C_Encrypt / C_Decrypt have carried since the
@@ -18936,6 +18987,7 @@ CK_RV C_VerifyUpdate(CK_SESSION_HANDLE hSession, unsigned char *pPart,
     FHSM_API_SHARED(); FHSM_REQUIRE_INITIALIZED();
     fhsm_op_t *op = op_slot(g_op_ver, hSession);
     if (!op || !op->active) return FHSM_RV_OPERATION_NOT_INITIALIZED;
+    if (vsig_refused(hSession)) return FHSM_RV_OPERATION_NOT_INITIALIZED;
     op->multi = 1;
     /* Reject an absurd input length before touching the data (#125 isize).
      * The same 2 GiB ceiling C_Encrypt / C_Decrypt have carried since the
@@ -19013,6 +19065,7 @@ CK_RV C_VerifyFinal(CK_SESSION_HANDLE hSession, unsigned char *pSig,
     FHSM_API_SHARED(); FHSM_REQUIRE_INITIALIZED();
     fhsm_op_t *op = op_slot(g_op_ver, hSession);
     if (!op || !op->active) return FHSM_RV_OPERATION_NOT_INITIALIZED;
+    if (vsig_refused(hSession)) return FHSM_RV_OPERATION_NOT_INITIALIZED;
     if (!pSig) return FHSM_RV_ARGUMENTS_BAD;
     if (op->mechanism == CKM_COMPOSITE_MLDSA65_ED25519) {
         fhsm_token_t *ct = fhsm_session_token(hSession);
@@ -19124,6 +19177,108 @@ CK_RV C_VerifyFinal(CK_SESSION_HANDLE hSession, unsigned char *pSig,
              (fhsm_ct_memcmp(mac, pSig, fmac) == 0);
     OPENSSL_cleanse(mac, sizeof mac);
     return ok ? FHSM_RV_OK : FHSM_RV_SIGNATURE_INVALID;
+}
+
+/* ---------------------------------------------------------------------------
+ * C_VerifySignatureInit / C_VerifySignature / C_VerifySignatureUpdate /
+ * C_VerifySignatureFinal (PKCS#11 v3.2 §5.15.7-10): verification with the
+ * signature given at Init. Slots 94 to 97 of the v3.2 function list, which
+ * answered CKR_FUNCTION_NOT_SUPPORTED.
+ *
+ * Built on C_VerifyInit and its three successors rather than beside them:
+ * the mechanisms, key checks and comparisons are theirs, so the two families
+ * cannot disagree about what verifies. "Any mechanism that supports
+ * C_VerifyInit must also support C_VerifySignatureInit" holds by
+ * construction. What is added is the signature, kept in g_vsig, and the
+ * rule that each family runs only its own operation.
+ *
+ * Every return of C_VerifySignature and C_VerifySignatureFinal ends the
+ * operation, as §5.15.8 and §5.15.10 say, and so does an error from
+ * C_VerifySignatureUpdate. A C_VerifySignature after an Update is refused,
+ * as C_Verify refuses one, and ends it too.
+ * ------------------------------------------------------------------------- */
+static void vsig_end(CK_SESSION_HANDLE hSession) {
+    fhsm_op_t *op = op_slot(g_op_ver, hSession);
+    if (op && op->active) op_reset(op);
+    vsig_clear(hSession);
+}
+
+CK_RV C_VerifySignatureInit(CK_SESSION_HANDLE hSession, CK_MECHANISM *pMechanism,
+                            CK_OBJECT_HANDLE hKey, unsigned char *pSignature,
+                            CK_ULONG ulSignatureLen) {
+    FHSM_API_SHARED(); FHSM_REQUIRE_INITIALIZED();
+    if (fhsm_session_token(hSession) == NULL) return FHSM_RV_SESSION_HANDLE_INVALID;
+    fhsm_op_t *op = op_slot(g_op_ver, hSession);
+    if (!op || hSession >= FHSM_MAX_SESSIONS) return FHSM_RV_SESSION_HANDLE_INVALID;
+    /* A NULL mechanism ends the active verification, whichever Init began it
+     * (§5.15.7); with none active there is nothing to end. */
+    if (!pMechanism) {
+        vsig_end(hSession);
+        return FHSM_RV_OK;
+    }
+    if (pSignature == NULL && ulSignatureLen != 0) return FHSM_RV_ARGUMENTS_BAD;
+    if (op->active) return FHSM_RV_OPERATION_ACTIVE;
+    const int too_long = ulSignatureLen > FHSM_VSIG_MAX;
+    const size_t keep = too_long ? 0 : (size_t)ulSignatureLen;
+    uint8_t *copy = OPENSSL_malloc(keep ? keep : 1);
+    if (!copy) return FHSM_RV_HOST_MEMORY;
+    if (keep) memcpy(copy, pSignature, keep);
+    CK_RV rv = C_VerifyInit(hSession, pMechanism, hKey);
+    if (rv != FHSM_RV_OK) { OPENSSL_clear_free(copy, keep ? keep : 1); return rv; }
+    vsig_clear(hSession);
+    g_vsig[hSession].sig = copy;
+    g_vsig[hSession].len = keep;
+    g_vsig[hSession].too_long = too_long;
+    g_vsig[hSession].on = 1;
+    return FHSM_RV_OK;
+}
+
+CK_RV C_VerifySignature(CK_SESSION_HANDLE hSession, unsigned char *pData,
+                        CK_ULONG ulDataLen) {
+    FHSM_API_SHARED(); FHSM_REQUIRE_INITIALIZED();
+    if (hSession >= FHSM_MAX_SESSIONS || !g_vsig[hSession].on)
+        return FHSM_RV_OPERATION_NOT_INITIALIZED;
+    fhsm_vsig_t *v = &g_vsig[hSession];
+    CK_RV rv;
+    if (v->too_long) {
+        rv = 0x000000C1UL;                        /* CKR_SIGNATURE_LEN_RANGE */
+    } else {
+        v->inner = 1;
+        rv = C_Verify(hSession, pData, ulDataLen, v->sig, (CK_ULONG)v->len);
+        v->inner = 0;
+    }
+    vsig_end(hSession);
+    return rv;
+}
+
+CK_RV C_VerifySignatureUpdate(CK_SESSION_HANDLE hSession, unsigned char *pPart,
+                              CK_ULONG ulPartLen) {
+    FHSM_API_SHARED(); FHSM_REQUIRE_INITIALIZED();
+    if (hSession >= FHSM_MAX_SESSIONS || !g_vsig[hSession].on)
+        return FHSM_RV_OPERATION_NOT_INITIALIZED;
+    fhsm_vsig_t *v = &g_vsig[hSession];
+    v->inner = 1;
+    CK_RV rv = C_VerifyUpdate(hSession, pPart, ulPartLen);
+    v->inner = 0;
+    if (rv != FHSM_RV_OK) vsig_end(hSession);
+    return rv;
+}
+
+CK_RV C_VerifySignatureFinal(CK_SESSION_HANDLE hSession) {
+    FHSM_API_SHARED(); FHSM_REQUIRE_INITIALIZED();
+    if (hSession >= FHSM_MAX_SESSIONS || !g_vsig[hSession].on)
+        return FHSM_RV_OPERATION_NOT_INITIALIZED;
+    fhsm_vsig_t *v = &g_vsig[hSession];
+    CK_RV rv;
+    if (v->too_long) {
+        rv = 0x000000C1UL;                        /* CKR_SIGNATURE_LEN_RANGE */
+    } else {
+        v->inner = 1;
+        rv = C_VerifyFinal(hSession, v->sig, (CK_ULONG)v->len);
+        v->inner = 0;
+    }
+    vsig_end(hSession);
+    return rv;
 }
 
 /* AES-GCM Update/Final via EVP_CIPHER_CTX. */
@@ -19876,10 +20031,11 @@ static void fhsm_init_v3_0_table(void) {
  *                    C_AsyncGetID, C_AsyncJoin, C_WrapKeyAuthenticated,
  *                    C_UnwrapKeyAuthenticated)
  *
- * Two of those twelve are wired. The other ten answer CKR_FUNCTION_NOT_
- * SUPPORTED through fhsm_not_supported, which is what they are: a slot that
- * exists and refuses, rather than a slot that does not exist. This is not a
- * claim to implement v3.2.
+ * Six of those twelve are wired: the two KEM functions, and since 2.10.0
+ * the four C_VerifySignature functions. The other six answer
+ * CKR_FUNCTION_NOT_SUPPORTED through fhsm_not_supported, which is what they
+ * are: a slot that exists and refuses, rather than a slot that does not
+ * exist.
  * ------------------------------------------------------------------------- */
 struct CK_FUNCTION_LIST_3_2 {
     CK_VERSION version;     /* {3, 2} */
@@ -19903,6 +20059,10 @@ static void fhsm_fill_v3_2_table(void) {
     }
     fhsm_function_list_3_2.pfn[92] = (void*)(uintptr_t)C_EncapsulateKey;
     fhsm_function_list_3_2.pfn[93] = (void*)(uintptr_t)C_DecapsulateKey;
+    fhsm_function_list_3_2.pfn[94] = (void*)(uintptr_t)C_VerifySignatureInit;
+    fhsm_function_list_3_2.pfn[95] = (void*)(uintptr_t)C_VerifySignature;
+    fhsm_function_list_3_2.pfn[96] = (void*)(uintptr_t)C_VerifySignatureUpdate;
+    fhsm_function_list_3_2.pfn[97] = (void*)(uintptr_t)C_VerifySignatureFinal;
 }
 
 static void fhsm_init_v3_2_table(void) {

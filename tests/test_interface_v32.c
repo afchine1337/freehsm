@@ -81,6 +81,8 @@ struct FN_LIST { CK_VERSION version; void *pfn[104]; };
 #define SLOT_C_EncapsulateKey   92
 #define SLOT_C_DecapsulateKey   93
 #define SLOT_C_VerifySignatureInit 94
+#define SLOT_C_VerifySignatureFinal 97
+#define SLOT_C_GetSessionValidationFlags 98
 
 #define SO_PIN   "sopin1234"
 #define USER_PIN "userpin1234"
@@ -207,14 +209,19 @@ int main(void)
     struct FN_LIST *f = (struct FN_LIST *)sel->pFunctionList;
     ok(f->version.major == 3 && f->version.minor == 2, "and it is v3.2");
 
-    /* (3) Slots 92 and 93 are real, and 94 is honestly refused. A module that
+    /* (3) Slots 92 to 97 are real, and 98 is honestly refused. A module that
      *     filled every v3.2 slot with the same stub would pass a presence
-     *     check; this one distinguishes wired from refused. */
-    ok(f->pfn[SLOT_C_EncapsulateKey] != f->pfn[SLOT_C_VerifySignatureInit],
+     *     check; this one distinguishes wired from refused. 94 was the
+     *     refused reference until 2.10.0 wired the C_VerifySignature four. */
+    ok(f->pfn[SLOT_C_EncapsulateKey] != f->pfn[SLOT_C_GetSessionValidationFlags],
        "slot 92 is not the not-supported stub");
-    ok(f->pfn[SLOT_C_DecapsulateKey] != f->pfn[SLOT_C_VerifySignatureInit],
+    ok(f->pfn[SLOT_C_DecapsulateKey] != f->pfn[SLOT_C_GetSessionValidationFlags],
        "slot 93 is not the not-supported stub");
-    ok(f->pfn[SLOT_C_LoginUser] == f->pfn[SLOT_C_VerifySignatureInit],
+    { int wired = 1;
+      for (int k = SLOT_C_VerifySignatureInit; k <= SLOT_C_VerifySignatureFinal; ++k)
+          if (f->pfn[k] == f->pfn[SLOT_C_GetSessionValidationFlags]) wired = 0;
+      ok(wired, "slots 94-97 (C_VerifySignature*) are not the stub either"); }
+    ok(f->pfn[SLOT_C_LoginUser] == f->pfn[SLOT_C_GetSessionValidationFlags],
        "slot 70 (C_LoginUser) refuses through the same stub, as it should");
 
     /* (4) ML-KEM through the table, with the spec's argument order.
