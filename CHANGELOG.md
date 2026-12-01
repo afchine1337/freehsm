@@ -43,8 +43,18 @@ project adheres to [Semantic Versioning](https://semver.org/).
   `C_EncryptInit` / `C_Encrypt` or `C_DecryptInit` / `C_Decrypt`, so the
   mechanisms' rules are theirs; a multipart message is collected and
   processed at its last part, and a decryption gives no plaintext before
-  its tag is checked. The message signing functions are not offered yet.
-  `tests/test_message_crypt.c`.
+  its tag is checked. `tests/test_message_crypt.c`.
+* **Message-based signing and verification** (PKCS#11 v3.0 §5.14, §5.16):
+  `C_MessageSignInit`, `C_SignMessage`, `C_SignMessageBegin`,
+  `C_SignMessageNext`, `C_MessageSignFinal` and their five verification
+  counterparts, slots 82 to 91. Every mechanism `C_SignInit` and
+  `C_VerifyInit` take, through them, and they advertise
+  `CKF_MESSAGE_SIGN`, `CKF_MESSAGE_VERIFY` and `CKF_MULTI_MESSAGE`, but
+  `CKM_AES_GMAC`. The parameter given at Init is applied to every message,
+  so it is copied, and only one without a pointer is taken: none, a
+  `CK_MAC_GENERAL_PARAMS`, a `CK_RSA_PKCS_PSS_PARAMS` or a
+  `CK_TLS_MAC_PARAMS`. An IV or a signing context is
+  `CKR_MECHANISM_PARAM_INVALID`. `tests/test_message_sign.c`.
 
 ## [2.9.0] --- 2026-12-01
 

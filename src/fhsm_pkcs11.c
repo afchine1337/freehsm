@@ -370,6 +370,33 @@ FHSM_EXPORT CK_RV C_DecryptMessageNext(CK_SESSION_HANDLE hSession,
                                         unsigned char *pPlaintextPart, CK_ULONG *pulPlaintextPartLen,
                                         CK_FLAGS flags);
 FHSM_EXPORT CK_RV C_MessageDecryptFinal(CK_SESSION_HANDLE hSession);
+/* PKCS#11 v3.0 message-based signing and verification (§5.14, §5.16). */
+FHSM_EXPORT CK_RV C_MessageSignInit(CK_SESSION_HANDLE hSession,
+                                     CK_MECHANISM *pMechanism, CK_OBJECT_HANDLE hKey);
+FHSM_EXPORT CK_RV C_SignMessage(CK_SESSION_HANDLE hSession,
+                                 void *pParameter, CK_ULONG ulParameterLen,
+                                 unsigned char *pData, CK_ULONG ulDataLen,
+                                 unsigned char *pSignature, CK_ULONG *pulSignatureLen);
+FHSM_EXPORT CK_RV C_SignMessageBegin(CK_SESSION_HANDLE hSession,
+                                      void *pParameter, CK_ULONG ulParameterLen);
+FHSM_EXPORT CK_RV C_SignMessageNext(CK_SESSION_HANDLE hSession,
+                                     void *pParameter, CK_ULONG ulParameterLen,
+                                     unsigned char *pDataPart, CK_ULONG ulDataPartLen,
+                                     unsigned char *pSignature, CK_ULONG *pulSignatureLen);
+FHSM_EXPORT CK_RV C_MessageSignFinal(CK_SESSION_HANDLE hSession);
+FHSM_EXPORT CK_RV C_MessageVerifyInit(CK_SESSION_HANDLE hSession,
+                                       CK_MECHANISM *pMechanism, CK_OBJECT_HANDLE hKey);
+FHSM_EXPORT CK_RV C_VerifyMessage(CK_SESSION_HANDLE hSession,
+                                   void *pParameter, CK_ULONG ulParameterLen,
+                                   unsigned char *pData, CK_ULONG ulDataLen,
+                                   unsigned char *pSignature, CK_ULONG ulSignatureLen);
+FHSM_EXPORT CK_RV C_VerifyMessageBegin(CK_SESSION_HANDLE hSession,
+                                        void *pParameter, CK_ULONG ulParameterLen);
+FHSM_EXPORT CK_RV C_VerifyMessageNext(CK_SESSION_HANDLE hSession,
+                                       void *pParameter, CK_ULONG ulParameterLen,
+                                       unsigned char *pDataPart, CK_ULONG ulDataPartLen,
+                                       unsigned char *pSignature, CK_ULONG ulSignatureLen);
+FHSM_EXPORT CK_RV C_MessageVerifyFinal(CK_SESSION_HANDLE hSession);
 /* Multi-part streaming variants. */
 FHSM_EXPORT CK_RV C_DigestUpdate(CK_SESSION_HANDLE hSession,
                                    unsigned char *pPart, CK_ULONG ulPartLen);
@@ -2366,6 +2393,14 @@ CK_RV C_GetMechanismInfo(CK_SLOT_ID slotID, CK_ULONG type, CK_VOID_PTR pInfo) {
     if (type == 0x00001087UL /* CKM_AES_GCM */ || type == 0x00001088UL /* CKM_AES_CCM */
         || type == 0x00004021UL /* CKM_CHACHA20_POLY1305 */)
         info->flags |= 0x00000002UL | 0x00000004UL | 0x00000020UL;
+    /* And every mechanism that signs or verifies, single and multipart
+     * (CKF_MESSAGE_SIGN, CKF_MESSAGE_VERIFY, CKF_MULTI_MESSAGE), but
+     * CKM_AES_GMAC, whose required parameter carries a pointer
+     * (msg_sig_param_ok). */
+    if (type != 0x0000108EUL /* CKM_AES_GMAC */) {
+        if (info->flags & CKF_SIGN)   info->flags |= 0x00000008UL | 0x00000020UL;
+        if (info->flags & CKF_VERIFY) info->flags |= 0x00000010UL | 0x00000020UL;
+    }
     /* AES-CBC and AES-CBC-PAD also wrap and unwrap, where C_WrapKey takes
      * them: the all-mechanisms build in permissive mode. Added here rather
      * than in the generated table, which knows the profile but not the
@@ -2727,9 +2762,15 @@ typedef struct {
     uint8_t  *buf;
     size_t    len;
     size_t    cap;
+    /* Signing and verification: the parameter given at Init, applied to
+     * every message. Flat parameters only (msg_sig_param_ok). */
+    uint8_t   mparam[3 * sizeof(CK_ULONG)];
+    size_t    mparam_len;
 } fhsm_msg_t;
 static fhsm_msg_t g_msg_enc[FHSM_MAX_SESSIONS];
 static fhsm_msg_t g_msg_dec[FHSM_MAX_SESSIONS];
+static fhsm_msg_t g_msg_sig[FHSM_MAX_SESSIONS];
+static fhsm_msg_t g_msg_ver[FHSM_MAX_SESSIONS];
 
 /* End the open multipart message, if any; the process stays. */
 static void msg_end_message(fhsm_msg_t *m) {
@@ -14208,6 +14249,8 @@ static void fhsm_session_ops_reset(CK_SESSION_HANDLE h) {
     vsig_clear(h);
     msg_clear(&g_msg_enc[h]);
     msg_clear(&g_msg_dec[h]);
+    msg_clear(&g_msg_sig[h]);
+    msg_clear(&g_msg_ver[h]);
     memset(&g_oaep_enc[h], 0, sizeof(g_oaep_enc[h]));
     memset(&g_oaep_dec[h], 0, sizeof(g_oaep_dec[h]));
     if (h < sizeof(g_finds) / sizeof(g_finds[0]))
@@ -19833,6 +19876,235 @@ CK_RV C_MessageDecryptFinal(CK_SESSION_HANDLE hSession) {
     return FHSM_RV_OK;
 }
 
+/* ---------------------------------------------------------------------------
+ * Message-based signing and verification (PKCS#11 v3.0 §5.14, §5.16): one
+ * key and mechanism for many messages. Slots 82 to 91 of the v3.0 function
+ * list, which answered CKR_FUNCTION_NOT_SUPPORTED.
+ *
+ * Each message runs through C_SignInit / C_Sign or C_VerifyInit / C_Verify
+ * with the mechanism given at C_MessageSignInit or C_MessageVerifyInit, so
+ * every mechanism those take is taken, with their checks. A multipart
+ * message is collected and signed or verified at its last part, which
+ * C_SignMessageNext marks with a non-NULL pulSignatureLen and
+ * C_VerifyMessageNext with a non-NULL pSignature.
+ *
+ * The mechanism's parameter is applied to every message, so it is copied at
+ * Init, and only a parameter that holds no pointer can be: none, a
+ * CK_MAC_GENERAL_PARAMS (one CK_ULONG), a CK_RSA_PKCS_PSS_PARAMS or a
+ * CK_TLS_MAC_PARAMS (three). One with a pointer -- an IV, a signing context
+ * -- names caller memory §5.14 does not keep alive past the Init, and is
+ * CKR_MECHANISM_PARAM_INVALID. CKM_AES_GMAC, which needs its IV, is not
+ * offered for messages; EdDSA, ML-DSA and SLH-DSA are, without a context.
+ * The per-message pParameter is not used: none of these mechanisms has
+ * one.
+ * ------------------------------------------------------------------------- */
+static int msg_sig_param_ok(CK_ULONG mech, const void *p, CK_ULONG pl) {
+    if (pl == 0) return 1;
+    if (!p) return 0;
+    if (pl == sizeof(CK_ULONG)) return 1;                      /* *_GENERAL */
+    if (pl == 3 * sizeof(CK_ULONG))
+        return mech_is_pss((uint32_t)mech)
+            || mech == 0x000003E4UL /* CKM_TLS_MAC */ || mech == 0x000003D8UL /* CKM_TLS12_MAC */;
+    return 0;
+}
+
+static CK_RV msg_sig_init(CK_SESSION_HANDLE h, fhsm_msg_t *tab, CK_MECHANISM *pMech,
+                          CK_OBJECT_HANDLE hKey, int sign) {
+    if (!fhsm_session_token(h) || h == 0 || h >= FHSM_MAX_SESSIONS)
+        return FHSM_RV_SESSION_HANDLE_INVALID;
+    fhsm_msg_t *m = &tab[h];
+    if (!pMech) { msg_clear(m); return FHSM_RV_OK; }
+    if (m->on) return FHSM_RV_OPERATION_ACTIVE;
+    if (pMech->mechanism == 0x0000108EUL /* CKM_AES_GMAC */) return FHSM_RV_MECHANISM_INVALID;
+    if (!msg_sig_param_ok(pMech->mechanism, pMech->pParameter, pMech->ulParameterLen))
+        return FHSM_RV_MECHANISM_PARAM_INVALID;
+    /* The single-part Init, run once and released: the checks of the key,
+     * the mechanism and its parameter are made now, where §5.14.1 returns
+     * them, rather than at the first message. */
+    CK_RV rv = sign ? C_SignInit(h, pMech, hKey) : C_VerifyInit(h, pMech, hKey);
+    if (rv != FHSM_RV_OK) return rv;
+    { fhsm_op_t *op = op_slot(sign ? g_op_sig : g_op_ver, h); if (op && op->active) op_reset(op); }
+    msg_clear(m);
+    m->on = 1; m->mech = pMech->mechanism; m->key = hKey;
+    if (pMech->ulParameterLen) memcpy(m->mparam, pMech->pParameter, pMech->ulParameterLen);
+    m->mparam_len = pMech->ulParameterLen;
+    return FHSM_RV_OK;
+}
+
+static void msg_sig_mech(const fhsm_msg_t *m, CK_MECHANISM *out) {
+    out->mechanism = m->mech;
+    out->pParameter = m->mparam_len ? (void *)(uintptr_t)m->mparam : NULL;
+    out->ulParameterLen = (CK_ULONG)m->mparam_len;
+}
+
+/* Sign one whole message; a size query or CKR_BUFFER_TOO_SMALL leaves
+ * nothing behind, the single-part operation being released either way. */
+static CK_RV msg_sign_one(CK_SESSION_HANDLE h, fhsm_msg_t *m, const uint8_t *d, size_t dl,
+                          unsigned char *sig, CK_ULONG *sl) {
+    CK_MECHANISM mm; msg_sig_mech(m, &mm);
+    CK_RV rv = C_SignInit(h, &mm, m->key);
+    if (rv != FHSM_RV_OK) return rv;
+    static uint8_t none[1];
+    rv = C_Sign(h, dl ? (unsigned char *)(uintptr_t)d : none, (CK_ULONG)dl, sig, sl);
+    fhsm_op_t *op = op_slot(g_op_sig, h);
+    if (op && op->active) op_reset(op);
+    return rv;
+}
+
+static CK_RV msg_verify_one(CK_SESSION_HANDLE h, fhsm_msg_t *m, const uint8_t *d, size_t dl,
+                            unsigned char *sig, CK_ULONG sl) {
+    CK_MECHANISM mm; msg_sig_mech(m, &mm);
+    CK_RV rv = C_VerifyInit(h, &mm, m->key);
+    if (rv != FHSM_RV_OK) return rv;
+    static uint8_t none[1];
+    rv = C_Verify(h, dl ? (unsigned char *)(uintptr_t)d : none, (CK_ULONG)dl, sig, sl);
+    fhsm_op_t *op = op_slot(g_op_ver, h);
+    if (op && op->active) op_reset(op);
+    return rv;
+}
+
+/* The open message and a last part, in one buffer the caller frees with
+ * OPENSSL_clear_free(*out, *outl ? *outl : 1). */
+static CK_RV msg_joined(const fhsm_msg_t *m, const unsigned char *part, size_t n,
+                        uint8_t **out, size_t *outl) {
+    if (n > FHSM_MULTIPART_MAX || m->len > FHSM_MULTIPART_MAX - n) return FHSM_RV_DATA_LEN_RANGE;
+    const size_t total = m->len + n;
+    uint8_t *b = OPENSSL_malloc(total ? total : 1);
+    if (!b) return FHSM_RV_HOST_MEMORY;
+    if (m->len) memcpy(b, m->buf, m->len);
+    if (n) memcpy(b + m->len, part, n);
+    *out = b; *outl = total;
+    return FHSM_RV_OK;
+}
+
+CK_RV C_MessageSignInit(CK_SESSION_HANDLE hSession, CK_MECHANISM *pMechanism,
+                        CK_OBJECT_HANDLE hKey) {
+    FHSM_API_SHARED(); FHSM_REQUIRE_INITIALIZED();
+    return msg_sig_init(hSession, g_msg_sig, pMechanism, hKey, 1);
+}
+
+CK_RV C_SignMessage(CK_SESSION_HANDLE hSession, void *pParameter, CK_ULONG ulParameterLen,
+                    unsigned char *pData, CK_ULONG ulDataLen,
+                    unsigned char *pSignature, CK_ULONG *pulSignatureLen) {
+    FHSM_API_SHARED(); FHSM_REQUIRE_INITIALIZED();
+    (void)pParameter; (void)ulParameterLen;
+    fhsm_msg_t *m = msg_of(g_msg_sig, hSession);
+    if (!m) return FHSM_RV_SESSION_HANDLE_INVALID;
+    if (!m->on) return FHSM_RV_OPERATION_NOT_INITIALIZED;
+    if (m->in_msg) return FHSM_RV_OPERATION_ACTIVE;
+    if (!pulSignatureLen || (ulDataLen && !pData)) return FHSM_RV_ARGUMENTS_BAD;
+    if (ulDataLen > FHSM_MULTIPART_MAX) return FHSM_RV_DATA_LEN_RANGE;
+    return msg_sign_one(hSession, m, pData, ulDataLen, pSignature, pulSignatureLen);
+}
+
+CK_RV C_SignMessageBegin(CK_SESSION_HANDLE hSession, void *pParameter,
+                         CK_ULONG ulParameterLen) {
+    FHSM_API_SHARED(); FHSM_REQUIRE_INITIALIZED();
+    (void)pParameter; (void)ulParameterLen;
+    fhsm_msg_t *m = msg_of(g_msg_sig, hSession);
+    if (!m) return FHSM_RV_SESSION_HANDLE_INVALID;
+    if (!m->on) return FHSM_RV_OPERATION_NOT_INITIALIZED;
+    if (m->in_msg) return FHSM_RV_OPERATION_ACTIVE;
+    m->in_msg = 1;
+    return FHSM_RV_OK;
+}
+
+CK_RV C_SignMessageNext(CK_SESSION_HANDLE hSession, void *pParameter, CK_ULONG ulParameterLen,
+                        unsigned char *pDataPart, CK_ULONG ulDataPartLen,
+                        unsigned char *pSignature, CK_ULONG *pulSignatureLen) {
+    FHSM_API_SHARED(); FHSM_REQUIRE_INITIALIZED();
+    (void)pParameter; (void)ulParameterLen;
+    fhsm_msg_t *m = msg_of(g_msg_sig, hSession);
+    if (!m) return FHSM_RV_SESSION_HANDLE_INVALID;
+    if (!m->on || !m->in_msg) return FHSM_RV_OPERATION_NOT_INITIALIZED;
+    if (ulDataPartLen && !pDataPart) { msg_end_message(m); return FHSM_RV_ARGUMENTS_BAD; }
+    if (ulDataPartLen > 0x7FFFFFFFUL) { msg_end_message(m); return FHSM_RV_DATA_LEN_RANGE; }
+    if (!pulSignatureLen)                     /* more to follow (§5.14.4) */
+        return msg_append(m, pDataPart, (size_t)ulDataPartLen);
+    uint8_t *all = NULL; size_t al = 0;
+    CK_RV rv = msg_joined(m, pDataPart, (size_t)ulDataPartLen, &all, &al);
+    if (rv != FHSM_RV_OK) { msg_end_message(m); return rv; }
+    rv = msg_sign_one(hSession, m, all, al, pSignature, pulSignatureLen);
+    OPENSSL_clear_free(all, al ? al : 1);
+    /* A size query and CKR_BUFFER_TOO_SMALL keep the message for the retry,
+     * with the same last part; anything else ends it. */
+    if (!((rv == FHSM_RV_OK && pSignature == NULL) || rv == 0x00000150UL))
+        msg_end_message(m);
+    return rv;
+}
+
+CK_RV C_MessageSignFinal(CK_SESSION_HANDLE hSession) {
+    FHSM_API_SHARED(); FHSM_REQUIRE_INITIALIZED();
+    fhsm_msg_t *m = msg_of(g_msg_sig, hSession);
+    if (!m) return FHSM_RV_SESSION_HANDLE_INVALID;
+    if (!m->on) return FHSM_RV_OPERATION_NOT_INITIALIZED;
+    msg_clear(m);
+    return FHSM_RV_OK;
+}
+
+CK_RV C_MessageVerifyInit(CK_SESSION_HANDLE hSession, CK_MECHANISM *pMechanism,
+                          CK_OBJECT_HANDLE hKey) {
+    FHSM_API_SHARED(); FHSM_REQUIRE_INITIALIZED();
+    return msg_sig_init(hSession, g_msg_ver, pMechanism, hKey, 0);
+}
+
+CK_RV C_VerifyMessage(CK_SESSION_HANDLE hSession, void *pParameter, CK_ULONG ulParameterLen,
+                      unsigned char *pData, CK_ULONG ulDataLen,
+                      unsigned char *pSignature, CK_ULONG ulSignatureLen) {
+    FHSM_API_SHARED(); FHSM_REQUIRE_INITIALIZED();
+    (void)pParameter; (void)ulParameterLen;
+    fhsm_msg_t *m = msg_of(g_msg_ver, hSession);
+    if (!m) return FHSM_RV_SESSION_HANDLE_INVALID;
+    if (!m->on) return FHSM_RV_OPERATION_NOT_INITIALIZED;
+    if (m->in_msg) return FHSM_RV_OPERATION_ACTIVE;
+    if ((ulDataLen && !pData) || !pSignature) return FHSM_RV_ARGUMENTS_BAD;
+    if (ulDataLen > FHSM_MULTIPART_MAX) return FHSM_RV_DATA_LEN_RANGE;
+    return msg_verify_one(hSession, m, pData, ulDataLen, pSignature, ulSignatureLen);
+}
+
+CK_RV C_VerifyMessageBegin(CK_SESSION_HANDLE hSession, void *pParameter,
+                           CK_ULONG ulParameterLen) {
+    FHSM_API_SHARED(); FHSM_REQUIRE_INITIALIZED();
+    (void)pParameter; (void)ulParameterLen;
+    fhsm_msg_t *m = msg_of(g_msg_ver, hSession);
+    if (!m) return FHSM_RV_SESSION_HANDLE_INVALID;
+    if (!m->on) return FHSM_RV_OPERATION_NOT_INITIALIZED;
+    if (m->in_msg) return FHSM_RV_OPERATION_ACTIVE;
+    m->in_msg = 1;
+    return FHSM_RV_OK;
+}
+
+CK_RV C_VerifyMessageNext(CK_SESSION_HANDLE hSession, void *pParameter, CK_ULONG ulParameterLen,
+                          unsigned char *pDataPart, CK_ULONG ulDataPartLen,
+                          unsigned char *pSignature, CK_ULONG ulSignatureLen) {
+    FHSM_API_SHARED(); FHSM_REQUIRE_INITIALIZED();
+    (void)pParameter; (void)ulParameterLen;
+    fhsm_msg_t *m = msg_of(g_msg_ver, hSession);
+    if (!m) return FHSM_RV_SESSION_HANDLE_INVALID;
+    if (!m->on || !m->in_msg) return FHSM_RV_OPERATION_NOT_INITIALIZED;
+    if (ulDataPartLen && !pDataPart) { msg_end_message(m); return FHSM_RV_ARGUMENTS_BAD; }
+    if (ulDataPartLen > 0x7FFFFFFFUL) { msg_end_message(m); return FHSM_RV_DATA_LEN_RANGE; }
+    if (!pSignature)                          /* more to follow (§5.16.4) */
+        return msg_append(m, pDataPart, (size_t)ulDataPartLen);
+    uint8_t *all = NULL; size_t al = 0;
+    CK_RV rv = msg_joined(m, pDataPart, (size_t)ulDataPartLen, &all, &al);
+    if (rv == FHSM_RV_OK) {
+        rv = msg_verify_one(hSession, m, all, al, pSignature, ulSignatureLen);
+        OPENSSL_clear_free(all, al ? al : 1);
+    }
+    msg_end_message(m);                       /* always, §5.16.4 */
+    return rv;
+}
+
+CK_RV C_MessageVerifyFinal(CK_SESSION_HANDLE hSession) {
+    FHSM_API_SHARED(); FHSM_REQUIRE_INITIALIZED();
+    fhsm_msg_t *m = msg_of(g_msg_ver, hSession);
+    if (!m) return FHSM_RV_SESSION_HANDLE_INVALID;
+    if (!m->on) return FHSM_RV_OPERATION_NOT_INITIALIZED;
+    msg_clear(m);
+    return FHSM_RV_OK;
+}
+
 /* AES-GCM Update/Final via EVP_CIPHER_CTX. */
 /* Multipart cipher kind : 0 = GCM (stream + auth tag), 1 = CTR (stream),
  * 2 = ECB/CBC (block, no padding), 3 = CBC-PAD (block, PKCS#7 padding).
@@ -20548,8 +20820,9 @@ static void fhsm_fill_v3_0_table(void) {
      * lead to the same table. */
     fhsm_function_list_3_0.pfn[68] = (void*)(uintptr_t)C_GetInterfaceList;
     fhsm_function_list_3_0.pfn[69] = (void*)(uintptr_t)C_GetInterface;
-    /* Message-based encryption and decryption (2.10.0), in the order of the
-     * v3.0 pkcs11f.h: 70 C_LoginUser, 71 C_SessionCancel, then these ten. */
+    /* The message-based functions (2.10.0), in the order of the v3.0
+     * pkcs11f.h: 70 C_LoginUser, 71 C_SessionCancel, then encryption,
+     * decryption, signing and verification, five each. */
     fhsm_function_list_3_0.pfn[72] = (void*)(uintptr_t)C_MessageEncryptInit;
     fhsm_function_list_3_0.pfn[73] = (void*)(uintptr_t)C_EncryptMessage;
     fhsm_function_list_3_0.pfn[74] = (void*)(uintptr_t)C_EncryptMessageBegin;
@@ -20560,6 +20833,16 @@ static void fhsm_fill_v3_0_table(void) {
     fhsm_function_list_3_0.pfn[79] = (void*)(uintptr_t)C_DecryptMessageBegin;
     fhsm_function_list_3_0.pfn[80] = (void*)(uintptr_t)C_DecryptMessageNext;
     fhsm_function_list_3_0.pfn[81] = (void*)(uintptr_t)C_MessageDecryptFinal;
+    fhsm_function_list_3_0.pfn[82] = (void*)(uintptr_t)C_MessageSignInit;
+    fhsm_function_list_3_0.pfn[83] = (void*)(uintptr_t)C_SignMessage;
+    fhsm_function_list_3_0.pfn[84] = (void*)(uintptr_t)C_SignMessageBegin;
+    fhsm_function_list_3_0.pfn[85] = (void*)(uintptr_t)C_SignMessageNext;
+    fhsm_function_list_3_0.pfn[86] = (void*)(uintptr_t)C_MessageSignFinal;
+    fhsm_function_list_3_0.pfn[87] = (void*)(uintptr_t)C_MessageVerifyInit;
+    fhsm_function_list_3_0.pfn[88] = (void*)(uintptr_t)C_VerifyMessage;
+    fhsm_function_list_3_0.pfn[89] = (void*)(uintptr_t)C_VerifyMessageBegin;
+    fhsm_function_list_3_0.pfn[90] = (void*)(uintptr_t)C_VerifyMessageNext;
+    fhsm_function_list_3_0.pfn[91] = (void*)(uintptr_t)C_MessageVerifyFinal;
 }
 
 static void fhsm_init_v3_0_table(void) {
