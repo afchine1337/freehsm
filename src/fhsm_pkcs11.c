@@ -4352,7 +4352,7 @@ static CK_RV pbkd2_material(CK_MECHANISM *pMechanism,
  * each as a two-byte big-endian length and the big-endian bytes without
  * leading zeros (q empty for CKK_DH), for EC the CKA_EC_PARAMS bytes.
  * ------------------------------------------------------------------------- */
-#define CKO_DOMAIN_PARAMETERS_CLS 0x00000006UL
+#define FHSM_CKO_DOMAIN_PARAMETERS 0x00000006UL
 #define DP_CKA_PRIME          0x00000130UL
 #define DP_CKA_SUBPRIME       0x00000131UL
 #define DP_CKA_BASE           0x00000132UL
@@ -4478,7 +4478,7 @@ static CK_RV dp_store(fhsm_token_t *t, CK_SESSION_HANDLE h, CK_ATTRIBUTE *tmpl, 
     CK_RV rv = dp_label_id(tmpl, n, label, id, &idl);
     if (rv != FHSM_RV_OK) return rv;
     uint32_t handle = 0;
-    fhsm_rv_t ar = fhsm_obj_add(t, h, tmpl, n, (uint32_t)CKO_DOMAIN_PARAMETERS_CLS, kt, label,
+    fhsm_rv_t ar = fhsm_obj_add(t, h, tmpl, n, (uint32_t)FHSM_CKO_DOMAIN_PARAMETERS, kt, label,
                                 blob, bl, id, idl, local ? FHSM_OBJF_LOCAL : 0, &handle);
     if (ar != FHSM_RV_OK) return ar;
     fhsm_apply_token_scope(t, h, tmpl, n, handle);
@@ -4503,7 +4503,7 @@ static CK_RV fhsm_generate_domain_params(CK_SESSION_HANDLE hSession, fhsm_token_
           CK_ULONG c = 0;
           if (!tmpl[ci].pValue || tmpl[ci].ulValueLen != sizeof c) return FHSM_RV_ATTRIBUTE_VALUE_INVALID;
           memcpy(&c, tmpl[ci].pValue, sizeof c);
-          if (c != CKO_DOMAIN_PARAMETERS_CLS) return FHSM_RV_TEMPLATE_INCONSISTENT;
+          if (c != FHSM_CKO_DOMAIN_PARAMETERS) return FHSM_RV_TEMPLATE_INCONSISTENT;
       } }
     { long ki = find_attr(tmpl, n, CKA_KEY_TYPE);
       if (ki >= 0) {
@@ -4527,15 +4527,20 @@ static CK_RV fhsm_generate_domain_params(CK_SESSION_HANDLE hSession, fhsm_token_
         if (dh) return FHSM_RV_TEMPLATE_INCONSISTENT;
         if (!tmpl[qi].pValue || tmpl[qi].ulValueLen != sizeof qbits) return FHSM_RV_ATTRIBUTE_VALUE_INVALID;
         memcpy(&qbits, tmpl[qi].pValue, sizeof qbits);
+    } else if (kt == 0x04u) {
+        /* X9.42 takes both lengths from the template (§6.4.13); the
+         * defaults are DSA's alone (pkcs11-check
+         * TestX942DHParameterGen::test_parameter_gen_rejects_missing_subprime_bits). */
+        return CKR_TEMPLATE_INCOMPLETE;
     } else if (!dh) {
-        /* §6.2.7's defaults for CKA_SUBPRIME_BITS. */
+        /* §6.2.7's defaults for CKA_SUBPRIME_BITS, DSA's. */
         qbits = pbits <= 1024 ? 160 : pbits == 2048 ? 224 : 256;
     }
     if (dh ? (pbits < 1024 || pbits > 4096)
            : !((pbits == 1024 && qbits == 160) || (pbits == 2048 && (qbits == 224 || qbits == 256))
                || (pbits == 3072 && qbits == 256)))
         return FHSM_RV_ATTRIBUTE_VALUE_INVALID;
-    { CK_RV pl = fhsm_check_private_login_cls(hSession, tmpl, n, CKO_DOMAIN_PARAMETERS_CLS, 0);
+    { CK_RV pl = fhsm_check_private_login_cls(hSession, tmpl, n, FHSM_CKO_DOMAIN_PARAMETERS, 0);
       if (pl != FHSM_RV_OK) return pl; }
 
     EVP_PKEY_CTX *ctx = EVP_PKEY_CTX_new_from_name(NULL, kt == 0x01u ? "DSA" : dh ? "DH" : "DHX", NULL);
@@ -5616,7 +5621,7 @@ CK_RV C_CreateObject(CK_SESSION_HANDLE hSession,
     /* Domain parameters (2.10.0) have a path of their own. */
     { long ci = find_attr(pTemplate, ulCount, CKA_CLASS);
       if (ci >= 0 && pTemplate[ci].pValue && pTemplate[ci].ulValueLen == sizeof(CK_ULONG)
-          && *(CK_ULONG *)pTemplate[ci].pValue == CKO_DOMAIN_PARAMETERS_CLS)
+          && *(CK_ULONG *)pTemplate[ci].pValue == FHSM_CKO_DOMAIN_PARAMETERS)
           return fhsm_create_domain_params(hSession, t, pTemplate, ulCount, phObject); }
 
     /* === Parser stage : pure C, no OpenSSL. ============================
@@ -12303,7 +12308,7 @@ CK_RV C_GetAttributeValue(CK_SESSION_HANDLE hSession, CK_OBJECT_HANDLE hObject,
         /* A domain parameter object's own attributes (fhsm_dp_attr). */
         uint8_t dp_raw[DP_FFC_MAX + 8];
         size_t dp_len = 0;
-        const int dp_hit = cko_class == CKO_DOMAIN_PARAMETERS_CLS
+        const int dp_hit = cko_class == FHSM_CKO_DOMAIN_PARAMETERS
             ? fhsm_dp_attr(ckk_type, value, value_len, pTemplate[i].type,
                            dp_raw, sizeof dp_raw, &dp_len) : 0;
         if (dp_hit < 0) { pTemplate[i].ulValueLen = (CK_ULONG)-1; fhsm_type_invalid = 1; continue; }
