@@ -513,6 +513,14 @@ outside strict mode (#45), for the same reason. Such a key is kept out of
 the public section whether or not it is sensitive. A copy may make a public
 private key private, not the reverse.
 
+One more since 2.10.0. `FHSM_OBJF3_NO_CHECK_VALUE` (0x10) marks a secret key
+or certificate without its `CKA_CHECK_VALUE`: made with an empty one in its
+template, or one `C_SetAttributeValue` destroyed (PKCS#11 v3.2 §4.11). The
+check value itself is not stored; it is computed from the value when read, so
+a record written before the bit has one, as every key and certificate of a
+type with a rule for it does. It stays on the line: a build that predates the
+bit has no `CKA_CHECK_VALUE` to give, and the value is not secret.
+
 ## Objects blob v5 (2.8.0 — attributes without a field)
 
 `CKA_OBJECT_ID` of a data object and `CKA_KEY_GEN_MECHANISM` of a key had

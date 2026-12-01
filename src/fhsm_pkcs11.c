@@ -3500,6 +3500,125 @@ static CK_RV fhsm_object_id_check(const CK_ATTRIBUTE *a) {
 
 #define CKA_HASH_OF_SUBJECT_PUBLIC_KEY_ATTR  0x0000008AUL
 #define CKA_HASH_OF_ISSUER_PUBLIC_KEY_ATTR   0x0000008BUL
+#define CKA_CHECK_VALUE_ATTR                 0x00000090UL
+
+/* CKA_CHECK_VALUE of an object of class `cls` and key type `kt` whose value is
+ * `v`: three bytes that identify a key or a certificate without revealing it,
+ * to cross-check a key shared with another system or entered by hand. 1 with
+ * out[3] filled, 0 when the object has none.
+ *
+ * Computed from the value when asked, never stored, so every creation path
+ * gives it and a copy has its source's (PKCS#11 v3.2 §4.11: "regardless of
+ * how the key object is created or derived, the value of the attribute is
+ * always supplied").
+ *
+ * - A certificate: SHA-1 of CKA_VALUE (§4.6.2).
+ * - AES, DES2 and DES3: the key's cipher in ECB over one block of zeros, as
+ *   their object definitions say; Camellia and ARIA by the default of §4.11,
+ *   which says the same of "the default cipher and mode" of the key type.
+ * - A generic secret and ChaCha20: SHA-1 of the value, as theirs say. The
+ *   secret key types the specification gives no section -- the CKK_*_HMAC and
+ *   BLAKE2b keys, CKK_HKDF -- and Poly1305, whose section names the attribute
+ *   and no rule, have no cipher for §4.11's default to use; they are generic
+ *   secrets typed for one use, and take the generic secret's rule.
+ *
+ * None for an AES-XTS key, two AES keys for which nothing is specified. None
+ * either for a key under 16 bytes on a SHA-1 rule: three bytes of SHA-1 over
+ * a short value are a brute-force target, and §4.11 says the attribute
+ * "should not be usable to obtain any part of the key value". The cipher rules
+ * take 16 bytes or more. A cipher the provider does not offer -- Camellia
+ * under the FIPS provider -- also means none. */
+static int fhsm_kcv_of(uint32_t cls, uint32_t kt, const uint8_t *v, size_t vl,
+                       uint8_t out[3]) {
+    if (!v || vl == 0) return 0;
+    int sha = 0;
+    const char *cn = NULL;
+    size_t bl = 16;
+    if (cls == CKO_CERTIFICATE) {
+        sha = 1;
+    } else if (cls != CKO_SECRET_KEY) {
+        return 0;
+    } else {
+        switch (kt) {
+            case 0x1F: /* CKK_AES */
+                cn = vl == 16 ? "AES-128-ECB" : vl == 24 ? "AES-192-ECB"
+                   : vl == 32 ? "AES-256-ECB" : NULL;
+                break;
+            case 0x25: /* CKK_CAMELLIA */
+                cn = vl == 16 ? "CAMELLIA-128-ECB" : vl == 24 ? "CAMELLIA-192-ECB"
+                   : vl == 32 ? "CAMELLIA-256-ECB" : NULL;
+                break;
+            case 0x26: /* CKK_ARIA */
+                cn = vl == 16 ? "ARIA-128-ECB" : vl == 24 ? "ARIA-192-ECB"
+                   : vl == 32 ? "ARIA-256-ECB" : NULL;
+                break;
+            case 0x14: /* CKK_DES2 */
+                cn = vl == 16 ? "DES-EDE-ECB" : NULL;  bl = 8; break;
+            case 0x15: /* CKK_DES3 */
+                cn = vl == 24 ? "DES-EDE3-ECB" : NULL; bl = 8; break;
+            case 0x10: /* CKK_GENERIC_SECRET */
+            case 0x33: /* CKK_CHACHA20 */
+            case 0x34: /* CKK_POLY1305 */
+            case 0x42: /* CKK_HKDF */
+            case 0x28: /* CKK_SHA_1_HMAC */
+            case 0x2B: case 0x2C: case 0x2D: case 0x2E:   /* SHA256/384/512/224 */
+            case 0x43: case 0x44:                         /* SHA512_224/_256 */
+            case 0x36: case 0x37: case 0x38: case 0x39:   /* SHA3_224 .. 512 */
+            case 0x3A: case 0x3B: case 0x3C: case 0x3D:   /* BLAKE2B_160 .. 512 */
+                sha = 1;
+                break;
+            default:
+                return 0;
+        }
+    }
+    if (sha) {
+        if (cls == CKO_SECRET_KEY && vl < 16) return 0;
+        uint8_t md[20];
+        unsigned int ml = 0;
+        EVP_MD *m = EVP_MD_fetch(NULL, "SHA1", NULL);
+        int ok = m != NULL && EVP_Digest(v, vl, md, &ml, m, NULL) == 1 && ml == sizeof md;
+        EVP_MD_free(m);
+        if (ok) memcpy(out, md, 3);
+        OPENSSL_cleanse(md, sizeof md);
+        return ok;
+    }
+    if (!cn) return 0;
+    if (vl > 0x7FFFFFFFu) return 0;
+    static const uint8_t zero[16] = {0};
+    uint8_t ct[32];
+    int ol = 0;
+    EVP_CIPHER *c = EVP_CIPHER_fetch(NULL, cn, NULL);
+    EVP_CIPHER_CTX *ctx = c ? EVP_CIPHER_CTX_new() : NULL;
+    int ok = ctx != NULL
+          && EVP_EncryptInit_ex2(ctx, c, v, NULL, NULL) == 1
+          && EVP_CIPHER_CTX_set_padding(ctx, 0) == 1
+          && EVP_EncryptUpdate(ctx, ct, &ol, zero, (int)bl) == 1
+          && (size_t)ol == bl;
+    EVP_CIPHER_CTX_free(ctx);
+    EVP_CIPHER_free(c);
+    if (ok) memcpy(out, ct, 3);
+    OPENSSL_cleanse(ct, sizeof ct);
+    return ok;
+}
+
+/* A creation template's CKA_CHECK_VALUE against the object it makes (§4.11).
+ * Absent: nothing. Empty: the object is made without one, in *f3. A value:
+ * the one computed, or CKR_ATTRIBUTE_VALUE_INVALID. On an object that has
+ * none -- another class, a type without a rule -- a value is ignored, which
+ * §4.11 asks of a library that does not support the attribute. */
+static CK_RV fhsm_tmpl_check_value(CK_ATTRIBUTE *tmpl, CK_ULONG n, uint32_t cls,
+                                   uint32_t kt, const uint8_t *v, size_t vl,
+                                   uint8_t *f3) {
+    long ki = find_attr(tmpl, n, CKA_CHECK_VALUE_ATTR);
+    if (ki < 0 || (cls != CKO_SECRET_KEY && cls != CKO_CERTIFICATE)) return FHSM_RV_OK;
+    if (tmpl[ki].ulValueLen == 0) { *f3 |= FHSM_OBJF3_NO_CHECK_VALUE; return FHSM_RV_OK; }
+    uint8_t kcv[3];
+    if (!fhsm_kcv_of(cls, kt, v, vl, kcv)) return FHSM_RV_OK;
+    if (!tmpl[ki].pValue || tmpl[ki].ulValueLen != sizeof kcv
+        || CRYPTO_memcmp(tmpl[ki].pValue, kcv, sizeof kcv) != 0)
+        return FHSM_RV_ATTRIBUTE_VALUE_INVALID;
+    return FHSM_RV_OK;
+}
 
 /* A certificate's CKA_HASH_OF_SUBJECT_PUBLIC_KEY / CKA_HASH_OF_ISSUER_PUBLIC_KEY
  * in a template: bytes, at most what the v5 record holds. Stored as given --
@@ -3706,7 +3825,11 @@ static fhsm_rv_t fhsm_obj_add(fhsm_token_t *t, CK_SESSION_HANDLE hSession,
                               const uint8_t *id, size_t id_len,
                               uint8_t flags, uint32_t *out_handle) {
     const uint32_t owner = tmpl_bbool(tmpl, n, CKA_TOKEN, 0) ? 0 : (uint32_t)hSession;
-    const uint8_t f3 = fhsm_tmpl_public(tmpl, n, cls) ? FHSM_OBJF3_PUBLIC : 0;
+    uint8_t f3 = fhsm_tmpl_public(tmpl, n, cls) ? FHSM_OBJF3_PUBLIC : 0;
+    /* CKA_CHECK_VALUE, checked here because every path but the copy comes
+     * through, and the value the template's must match is the one stored. */
+    { CK_RV kr = fhsm_tmpl_check_value(tmpl, n, cls, kt, value, value_len, &f3);
+      if (kr != FHSM_RV_OK) return (fhsm_rv_t)kr; }
     return fhsm_token_object_add_ex(t, cls, kt, label, value, value_len,
                                     id, id_len, flags, f3, owner, out_handle);
 }
@@ -11658,6 +11781,7 @@ CK_RV C_GetAttributeValue(CK_SESSION_HANDLE hSession, CK_OBJECT_HANDLE hObject,
          * the case and copied after the switch, so it has to outlive the
          * case block. */
         CK_ULONG allowed_raw[FHSM_POLICY_MECH_MAX];
+        uint8_t kcv_raw[3];
         switch (pTemplate[i].type) {
             case CKA_CLASS:     src = &tmp_class; src_len = sizeof(CK_ULONG); break;
             case CKA_KEY_TYPE:
@@ -11798,6 +11922,22 @@ CK_RV C_GetAttributeValue(CK_SESSION_HANDLE hSession, CK_OBJECT_HANDLE hObject,
                 break;
             }
             case CKA_VALUE_LEN: src = &tmp_len;   src_len = sizeof(CK_ULONG); break;
+            /* CKA_CHECK_VALUE (§4.11, §4.6.2), computed from the value. Not
+             * key material: given whatever CKA_SENSITIVE and CKA_EXTRACTABLE
+             * say, which is what it is for -- comparing a key that cannot
+             * leave the token with its copy elsewhere. Empty once destroyed,
+             * or when the template asked for none; absent on an object whose
+             * class or type has no rule (fhsm_kcv_of). */
+            case CKA_CHECK_VALUE_ATTR: {
+                if (!fhsm_kcv_of(cko_class, ckk_type, value, value_len, kcv_raw)) {
+                    pTemplate[i].ulValueLen = (CK_ULONG)-1; fhsm_type_invalid = 1; continue;
+                }
+                uint8_t f3 = 0;
+                (void)fhsm_token_object_get_flags3(t, (uint32_t)hObject, &f3);
+                src = kcv_raw;
+                src_len = (f3 & FHSM_OBJF3_NO_CHECK_VALUE) ? 0 : sizeof kcv_raw;
+                break;
+            }
             /* CKA_PARAMETER_SET, on ML-KEM, ML-DSA and SLH-DSA keys.
              * Taken on every creation path and never given back: a caller
              * reading it -- OpenSC pkcs11-tool does, to name the key -- got
@@ -12395,6 +12535,7 @@ CK_RV C_SetAttributeValue(CK_SESSION_HANDLE hSession,
     (void)fhsm_token_object_get_flags2(t, (uint32_t)hObject, &f2_now);
     uint8_t f2_new = f2_now;
     int f2_touched = 0;
+    int kcv_destroy = 0;
     /* The class decides whether the object has dates at all. */
     uint32_t obj_class = 0, obj_kt = 0;
     (void)fhsm_token_object_get(t, (uint32_t)hObject, NULL, NULL, &obj_class, &obj_kt);
@@ -12523,6 +12664,17 @@ CK_RV C_SetAttributeValue(CK_SESSION_HANDLE hSession,
                     return 0x00000012UL;             /* CKR_ATTRIBUTE_TYPE_INVALID */
                 { CK_RV cr = fhsm_object_id_check(a); if (cr != FHSM_RV_OK) return cr; }
                 break;
+            case CKA_CHECK_VALUE_ATTR:
+                /* §4.11: "C_SetAttributeValue may be used to destroy the
+                 * attribute, by supplying no-value". A value is the key's to
+                 * fix, as CKA_VALUE is. Secret keys and certificates carry
+                 * the attribute, no other class. */
+                if (obj_class != CKO_SECRET_KEY && obj_class != CKO_CERTIFICATE)
+                    return 0x00000012UL;             /* CKR_ATTRIBUTE_TYPE_INVALID */
+                if (a->ulValueLen != 0)
+                    return 0x00000010UL;             /* CKR_ATTRIBUTE_READ_ONLY */
+                kcv_destroy = 1;
+                break;
             case CKA_CLASS:
             case CKA_KEY_TYPE:
             case CKA_VALUE:
@@ -12629,6 +12781,14 @@ CK_RV C_SetAttributeValue(CK_SESSION_HANDLE hSession,
     }
     if (f2_touched) {
         fhsm_rv_t r = fhsm_token_object_set_flags2(t, (uint32_t)hObject, f2_new);
+        if (r != FHSM_RV_OK) return r;
+    }
+    if (kcv_destroy) {
+        uint8_t f3 = 0;
+        fhsm_rv_t r = fhsm_token_object_get_flags3(t, (uint32_t)hObject, &f3);
+        if (r == FHSM_RV_OK && !(f3 & FHSM_OBJF3_NO_CHECK_VALUE))
+            r = fhsm_token_object_set_flags3(t, (uint32_t)hObject,
+                                             (uint8_t)(f3 | FHSM_OBJF3_NO_CHECK_VALUE));
         if (r != FHSM_RV_OK) return r;
     }
     if (sd || ed || ap) {
@@ -12869,6 +13029,18 @@ CK_RV C_CopyObject(CK_SESSION_HANDLE hSession, CK_OBJECT_HANDLE hObject,
                     return 0x00000012UL;             /* CKR_ATTRIBUTE_TYPE_INVALID */
                 { CK_RV cr = fhsm_object_id_check(a); if (cr != FHSM_RV_OK) return cr; }
                 break;
+            case CKA_CHECK_VALUE_ATTR: {
+                /* As in a creation template (§4.11): the copy's value is the
+                 * source's, so a given check value must be its own, and an
+                 * empty one makes the copy without it (copy_f3 below). */
+                if (src_class != CKO_SECRET_KEY && src_class != CKO_CERTIFICATE)
+                    return 0x00000012UL;             /* CKR_ATTRIBUTE_TYPE_INVALID */
+                uint8_t ignored = 0;
+                CK_RV kr = fhsm_tmpl_check_value(a, 1, src_class, src_key_type,
+                                                 src_value, src_value_len, &ignored);
+                if (kr != FHSM_RV_OK) return kr;
+                break;
+            }
             default:
                 return 0x00000012UL;                 /* CKR_ATTRIBUTE_TYPE_INVALID */
         }
@@ -12909,6 +13081,13 @@ CK_RV C_CopyObject(CK_SESSION_HANDLE hSession, CK_OBJECT_HANDLE hObject,
                 copy_f3 &= (uint8_t)~FHSM_OBJF3_PUBLIC;
         }
     }
+    /* A copy keeps its source's CKA_CHECK_VALUE, or its lack of one, unless
+     * the template says: empty, none; the value, checked above, one. */
+    { long ki = find_attr(pTemplate, ulCount, CKA_CHECK_VALUE_ATTR);
+      if (ki >= 0) {
+          if (pTemplate[ki].ulValueLen == 0) copy_f3 |= FHSM_OBJF3_NO_CHECK_VALUE;
+          else copy_f3 &= (uint8_t)~FHSM_OBJF3_NO_CHECK_VALUE;
+      } }
 
     /* Persist the new object, a session object from the start when it is
      * one. The source value blob is referenced read-only; the token store

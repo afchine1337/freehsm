@@ -7,6 +7,21 @@ project adheres to [Semantic Versioning](https://semver.org/).
 
 ## [Unreleased]
 
+### Added
+* **`CKA_CHECK_VALUE`** (PKCS#11 v3.2 §4.11, §4.6.2), the three bytes that
+  identify a key without revealing it, to compare a key with its copy on
+  another system or check one entered by hand. Computed from the value on
+  every secret key and certificate: the key's cipher in ECB over a zero block
+  for AES, DES2, DES3, Camellia and ARIA, SHA-1 of the value for a generic
+  secret, ChaCha20, Poly1305 and the HMAC, BLAKE2b and HKDF key types, SHA-1
+  of `CKA_VALUE` for a certificate. Readable on a sensitive key. A template
+  that gives it must give the right one (`CKR_ATTRIBUTE_VALUE_INVALID`); an
+  empty one makes the object without it, and `C_SetAttributeValue` can destroy
+  it, not set it. None on an AES-XTS key, which has no rule, nor on a key
+  under 16 bytes on a SHA-1 rule, where three bytes of SHA-1 would expose it.
+  It was absent, and pkcs11-check skipped its tests.
+  `tests/test_check_value.c`.
+
 ## [2.9.0] --- 2026-12-01
 
 *Minor, with security fixes. Alexandre Laroche's retest of 2.8.0 (#41 to

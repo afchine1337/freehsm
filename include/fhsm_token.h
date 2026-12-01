@@ -462,6 +462,16 @@ fhsm_rv_t fhsm_token_object_set_flags2(fhsm_token_t *t, uint32_t handle,
 #define FHSM_OBJF3_PUBLIC            0x08
 #define FHSM_OBJF3_DATA_PUBLIC       FHSM_OBJF3_PUBLIC
 
+/* A secret key or certificate without its CKA_CHECK_VALUE: made with an empty
+ * one in its template, or one C_SetAttributeValue destroyed (PKCS#11 v3.2
+ * §4.11). The value itself is not stored; it is computed when read. Clear:
+ * the object has one, if its type has a rule for it.
+ *
+ * On the line the byte keeps: a build that predates the bit has no
+ * CKA_CHECK_VALUE at all, and the value is no secret -- §4.11 has it that
+ * it "should not be usable to obtain any part of the key value". (2.10.0) */
+#define FHSM_OBJF3_NO_CHECK_VALUE    0x10
+
 fhsm_rv_t fhsm_token_object_get_flags3(fhsm_token_t *t, uint32_t handle,
                                         uint8_t *out_flags3);
 fhsm_rv_t fhsm_token_object_set_flags3(fhsm_token_t *t, uint32_t handle,
