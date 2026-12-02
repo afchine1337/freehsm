@@ -94,6 +94,12 @@ project adheres to [Semantic Versioning](https://semver.org/).
   `tests/test_public_token.c`.
 
 ### Fixed
+* **The first `C_InitToken` of a slot takes a 4-byte SO PIN**, as
+  `C_GetTokenInfo` advertises (`ulMinPinLen` 4). It asked for 8 bytes and
+  answered `CKR_PIN_INCORRECT` to a shorter one, where a re-initialisation,
+  `C_InitPIN` and `C_SetPIN` take 4. An SO PIN outside 4 to 64 bytes is
+  `CKR_PIN_LEN_RANGE` there too. Found setting up python-pkcs11's test suite,
+  whose CI uses the SO PIN `5678`. `tests/test_pin_length.c`.
 * **`CKM_DSA` takes a digest of 20, 28, 32, 48 or 64 bytes**, as PKCS#11
   v3.2 Table 59 gives, and refuses another length with
   `CKR_DATA_LEN_RANGE`, in `C_Sign` and `C_Verify`. It signed any length,

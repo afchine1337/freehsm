@@ -1799,7 +1799,12 @@ static fhsm_rv_t write_atomic(fhsm_token_t *t) {
 fhsm_rv_t fhsm_token_init(const char *path, const char *so_pin,
                            const char *label, fhsm_token_t **out) {
     if (!path || !so_pin || !label || !out) return FHSM_RV_ARGUMENTS_BAD;
-    if (strlen(so_pin) < 8) return FHSM_RV_PIN_INCORRECT;
+    /* The bound C_GetTokenInfo advertises and every other PIN path applies.
+     * This one asked for 8 and answered CKR_PIN_INCORRECT, so the first
+     * C_InitToken of a slot refused an SO PIN of 4 to 7 bytes that
+     * ulMinPinLen allowed and a re-initialisation accepted. */
+    if (strlen(so_pin) < FHSM_PIN_MIN_LEN || strlen(so_pin) > FHSM_PIN_MAX_LEN)
+        return FHSM_RV_PIN_LEN_RANGE;
 
     fhsm_token_t *t = calloc(1, sizeof(*t));
     if (!t) return FHSM_RV_HOST_MEMORY;

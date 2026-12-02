@@ -125,6 +125,27 @@ int main(void)
 
     fhsm_token_close(t);
     unlink(path);
+
+    /* 5. The first initialisation of a slot takes the SO PIN lengths that
+     *    C_GetTokenInfo advertises (ulMinPinLen, ulMaxPinLen). It asked for 8
+     *    bytes and answered CKR_PIN_INCORRECT to "5678", the SO PIN of
+     *    python-pkcs11's CI. */
+    {
+        char longpin[FHSM_PIN_MAX_LEN + 2];
+        memset(longpin, 'p', sizeof longpin - 1);
+        longpin[sizeof longpin - 1] = '\0';
+        ok(fhsm_token_init(path, "567", "pinlen", &t) == FHSM_RV_PIN_LEN_RANGE,
+           "first init: an SO PIN under ulMinPinLen is CKR_PIN_LEN_RANGE");
+        ok(fhsm_token_init(path, longpin, "pinlen", &t) == FHSM_RV_PIN_LEN_RANGE,
+           "first init: an SO PIN over ulMaxPinLen is CKR_PIN_LEN_RANGE");
+        t = NULL;
+        ok(fhsm_token_init(path, "5678", "pinlen", &t) == FHSM_RV_OK && t
+           && fhsm_token_login(t, FHSM_ROLE_SO, "5678", 4) == FHSM_RV_OK,
+           "first init: a 4-byte SO PIN is taken, and logs in");
+        if (t) fhsm_token_close(t);
+        unlink(path);
+    }
+
     printf("\n%s : %d failure(s)\n", g_fail ? "FAIL" : "PASS", g_fail);
     return g_fail ? 1 : 0;
 }
