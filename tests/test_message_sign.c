@@ -36,6 +36,7 @@ struct fl30 { CK_VERSION version; void *pfn[92]; };
 #define CKR_OPERATION_ACTIVE          0x90UL
 #define CKR_OPERATION_NOT_INITIALIZED 0x91UL
 #define CKR_SIGNATURE_INVALID         0xC0UL
+#define CKR_SIGNATURE_LEN_RANGE       0xC1UL
 #define CKR_BUFFER_TOO_SMALL          0x150UL
 #define CKF_RW                        6UL
 #define CKF_MESSAGE_SIGN              0x08UL
@@ -174,6 +175,11 @@ static void exercise(CK_SESSION_HANDLE s, const char *name, CK_MECHANISM *m,
        "C_MessageSignFinal ends the process, its open message with it");
 
     ok(C_MessageVerifyInit(s, m, vk) == CKR_OK, "C_MessageVerifyInit");
+    ok(C_VerifyMessage(s, NULL, 0, g_data, DL, ref, (CK_ULONG)1 << 63) == CKR_SIGNATURE_LEN_RANGE,
+       "a signature length of 2^63: CKR_SIGNATURE_LEN_RANGE");
+    ok(C_VerifyInit(s, m, vk) == CKR_OK
+       && C_Verify(s, g_data, DL, ref, (CK_ULONG)1 << 63) == CKR_SIGNATURE_LEN_RANGE,
+       "  and through C_Verify");
     ok(C_VerifyMessage(s, NULL, 0, g_data, DL, ref, rl) == CKR_OK,
        "C_VerifyMessage accepts C_Sign's signature");
     ok(verify_parts(s, sig2, sl2) == CKR_OK, "  and the three-part one, in two parts");
@@ -268,6 +274,8 @@ int main(void)
         CK_BYTE iv[12] = {0};
         CK_MECHANISM gm = { CKM_AES_GMAC, iv, sizeof iv };
         ok(C_MessageSignInit(s, &gm, hk) == CKR_MECHANISM_INVALID, "CKM_AES_GMAC");
+        CK_MECHANISM tm = { 0x3E4UL /* CKM_TLS_MAC */, NULL, 0 };
+        ok(C_MessageSignInit(s, &tm, hk) == CKR_MECHANISM_INVALID, "CKM_TLS_MAC");
         ok(C_SignMessage(s, NULL, 0, g_data, DL, NULL, &hm.ulParameterLen) == CKR_OPERATION_NOT_INITIALIZED,
            "  and nothing was started");
         printf("\n");

@@ -2377,6 +2377,21 @@ CK_RV C_GetMechanismList(CK_SLOT_ID slotID, CK_ULONG *pMechanismList,
     return FHSM_RV_OK;
 }
 
+/* The signing mechanisms the message functions do not offer, because the
+ * parameter their Init needs points at caller memory, which a message
+ * process would read after §5.14 stops keeping it alive (msg_sig_param_ok):
+ * CKM_AES_GMAC's IV, the context of CKM_HASH_ML_DSA and CKM_HASH_SLH_DSA.
+ * CKM_TLS_MAC and CKM_TLS12_MAC were refused at Init too, and are left out
+ * with them rather than advertised and refused (pkcs11-check
+ * TestRegistryMessageInit, an advertised operation rejected). */
+static int msg_sig_unofferable(CK_ULONG m) {
+    return m == 0x0000108EUL /* CKM_AES_GMAC */
+        || m == 0x0000001FUL /* CKM_HASH_ML_DSA */
+        || m == 0x00000034UL /* CKM_HASH_SLH_DSA */
+        || m == 0x000003E4UL /* CKM_TLS_MAC */
+        || m == 0x000003D8UL /* CKM_TLS12_MAC */;
+}
+
 CK_RV C_GetMechanismInfo(CK_SLOT_ID slotID, CK_ULONG type, CK_VOID_PTR pInfo) {
     FHSM_API_SHARED(); FHSM_REQUIRE_INITIALIZED();
     if (slotID >= FHSM_MAX_SLOTS) return FHSM_RV_SLOT_ID_INVALID;
@@ -2410,10 +2425,10 @@ CK_RV C_GetMechanismInfo(CK_SLOT_ID slotID, CK_ULONG type, CK_VOID_PTR pInfo) {
     if (type == 0x00000001UL || type == 0x00000003UL)
         info->flags |= 0x00001000UL | 0x00004000UL;
     /* And every mechanism that signs or verifies, single and multipart
-     * (CKF_MESSAGE_SIGN, CKF_MESSAGE_VERIFY, CKF_MULTI_MESSAGE), but
-     * CKM_AES_GMAC, whose required parameter carries a pointer
-     * (msg_sig_param_ok). */
-    if (type != 0x0000108EUL /* CKM_AES_GMAC */) {
+     * (CKF_MESSAGE_SIGN, CKF_MESSAGE_VERIFY, CKF_MULTI_MESSAGE), but those
+     * whose Init parameter the message functions cannot keep
+     * (msg_sig_unofferable). */
+    if (!msg_sig_unofferable(type)) {
         if (info->flags & CKF_SIGN)   info->flags |= 0x00000008UL | 0x00000020UL;
         if (info->flags & CKF_VERIFY) info->flags |= 0x00000010UL | 0x00000020UL;
     }
@@ -17835,9 +17850,20 @@ static size_t sig_family_bound(uint32_t mech) {
     return 1024u;
 }
 
+/* CKM_DSA signs and verifies the caller's digest, of 20, 28, 32, 48 or 64
+ * bytes (PKCS#11 v3.2 Table 59). Another length was signed: OpenSSL takes
+ * any, truncating to q (pkcs11-check TestDSARaw::
+ * test_raw_dsa_wrong_length_digest, which domain parameter generation let
+ * run). */
+static int dsa_raw_len_bad(uint32_t mech, size_t n) {
+    return mech == 0x00000011u /* CKM_DSA */
+        && n != 20 && n != 28 && n != 32 && n != 48 && n != 64;
+}
+
 static fhsm_rv_t sign_asymmetric(fhsm_token_t *t, fhsm_op_t *op,
                                   const uint8_t *data, size_t data_len,
                                   uint8_t *sig, size_t *sig_len) {
+    if (dsa_raw_len_bad(op->mechanism, data_len)) return FHSM_RV_DATA_LEN_RANGE;
     if (tls_mac_mech(op->mechanism)) {
         if (*sig_len < op->mac_out_len) return FHSM_RV_FUNCTION_FAILED;
         fhsm_rv_t mr = tls_mac_compute(t, op, data, data_len, sig);
@@ -18400,6 +18426,12 @@ CK_RV C_Verify(CK_SESSION_HANDLE hSession, unsigned char *pData,
      * NULL buffer of length 0 is legal (empty message). Errors terminate
      * the active operation, per PKCS#11 C_Sign/C_Verify/C_Digest rules. */
     if (pData == NULL && ulDataLen != 0) { op->active = 0; return FHSM_RV_ARGUMENTS_BAD; }
+    /* A signature length no buffer has, as the data length above. Passed on,
+     * an RSA verification of 2^63 bytes came back CKR_OK (pkcs11-check
+     * TestMessageApiLengthBoundary::test_verify_message_isize_input_len,
+     * through C_VerifyMessage, which runs this). No signature here is longer
+     * than SLH-DSA's 49856 bytes. */
+    if (ulSigLen > 0x7FFFFFFFUL) { op->active = 0; return 0x000000C1UL; }   /* CKR_SIGNATURE_LEN_RANGE */
     fhsm_token_t *t = fhsm_session_token(hSession);
     if (!t) return FHSM_RV_SESSION_HANDLE_INVALID;
     const uint8_t *kv = NULL; size_t kvl = 0; uint32_t cl = 0, kt = 0;
@@ -18512,6 +18544,10 @@ static fhsm_rv_t verify_asymmetric(CK_SESSION_HANDLE hSession, fhsm_token_t *t,
                                     fhsm_op_t *op,
                                     unsigned char *pData, CK_ULONG ulDataLen,
                                     unsigned char *pSig, CK_ULONG ulSigLen) {
+    if (dsa_raw_len_bad(op->mechanism, (size_t)ulDataLen)) {
+        op->active = 0;
+        return FHSM_RV_DATA_LEN_RANGE;
+    }
     /* CKM_TLS_MAC: recompute and compare in constant time. A tag of
      * another length than the one asked is CKR_SIGNATURE_LEN_RANGE. */
     if (tls_mac_mech(op->mechanism)) {
@@ -19598,6 +19634,11 @@ CK_RV C_VerifyFinal(CK_SESSION_HANDLE hSession, unsigned char *pSig,
     if (!op || !op->active) return FHSM_RV_OPERATION_NOT_INITIALIZED;
     if (vsig_refused(hSession)) return FHSM_RV_OPERATION_NOT_INITIALIZED;
     if (!pSig) return FHSM_RV_ARGUMENTS_BAD;
+    /* As in C_Verify. */
+    if (ulSigLen > 0x7FFFFFFFUL) {
+        op_reset(op);
+        return 0x000000C1UL;                     /* CKR_SIGNATURE_LEN_RANGE */
+    }
     if (op->mechanism == CKM_COMPOSITE_MLDSA65_ED25519) {
         fhsm_token_t *ct = fhsm_session_token(hSession);
         if (!ct) return FHSM_RV_SESSION_HANDLE_INVALID;
@@ -20482,7 +20523,7 @@ static CK_RV msg_sig_init(CK_SESSION_HANDLE h, fhsm_msg_t *tab, CK_MECHANISM *pM
     fhsm_msg_t *m = &tab[h];
     if (!pMech) { msg_clear(m); return FHSM_RV_OK; }
     if (m->on) return FHSM_RV_OPERATION_ACTIVE;
-    if (pMech->mechanism == 0x0000108EUL /* CKM_AES_GMAC */) return FHSM_RV_MECHANISM_INVALID;
+    if (msg_sig_unofferable(pMech->mechanism)) return FHSM_RV_MECHANISM_INVALID;
     if (!msg_sig_param_ok(pMech->mechanism, pMech->pParameter, pMech->ulParameterLen))
         return FHSM_RV_MECHANISM_PARAM_INVALID;
     /* The single-part Init, run once and released: the checks of the key,

@@ -91,6 +91,8 @@ static CK_RV (*C_GenerateKeyPair)(CK_SESSION_HANDLE,CK_MECHANISM*,CK_ATTRIBUTE*,
 static CK_RV (*C_FindObjectsInit)(CK_SESSION_HANDLE,CK_ATTRIBUTE*,CK_ULONG);
 static CK_RV (*C_FindObjects)(CK_SESSION_HANDLE,CK_OBJECT_HANDLE*,CK_ULONG,CK_ULONG*);
 static CK_RV (*C_FindObjectsFinal)(CK_SESSION_HANDLE);
+static CK_RV (*C_SignInit)(CK_SESSION_HANDLE,CK_MECHANISM*,CK_OBJECT_HANDLE);
+static CK_RV (*C_Sign)(CK_SESSION_HANDLE,CK_BYTE*,CK_ULONG,CK_BYTE*,CK_ULONG*);
 
 static CK_ULONG g_dp = CKO_DOMAIN_PARAMETERS;
 static CK_BYTE g_no = 0, g_yes = 1;
@@ -269,6 +271,14 @@ static void test_generate(CK_SESSION_HANDLE s)
         CK_OBJECT_HANDLE hp = 0, hk = 0;
         ok(have && C_GenerateKeyPair(s, &kg, pub, 5, prv, 2, &hp, &hk) == CKR_OK,
            "  and a DSA key pair is generated on them");
+        /* CKM_DSA takes a digest of 20, 28, 32, 48 or 64 bytes (Table 59). */
+        CK_MECHANISM dm = { 0x11UL /* CKM_DSA */, NULL, 0 };
+        CK_BYTE dg[32] = {0}, sig[128]; CK_ULONG sl = sizeof sig;
+        ok(C_SignInit(s, &dm, hk) == CKR_OK && C_Sign(s, dg, 7, sig, &sl) == 0x21UL /* CKR_DATA_LEN_RANGE */,
+           "  CKM_DSA over 7 bytes: CKR_DATA_LEN_RANGE");
+        sl = sizeof sig;
+        ok(C_SignInit(s, &dm, hk) == CKR_OK && C_Sign(s, dg, 32, sig, &sl) == CKR_OK && sl == 56,
+           "  over 32 bytes: a 56-byte signature (q of 224 bits)");
     }
     (void)gen(s, CKM_DSA_PARAMETER_GEN, 1024, 0, "CKM_DSA_PARAMETER_GEN, 1024: CKA_SUBPRIME_BITS 160 by default");
 
@@ -335,6 +345,7 @@ int main(void)
     SYM(C_Login); SYM(C_Logout); SYM(C_InitPIN); SYM(C_CreateObject); SYM(C_GetAttributeValue);
     SYM(C_GetMechanismInfo); SYM(C_GenerateKey); SYM(C_GenerateKeyPair);
     SYM(C_FindObjectsInit); SYM(C_FindObjects); SYM(C_FindObjectsFinal);
+    SYM(C_SignInit); SYM(C_Sign);
     if (!C_FindObjectsFinal || !C_GenerateKeyPair) { fprintf(stderr,"missing symbols\n"); return 2; }
 
     printf("Domain parameter objects\n\n");

@@ -46,3 +46,20 @@
 # (CKA_VALUE_LEN 1). mingulov/pkcs11-check#114. XOR is not offered in the
 # nist-approved-only build since #48.
 all-mechanisms  pkcs11_check/testcases/test_misc_kdf.py::TestByteRecoveryOracle::test_xor_short_default_1byte_recovery
+
+# 0.3.2, once the message functions advertised CKF_MESSAGE_SIGN (2.10.0):
+# TestRegistryMessageBlake2GenericSecret computes its known answer for
+# CKM_BLAKE2B_*_HMAC as keyed BLAKE2b, hashlib.blake2b(data, key=key), and
+# the _GENERAL forms as its first 8 bytes. test_blake2.py, in the same
+# release, computes the same mechanisms as HMAC over BLAKE2b,
+# hmac.new(key, data, blake2b), which the module passes, single-part and
+# multipart. One of the two is wrong, and not the module.
+# mingulov/pkcs11-check#120.
+all-mechanisms  pkcs11_check/testcases/test_mech_message.py::TestRegistryMessageBlake2GenericSecret::test_registry_message_blake2_generic_secret_sign[BLAKE2B_160_HMAC]
+all-mechanisms  pkcs11_check/testcases/test_mech_message.py::TestRegistryMessageBlake2GenericSecret::test_registry_message_blake2_generic_secret_sign[BLAKE2B_160_HMAC_GENERAL]
+all-mechanisms  pkcs11_check/testcases/test_mech_message.py::TestRegistryMessageBlake2GenericSecret::test_registry_message_blake2_generic_secret_sign[BLAKE2B_256_HMAC]
+all-mechanisms  pkcs11_check/testcases/test_mech_message.py::TestRegistryMessageBlake2GenericSecret::test_registry_message_blake2_generic_secret_sign[BLAKE2B_256_HMAC_GENERAL]
+all-mechanisms  pkcs11_check/testcases/test_mech_message.py::TestRegistryMessageBlake2GenericSecret::test_registry_message_blake2_generic_secret_sign[BLAKE2B_384_HMAC]
+all-mechanisms  pkcs11_check/testcases/test_mech_message.py::TestRegistryMessageBlake2GenericSecret::test_registry_message_blake2_generic_secret_sign[BLAKE2B_384_HMAC_GENERAL]
+all-mechanisms  pkcs11_check/testcases/test_mech_message.py::TestRegistryMessageBlake2GenericSecret::test_registry_message_blake2_generic_secret_sign[BLAKE2B_512_HMAC]
+all-mechanisms  pkcs11_check/testcases/test_mech_message.py::TestRegistryMessageBlake2GenericSecret::test_registry_message_blake2_generic_secret_sign[BLAKE2B_512_HMAC_GENERAL]

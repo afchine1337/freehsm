@@ -74,6 +74,22 @@ project adheres to [Semantic Versioning](https://semver.org/).
   nist-approved-only build. The probabilistic, Shawe-Taylor and
   `CKM_DSA_FIPS_G_GEN` mechanisms are not offered. `tests/test_domain_params.c`.
 
+### Fixed
+* **`CKM_DSA` takes a digest of 20, 28, 32, 48 or 64 bytes**, as PKCS#11
+  v3.2 Table 59 gives, and refuses another length with
+  `CKR_DATA_LEN_RANGE`, in `C_Sign` and `C_Verify`. It signed any length,
+  OpenSSL truncating it to q. Found by pkcs11-check's
+  `TestDSARaw::test_raw_dsa_wrong_length_digest`, which domain parameter
+  generation let run. `tests/test_domain_params.c`.
+* **`C_Verify` and `C_VerifyFinal` refuse a signature length over 2^31 - 1**
+  with `CKR_SIGNATURE_LEN_RANGE`, as the data length already was. A
+  verification under `CKM_SHA256_RSA_PKCS` given 2^63 came back `CKR_OK`
+  through `C_VerifyMessage`. `tests/test_message_sign.c`.
+* **`CKM_HASH_ML_DSA`, `CKM_HASH_SLH_DSA`, `CKM_TLS_MAC` and
+  `CKM_TLS12_MAC` do not advertise the message signing flags**, which their
+  Init refused: their parameter cannot be kept for later messages, as
+  `CKM_AES_GMAC`'s cannot.
+
 ## [2.9.0] --- 2026-12-01
 
 *Minor, with security fixes. Alexandre Laroche's retest of 2.8.0 (#41 to
