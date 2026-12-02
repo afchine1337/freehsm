@@ -124,9 +124,11 @@ int main(void)
        && fhsm_token_object_mech_allowed(t, h_pub, OTHER) == FHSM_RV_MECHANISM_INVALID,
        "before login, the public key's CKA_ALLOWED_MECHANISMS holds");
     uint32_t h2 = 0;
+    /* A public one is made since 2.10.0, pending until a login (#45,
+     * tests/test_public_token.c); one the section cannot hold is not. */
     ok(fhsm_token_object_add(t, CKO_PUBLIC_KEY_, CKK_EC_, "late", PUBKEY, sizeof PUBKEY,
-                             NULL, 0, 0, &h2) == FHSM_RV_USER_NOT_LOGGED_IN,
-       "before login, adding an object is refused");
+                             NULL, 0, FHSM_OBJF_SENSITIVE, &h2) == FHSM_RV_USER_NOT_LOGGED_IN,
+       "before login, adding a sensitive object is refused");
     ok(fhsm_token_object_set_label(t, h_pub, "renamed") == FHSM_RV_USER_NOT_LOGGED_IN,
        "before login, changing a public object is refused");
     ok(fhsm_token_object_destroy(t, h_pub) == FHSM_RV_USER_NOT_LOGGED_IN,

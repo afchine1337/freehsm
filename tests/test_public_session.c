@@ -10,17 +10,18 @@
  * hands it -- a key read from a PEM file, the input key of an HKDF -- as
  * session objects, and failed without a login where SoftHSM, softokn and
  * Kryoptic accept them. The six objects of the reproducer in #45 open the
- * test; FreeHSM now answers as SoftHSM does on all six but the token object,
- * which is the second part of #45.
+ * test; FreeHSM answers as SoftHSM does on all six. The public key as a token
+ * object, the second part of #45 (2.10.0), is made too; tests/test_public_token.c
+ * follows such objects to the next login.
  *
  * In a R/W session, never logged in:
  *   (R) the reproducer: a secret key and an EC private key with
  *       CKA_PRIVATE=FALSE and an EC public key, as session objects, are made
  *       and read back public; the same keys without CKA_PRIVATE are private
- *       and refused; the public key as a token object is refused;
+ *       and refused; the public key as a token object is made;
  *   (U) the public private key signs and the public key verifies; the public
- *       secret key derives a public session key, and not a private or token
- *       one; it is renamed, copied into a session object and not into a token
+ *       secret key derives a public session key and a public token one, not a
+ *       private one; it is renamed, copied into a session object and a token
  *       object, and generated keys follow the same rule;
  *   (P) a private key copied with CKA_PRIVATE=FALSE stays out of reach: the
  *       copy of a public one with CKA_PRIVATE=TRUE needs the user;
@@ -200,8 +201,8 @@ int main(int argc, char **argv)
        "(R) secret key, session, no CKA_PRIVATE: private, refused");
     ok(pubkey(s, 0, &hp) == CKR_OK && read_private(s, hp) == 0,
        "(R) EC public key, session: made, public");
-    ok(pubkey(s, 1, &x) == CKR_USER_NOT_LOGGED_IN,
-       "(R) EC public key, token object: refused");
+    ok(pubkey(s, 1, &x) == CKR_OK && read_private(s, x) == 0,
+       "(R) EC public key, token object: made, public (2.10.0)");
     ok(privkey(s, 0, &hk) == CKR_OK && read_private(s, hk) == 0,
        "(R) EC private key, session, CKA_PRIVATE=FALSE: made, public");
     ok(privkey(s, -1, &x) == CKR_USER_NOT_LOGGED_IN,
@@ -231,8 +232,8 @@ int main(int argc, char **argv)
            "(U) the public secret key derives a public session key");
         ok(C_DeriveKey(s, &m, hs, dprv, 3, &x) == CKR_USER_NOT_LOGGED_IN,
            "(U) not a private one");
-        ok(C_DeriveKey(s, &m, hs, dtok, 4, &x) == CKR_USER_NOT_LOGGED_IN,
-           "(U) nor a token one");
+        ok(C_DeriveKey(s, &m, hs, dtok, 4, &x) == CKR_OK && read_private(s, x) == 0,
+           "(U) and a public token one (2.10.0)");
     }
     {
         CK_ATTRIBUTE rl = { CKA_LABEL, (void*)"renamed", 7 };
@@ -243,8 +244,8 @@ int main(int argc, char **argv)
         ok(C_CopyObject(s, hs, cs, 2, &x) == CKR_OK && read_private(s, x) == 0
            && label_is(s, x, "copy"),
            "(U) copied into a public session object");
-        ok(C_CopyObject(s, hs, ct, 1, &x) == CKR_USER_NOT_LOGGED_IN,
-           "(U) not into a token object");
+        ok(C_CopyObject(s, hs, ct, 1, &x) == CKR_OK && read_private(s, x) == 0,
+           "(U) and into a public token object (2.10.0)");
         CK_ATTRIBUTE cp[] = { {CKA_TOKEN,&F,1}, {CKA_PRIVATE,&T,1} };
         ok(C_CopyObject(s, hs, cp, 2, &x) == CKR_USER_NOT_LOGGED_IN,
            "(U) nor into a private one");

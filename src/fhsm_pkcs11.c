@@ -3563,9 +3563,13 @@ static CK_RV fhsm_check_ro_token(CK_SESSION_HANDLE hSession,
  * make, as §5.6 says and as pkcs11-provider expects: it imports keys read
  * from PEM files and HKDF inputs as public session objects, without a login.
  *
- * A public session makes session objects only. A token object is written in
- * the encrypted store, which needs the key a login brings; the store refuses
- * one too, and this says so before any work is done. */
+ * A token object made by a public session (2.10.0, #45) waits in clear in
+ * the public section of the token file until the next login takes it into
+ * the encrypted store. A private key is never written in clear, so a public
+ * session makes none as a token object: refused here, before any work is
+ * done. Whether any other object is fit for the section -- a sensitive secret
+ * key is not -- the store decides when it is made, and refuses it with
+ * CKR_USER_NOT_LOGGED_IN as well. */
 static CK_RV fhsm_check_private_login_cls(CK_SESSION_HANDLE hSession,
                                           CK_ATTRIBUTE *tmpl, CK_ULONG n,
                                           CK_ULONG cls, int priv_default) {
@@ -3583,7 +3587,8 @@ static CK_RV fhsm_check_private_login_cls(CK_SESSION_HANDLE hSession,
     const fhsm_role_t role = fhsm_session_role(hSession);
     if (priv && role != FHSM_ROLE_USER)
         return FHSM_RV_USER_NOT_LOGGED_IN;
-    if (role == FHSM_ROLE_NONE && tmpl_bbool(tmpl, n, CKA_TOKEN, 0))
+    if (role == FHSM_ROLE_NONE && cls == CKO_PRIVATE_KEY
+        && tmpl_bbool(tmpl, n, CKA_TOKEN, 0))
         return FHSM_RV_USER_NOT_LOGGED_IN;
     return FHSM_RV_OK;
 }
@@ -13021,17 +13026,21 @@ CK_RV C_SetAttributeValue(CK_SESSION_HANDLE hSession,
 
     fhsm_token_t *t = fhsm_session_token(hSession);
     if (!t) return FHSM_RV_SESSION_HANDLE_INVALID;
-    /* A public session changes a public session object only (#45). A
-     * token object is in the encrypted store, which it cannot write, and a
-     * private object is not its to see. Anything else, an unknown handle
-     * included, answers CKR_USER_NOT_LOGGED_IN as before. */
+    /* A public session changes a public session object, and a public token
+     * object it made itself that no login has taken into the encrypted store
+     * yet (#45): one in the store is changed in the store, which it cannot
+     * write. A private object is not its to see. Anything else, an unknown
+     * handle included, answers CKR_USER_NOT_LOGGED_IN as before. */
     if (fhsm_session_role(hSession) == FHSM_ROLE_NONE) {
         const uint8_t *v = NULL; size_t vl = 0;
         uint32_t cls = 0, kt = 0;
         int is_tok = 1;
+        uint8_t f3 = 0;
         if (fhsm_token_object_get(t, (uint32_t)hObject, &v, &vl, &cls, &kt) != FHSM_RV_OK
             || fhsm_token_object_is_token(t, (uint32_t)hObject, &is_tok) != FHSM_RV_OK
-            || is_tok || fhsm_obj_private(t, hObject, cls))
+            || fhsm_token_object_get_flags3(t, (uint32_t)hObject, &f3) != FHSM_RV_OK
+            || (is_tok && !(f3 & FHSM_OBJF3_PENDING))
+            || fhsm_obj_private(t, hObject, cls))
             return FHSM_RV_USER_NOT_LOGGED_IN;
     }
     /* A private object is invalid to the SO (§4.4). */

@@ -124,6 +124,9 @@ _Static_assert(FHSM_SECURE_HEAP_BYTES
  * and hands them over, so the shape is part of the interface, not of this
  * file. */
 
+#define FHSM_PENDING_GONE_MAX 64
+#define FHSM_PENDING_TAG_LEN  6
+
 typedef struct fhsm_object_s {
     uint32_t handle;        /* CK_OBJECT_HANDLE, opaque to PKCS#11 caller */
     uint32_t class;         /* CKO_SECRET_KEY, CKO_DATA, ... */
@@ -206,7 +209,13 @@ typedef struct fhsm_object_s {
     uint8_t  hash_subj[FHSM_OBJ_CERT_HASH_MAX];
     uint8_t  hash_iss_len;
     uint8_t  hash_iss[FHSM_OBJ_CERT_HASH_MAX];
+    /* A pending object's name across processes (#45): random, given when it
+     * is made, written in the v5 record's pad after the two hash lengths
+     * while the object is pending, and kept in memory after. Handles cannot
+     * serve: two processes give the same one to different objects. */
+    uint8_t  pending_tag[FHSM_PENDING_TAG_LEN];
 } fhsm_object_t;
+
 
 struct fhsm_token_s {
     pthread_mutex_t mu;
@@ -253,6 +262,13 @@ struct fhsm_token_s {
      * written: every mutation asks objects_loaded, which stays 0 until the
      * encrypted store replaces this view at login. */
     int            objects_public;
+    /* The pending objects (FHSM_OBJF3_PENDING) this process destroyed. A
+     * write takes into memory the pending objects another process wrote to
+     * the section (pending_adopt); without this list it would take back the
+     * ones this process destroyed, which are in the section on disk until
+     * that same write replaces it. A ring of the last FHSM_PENDING_GONE_MAX. */
+    struct { uint8_t tag[FHSM_PENDING_TAG_LEN]; } pending_gone[FHSM_PENDING_GONE_MAX];
+    uint32_t       pending_gone_n;
 };
 
 #define DEK_LEN   32
@@ -552,7 +568,15 @@ _Static_assert(FHSM_OBJ_OBJECT_ID_MAX <= FHSM_OBJ_LABEL_LEN,
  * writes the section afresh from it. A build that predates the section reads
  * the blob by its own length and never looks past it, and drops the section
  * at its next write -- after which the token simply has no view before login,
- * as it had none before. */
+ * as it had none before.
+ *
+ * Since 2.10.0 (#45) the section also holds the public token objects made
+ * without a login, marked FHSM_OBJF3_PENDING, which are in no blob yet. A
+ * write without the DEK keeps the blob as it is on disk and writes the section
+ * afresh: its other records as they are on disk, and the pending objects from
+ * memory. A token whose only objects are pending ones has no blob, and its
+ * section starts right after the header; FHSM_PUB_MAGIC there, which is above
+ * FHSM_OBJ_BLOB_MAX, cannot be read as a blob length. */
 #define FHSM_PUB_MAGIC        0xF5B5B001u
 #define FHSM_CKO_CERTIFICATE  0x01u
 #define FHSM_CKO_PUBLIC_KEY   0x02u
@@ -602,12 +626,22 @@ static int obj_is_public(const fhsm_object_t *o) {
  * object is never written to the file, so a public one needs neither: PKCS#11
  * v3.2 §5.6 gives a public session read/write access to public session
  * objects (#45). A private one still needs the login it was made under. */
+static int obj_pending(const fhsm_object_t *o);
 static int obj_may_change(const fhsm_token_t *t, const fhsm_object_t *o) {
     if (t->dek_live && t->objects_loaded) return 1;
+    /* A token object made without a login, still only in the section: it
+     * stays changeable as long as it stays fit for the section (#45). */
+    if (obj_pending(o)) return obj_is_public(o);
     return o->owner_session != 0 && !obj_is_private(o);
 }
 
-static fhsm_rv_t write_atomic(const fhsm_token_t *t);
+/* A public token object made without a login and not yet in the encrypted
+ * store (FHSM_OBJF3_PENDING). */
+static int obj_pending(const fhsm_object_t *o) {
+    return o->owner_session == 0 && (o->flags3 & FHSM_OBJF3_PENDING) != 0;
+}
+
+static fhsm_rv_t write_atomic(fhsm_token_t *t);
 
 /* What a setter answers, under t->mu, for a handle it did not find. Without
  * the store, FHSM_RV_USER_NOT_LOGGED_IN, as every setter answered before a
@@ -624,6 +658,68 @@ static fhsm_rv_t obj_commit(fhsm_token_t *t, const fhsm_object_t *o) {
     if (o->owner_session != 0) return FHSM_RV_OK;
     t->objects_dirty = 1;
     return write_atomic(t);
+}
+
+/* A pending object goes into the encrypted store. CKA_TRUSTED is cleared: it
+ * was read from a section anyone who can write the file can write, and only
+ * the SO sets it. A public session could not have set it either. */
+static void pending_settle(fhsm_object_t *o) {
+    o->flags3 &= (uint8_t)~FHSM_OBJF3_PENDING;
+    o->flags  &= (uint8_t)~FHSM_OBJF_TRUSTED;
+}
+
+/* Remember a pending object this process destroys; see pending_gone. */
+static void pending_forget(fhsm_token_t *t, const fhsm_object_t *o) {
+    uint32_t k = t->pending_gone_n++ % FHSM_PENDING_GONE_MAX;
+    memcpy(t->pending_gone[k].tag, o->pending_tag, FHSM_PENDING_TAG_LEN);
+}
+
+static int tag_set(const uint8_t *g) {
+    for (uint32_t k = 0; k < FHSM_PENDING_TAG_LEN; ++k)
+        if (g[k]) return 1;
+    return 0;
+}
+
+/* Is the pending object `o`, read from the section on disk, one this process
+ * holds already or destroyed? Held: a token object with its tag -- the same
+ * object, renamed or not, taken into the store or not; or, the tag being
+ * written only while an object is pending, a token object of the same class,
+ * key type, value, label and CKA_ID: another process's login took it into the
+ * blob, and this one read it from there. */
+static int pending_held(const fhsm_token_t *t, const fhsm_object_t *o) {
+    const int tagged = tag_set(o->pending_tag);
+    for (uint32_t i = 0; i < t->object_count; ++i) {
+        const fhsm_object_t *m = &t->objects[i];
+        if (m->owner_session != 0) continue;
+        if (tagged && memcmp(m->pending_tag, o->pending_tag, FHSM_PENDING_TAG_LEN) == 0)
+            return 1;
+        if (m->class != o->class || m->key_type != o->key_type
+            || m->value_len != o->value_len || m->id_len != o->id_len)
+            continue;
+        if (m->value_len && memcmp(m->value, o->value, m->value_len) != 0)
+            continue;
+        if (memcmp(m->label, o->label, FHSM_OBJ_LABEL_LEN) == 0
+            && memcmp(m->id, o->id, o->id_len) == 0)
+            return 1;
+    }
+    uint32_t n = t->pending_gone_n < FHSM_PENDING_GONE_MAX
+                     ? t->pending_gone_n : FHSM_PENDING_GONE_MAX;
+    for (uint32_t k = 0; tagged && k < n; ++k)
+        if (memcmp(t->pending_gone[k].tag, o->pending_tag, FHSM_PENDING_TAG_LEN) == 0)
+            return 1;
+    return 0;
+}
+
+static int handle_taken(const fhsm_token_t *t, uint32_t h) {
+    for (uint32_t i = 0; i < t->object_count; ++i)
+        if (t->objects[i].handle == h) return 1;
+    return 0;
+}
+
+static int has_pending(const fhsm_token_t *t) {
+    for (uint32_t i = 0; i < t->object_count; ++i)
+        if (obj_pending(&t->objects[i])) return 1;
+    return 0;
 }
 
 /* #125 large-object storage helpers. The per-object value is heap-owned;
@@ -728,6 +824,77 @@ static size_t serialized_size(const fhsm_token_t *t, int public_only) {
     return sz;
 }
 
+/* One v5 record at `out`, its length first. Returns the bytes written:
+ * 4 + FHSM_OBJ_REC_V5_FIXED + the value's length. */
+static size_t serialize_record(const fhsm_object_t *o, uint8_t *out) {
+    uint32_t rec_len = FHSM_OBJ_REC_V5_FIXED + o->value_len;
+    put_u32_le(out, rec_len);
+    uint8_t *r = out + 4;
+    put_u32_le(r + 0,  o->handle);
+    put_u32_le(r + 4,  o->class);
+    put_u32_le(r + 8,  o->key_type);
+    put_u32_le(r + 12, o->value_len);
+    memcpy(r + 16, o->label, FHSM_OBJ_LABEL_LEN);
+    memcpy(r + 80, o->id,    32);
+    put_u32_le(r + 112, o->id_len);
+    r[116] = o->flags;
+    r[117] = o->usage_flags;
+    /* Was pad, written zero by every writer since v2. Now the third
+     * flags byte -- see FHSM_OBJF3_* in fhsm_token.h. 119 stays pad. */
+    r[118] = o->flags3; r[119] = 0;
+    /* v3 metadata block. */
+    memcpy(r + 120, o->start_date, 8);
+    r[128] = o->start_date_len;
+    memcpy(r + 129, o->end_date, 8);
+    r[137] = o->end_date_len;
+    memcpy(r + 138, o->application, FHSM_OBJ_APP_LEN);
+    r[202] = o->application_len;
+    /* Was pad, written zero. Now the second flags byte -- see
+     * FHSM_OBJF2_* in fhsm_token.h for why zero still reads correctly on
+     * records written before it meant anything. */
+    r[203] = o->flags2;
+    /* v4 policy block. */
+    {
+        uint8_t *p = r + FHSM_OBJ_REC_V3_FIXED;
+        p[0] = o->allowed_count;
+        for (uint32_t k = 0; k < FHSM_POLICY_MECH_MAX; ++k)
+            put_u32_le(p + 1 + k * 4,
+                       k < o->allowed_count ? o->allowed[k] : 0u);
+        size_t q = 1 + FHSM_POLICY_MECH_MAX * 4;
+        q += put_policy_tmpl(p + q, o->wrap_count,   o->wrap);
+        q += put_policy_tmpl(p + q, o->unwrap_count, o->unwrap);
+        q += put_policy_tmpl(p + q, o->derive_count, o->derive);
+        (void)q;   /* size is fixed by construction; see the _Static_assert
+                    * beside FHSM_OBJ_REC_V4_FIXED */
+    }
+    /* v5 block. The unused end of object_id is written as zero, for the
+     * reason put_policy_tmpl gives for its unused entries. */
+    {
+        uint8_t *p = r + FHSM_OBJ_REC_V4_FIXED;
+        uint8_t n = o->object_id_len > FHSM_OBJ_OBJECT_ID_MAX
+                        ? (uint8_t)FHSM_OBJ_OBJECT_ID_MAX : o->object_id_len;
+        memset(p, 0, FHSM_OBJ_REC_V5_EXT);
+        put_u32_le(p + 0, o->keygen_set ? o->keygen_mech : 0u);
+        p[4] = o->keygen_set ? 1 : 0;
+        p[5] = n;
+        memcpy(p + 8, o->object_id, n);
+        uint8_t *q = p + FHSM_OBJ_REC_V5_HASHES;
+        uint8_t hs = o->hash_subj_len > FHSM_OBJ_CERT_HASH_MAX
+                         ? (uint8_t)FHSM_OBJ_CERT_HASH_MAX : o->hash_subj_len;
+        uint8_t hi = o->hash_iss_len > FHSM_OBJ_CERT_HASH_MAX
+                         ? (uint8_t)FHSM_OBJ_CERT_HASH_MAX : o->hash_iss_len;
+        q[0] = hs;
+        q[1] = hi;
+        /* The pad after the two lengths: a pending object's tag (#45). */
+        if (o->owner_session == 0 && (o->flags3 & FHSM_OBJF3_PENDING))
+            memcpy(q + 2, o->pending_tag, FHSM_PENDING_TAG_LEN);
+        memcpy(q + 8, o->hash_subj, hs);
+        memcpy(q + 8 + FHSM_OBJ_CERT_HASH_MAX, o->hash_iss, hi);
+    }
+    memcpy(r + FHSM_OBJ_REC_V5_FIXED, o->value, o->value_len);
+    return 4 + (size_t)rec_len;
+}
+
 static size_t serialize_objects(const fhsm_token_t *t, uint8_t *out,
                                 int public_only) {
     /* v5 writer. Returns the number of bytes written. */
@@ -744,68 +911,7 @@ static size_t serialize_objects(const fhsm_token_t *t, uint8_t *out,
     for (uint32_t i = 0; i < t->object_count; ++i) {
         const fhsm_object_t *o = &t->objects[i];
         if (!obj_serialized(o, public_only)) continue;
-        uint32_t rec_len = FHSM_OBJ_REC_V5_FIXED + o->value_len;
-        put_u32_le(out + off, rec_len); off += 4;
-        put_u32_le(out + off + 0,  o->handle);
-        put_u32_le(out + off + 4,  o->class);
-        put_u32_le(out + off + 8,  o->key_type);
-        put_u32_le(out + off + 12, o->value_len);
-        memcpy(out + off + 16, o->label, FHSM_OBJ_LABEL_LEN);
-        memcpy(out + off + 80, o->id,    32);
-        put_u32_le(out + off + 112, o->id_len);
-        out[off + 116] = o->flags;
-        out[off + 117] = o->usage_flags;
-        /* Was pad, written zero by every writer since v2. Now the third
-         * flags byte -- see FHSM_OBJF3_* in fhsm_token.h. 119 stays pad. */
-        out[off + 118] = o->flags3; out[off + 119] = 0;
-        /* v3 metadata block. */
-        memcpy(out + off + 120, o->start_date, 8);
-        out[off + 128] = o->start_date_len;
-        memcpy(out + off + 129, o->end_date, 8);
-        out[off + 137] = o->end_date_len;
-        memcpy(out + off + 138, o->application, FHSM_OBJ_APP_LEN);
-        out[off + 202] = o->application_len;
-        /* Was pad, written zero. Now the second flags byte -- see
-         * FHSM_OBJF2_* in fhsm_token.h for why zero still reads correctly on
-         * records written before it meant anything. */
-        out[off + 203] = o->flags2;
-        /* v4 policy block. */
-        {
-            uint8_t *p = out + off + FHSM_OBJ_REC_V3_FIXED;
-            p[0] = o->allowed_count;
-            for (uint32_t k = 0; k < FHSM_POLICY_MECH_MAX; ++k)
-                put_u32_le(p + 1 + k * 4,
-                           k < o->allowed_count ? o->allowed[k] : 0u);
-            size_t q = 1 + FHSM_POLICY_MECH_MAX * 4;
-            q += put_policy_tmpl(p + q, o->wrap_count,   o->wrap);
-            q += put_policy_tmpl(p + q, o->unwrap_count, o->unwrap);
-            q += put_policy_tmpl(p + q, o->derive_count, o->derive);
-            (void)q;   /* size is fixed by construction; see the _Static_assert
-                        * beside FHSM_OBJ_REC_V4_FIXED */
-        }
-        /* v5 block. The unused end of object_id is written as zero, for the
-         * reason put_policy_tmpl gives for its unused entries. */
-        {
-            uint8_t *p = out + off + FHSM_OBJ_REC_V4_FIXED;
-            uint8_t n = o->object_id_len > FHSM_OBJ_OBJECT_ID_MAX
-                            ? (uint8_t)FHSM_OBJ_OBJECT_ID_MAX : o->object_id_len;
-            memset(p, 0, FHSM_OBJ_REC_V5_EXT);
-            put_u32_le(p + 0, o->keygen_set ? o->keygen_mech : 0u);
-            p[4] = o->keygen_set ? 1 : 0;
-            p[5] = n;
-            memcpy(p + 8, o->object_id, n);
-            uint8_t *q = p + FHSM_OBJ_REC_V5_HASHES;
-            uint8_t hs = o->hash_subj_len > FHSM_OBJ_CERT_HASH_MAX
-                             ? (uint8_t)FHSM_OBJ_CERT_HASH_MAX : o->hash_subj_len;
-            uint8_t hi = o->hash_iss_len > FHSM_OBJ_CERT_HASH_MAX
-                             ? (uint8_t)FHSM_OBJ_CERT_HASH_MAX : o->hash_iss_len;
-            q[0] = hs;
-            q[1] = hi;
-            memcpy(q + 8, o->hash_subj, hs);
-            memcpy(q + 8 + FHSM_OBJ_CERT_HASH_MAX, o->hash_iss, hi);
-        }
-        memcpy(out + off + FHSM_OBJ_REC_V5_FIXED, o->value, o->value_len);
-        off += rec_len;
+        off += serialize_record(o, out + off);
     }
     return off;
 }
@@ -998,6 +1104,82 @@ static fhsm_rv_t get_policy_tmpl(const uint8_t *p, uint8_t *out_count,
  * One reader for both, told the size of the fixed part: the two formats
  * differ by a block at the end of it, and a second copy of the 912 bytes of
  * field reads above would be a second place for an offset to be wrong. */
+/* One v4 or v5 record at `r`, after its length, into `o`, zeroed by the
+ * caller. `rec_len` is bounded by the caller. On failure a value may have been
+ * allocated: the caller frees it. */
+static fhsm_rv_t parse_record(fhsm_object_t *o, const uint8_t *r,
+                              uint32_t rec_len, uint32_t fixed) {
+    o->handle    = get_u32_le(r + 0);
+    o->class     = get_u32_le(r + 4);
+    o->key_type  = get_u32_le(r + 8);
+    o->value_len = get_u32_le(r + 12);
+    if (o->value_len != rec_len - fixed)
+        return FHSM_RV_FUNCTION_FAILED;
+    memcpy(o->label, r + 16, FHSM_OBJ_LABEL_LEN);
+    memcpy(o->id,    r + 80, 32);
+    o->id_len = get_u32_le(r + 112);
+    if (o->id_len > 32) return FHSM_RV_FUNCTION_FAILED;
+    o->flags       = r[116];
+    o->usage_flags = r[117];
+    memcpy(o->start_date, r + 120, 8);
+    o->start_date_len = r[128];
+    if (o->start_date_len > 8) return FHSM_RV_FUNCTION_FAILED;
+    memcpy(o->end_date, r + 129, 8);
+    o->end_date_len = r[137];
+    if (o->end_date_len > 8) return FHSM_RV_FUNCTION_FAILED;
+    memcpy(o->application, r + 138, FHSM_OBJ_APP_LEN);
+    o->application_len = r[202];
+    if (o->application_len > FHSM_OBJ_APP_LEN) return FHSM_RV_FUNCTION_FAILED;
+    o->flags2 = r[203];
+    o->flags3 = r[118];
+    /* Policy block. */
+    {
+        const uint8_t *p = r + FHSM_OBJ_REC_V3_FIXED;
+        o->allowed_count = p[0];
+        if (o->allowed_count > FHSM_POLICY_MECH_MAX)
+            return FHSM_RV_FUNCTION_FAILED;
+        for (uint32_t k = 0; k < FHSM_POLICY_MECH_MAX; ++k)
+            o->allowed[k] = get_u32_le(p + 1 + k * 4);
+        size_t q = 1 + FHSM_POLICY_MECH_MAX * 4;
+        fhsm_rv_t rv;
+        rv = get_policy_tmpl(p + q, &o->wrap_count,   o->wrap);
+        if (rv != FHSM_RV_OK) return rv;
+        q += 1 + FHSM_POLICY_ATTR_MAX * FHSM_POLICY_ENTRY_SZ;
+        rv = get_policy_tmpl(p + q, &o->unwrap_count, o->unwrap);
+        if (rv != FHSM_RV_OK) return rv;
+        q += 1 + FHSM_POLICY_ATTR_MAX * FHSM_POLICY_ENTRY_SZ;
+        rv = get_policy_tmpl(p + q, &o->derive_count, o->derive);
+        if (rv != FHSM_RV_OK) return rv;
+    }
+    /* v5 block. A v4 record has none: no mechanism recorded, and an
+     * empty CKA_OBJECT_ID, which the memset above already says. */
+    if (fixed == FHSM_OBJ_REC_V5_FIXED) {
+        const uint8_t *p = r + FHSM_OBJ_REC_V4_FIXED;
+        if (p[4] > 1 || p[5] > FHSM_OBJ_OBJECT_ID_MAX)
+            return FHSM_RV_FUNCTION_FAILED;
+        o->keygen_set    = p[4];
+        o->keygen_mech   = o->keygen_set ? get_u32_le(p + 0) : 0u;
+        o->object_id_len = p[5];
+        memcpy(o->object_id, p + 8, o->object_id_len);
+        const uint8_t *q = p + FHSM_OBJ_REC_V5_HASHES;
+        if (q[0] > FHSM_OBJ_CERT_HASH_MAX || q[1] > FHSM_OBJ_CERT_HASH_MAX)
+            return FHSM_RV_FUNCTION_FAILED;
+        o->hash_subj_len = q[0];
+        o->hash_iss_len  = q[1];
+        if (o->flags3 & FHSM_OBJF3_PENDING)
+            memcpy(o->pending_tag, q + 2, FHSM_PENDING_TAG_LEN);
+        memcpy(o->hash_subj, q + 8, o->hash_subj_len);
+        memcpy(o->hash_iss, q + 8 + FHSM_OBJ_CERT_HASH_MAX, o->hash_iss_len);
+    }
+    if (o->value_len) {
+        fhsm_rv_t ar = obj_alloc_value(o, o->value_len,
+                                        (o->flags & FHSM_OBJF_SENSITIVE) != 0);
+        if (ar != FHSM_RV_OK) return ar;
+        memcpy(o->value, r + fixed, o->value_len);
+    }
+    return FHSM_RV_OK;
+}
+
 static fhsm_rv_t parse_objects_v4(fhsm_token_t *t, const uint8_t *buf, size_t len,
                                   uint32_t fixed) {
     uint32_t count = get_u32_le(buf + 4);
@@ -1012,72 +1194,8 @@ static fhsm_rv_t parse_objects_v4(fhsm_token_t *t, const uint8_t *buf, size_t le
             || off + rec_len > len) return FHSM_RV_FUNCTION_FAILED;
         fhsm_object_t *o = &t->objects[i];
         memset(o, 0, sizeof(*o));
-        o->handle    = get_u32_le(buf + off + 0);
-        o->class     = get_u32_le(buf + off + 4);
-        o->key_type  = get_u32_le(buf + off + 8);
-        o->value_len = get_u32_le(buf + off + 12);
-        if (o->value_len != rec_len - fixed)
-            return FHSM_RV_FUNCTION_FAILED;
-        memcpy(o->label, buf + off + 16, FHSM_OBJ_LABEL_LEN);
-        memcpy(o->id,    buf + off + 80, 32);
-        o->id_len = get_u32_le(buf + off + 112);
-        if (o->id_len > 32) return FHSM_RV_FUNCTION_FAILED;
-        o->flags       = buf[off + 116];
-        o->usage_flags = buf[off + 117];
-        memcpy(o->start_date, buf + off + 120, 8);
-        o->start_date_len = buf[off + 128];
-        if (o->start_date_len > 8) return FHSM_RV_FUNCTION_FAILED;
-        memcpy(o->end_date, buf + off + 129, 8);
-        o->end_date_len = buf[off + 137];
-        if (o->end_date_len > 8) return FHSM_RV_FUNCTION_FAILED;
-        memcpy(o->application, buf + off + 138, FHSM_OBJ_APP_LEN);
-        o->application_len = buf[off + 202];
-        if (o->application_len > FHSM_OBJ_APP_LEN) return FHSM_RV_FUNCTION_FAILED;
-        o->flags2 = buf[off + 203];
-        o->flags3 = buf[off + 118];
-        /* Policy block. */
-        {
-            const uint8_t *p = buf + off + FHSM_OBJ_REC_V3_FIXED;
-            o->allowed_count = p[0];
-            if (o->allowed_count > FHSM_POLICY_MECH_MAX)
-                return FHSM_RV_FUNCTION_FAILED;
-            for (uint32_t k = 0; k < FHSM_POLICY_MECH_MAX; ++k)
-                o->allowed[k] = get_u32_le(p + 1 + k * 4);
-            size_t q = 1 + FHSM_POLICY_MECH_MAX * 4;
-            fhsm_rv_t rv;
-            rv = get_policy_tmpl(p + q, &o->wrap_count,   o->wrap);
-            if (rv != FHSM_RV_OK) return rv;
-            q += 1 + FHSM_POLICY_ATTR_MAX * FHSM_POLICY_ENTRY_SZ;
-            rv = get_policy_tmpl(p + q, &o->unwrap_count, o->unwrap);
-            if (rv != FHSM_RV_OK) return rv;
-            q += 1 + FHSM_POLICY_ATTR_MAX * FHSM_POLICY_ENTRY_SZ;
-            rv = get_policy_tmpl(p + q, &o->derive_count, o->derive);
-            if (rv != FHSM_RV_OK) return rv;
-        }
-        /* v5 block. A v4 record has none: no mechanism recorded, and an
-         * empty CKA_OBJECT_ID, which the memset above already says. */
-        if (fixed == FHSM_OBJ_REC_V5_FIXED) {
-            const uint8_t *p = buf + off + FHSM_OBJ_REC_V4_FIXED;
-            if (p[4] > 1 || p[5] > FHSM_OBJ_OBJECT_ID_MAX)
-                return FHSM_RV_FUNCTION_FAILED;
-            o->keygen_set    = p[4];
-            o->keygen_mech   = o->keygen_set ? get_u32_le(p + 0) : 0u;
-            o->object_id_len = p[5];
-            memcpy(o->object_id, p + 8, o->object_id_len);
-            const uint8_t *q = p + FHSM_OBJ_REC_V5_HASHES;
-            if (q[0] > FHSM_OBJ_CERT_HASH_MAX || q[1] > FHSM_OBJ_CERT_HASH_MAX)
-                return FHSM_RV_FUNCTION_FAILED;
-            o->hash_subj_len = q[0];
-            o->hash_iss_len  = q[1];
-            memcpy(o->hash_subj, q + 8, o->hash_subj_len);
-            memcpy(o->hash_iss, q + 8 + FHSM_OBJ_CERT_HASH_MAX, o->hash_iss_len);
-        }
-        if (o->value_len) {
-            fhsm_rv_t ar = obj_alloc_value(o, o->value_len,
-                                            (o->flags & FHSM_OBJF_SENSITIVE) != 0);
-            if (ar != FHSM_RV_OK) return ar;
-            memcpy(o->value, buf + off + fixed, o->value_len);
-        }
+        fhsm_rv_t pr = parse_record(o, buf + off, rec_len, fixed);
+        if (pr != FHSM_RV_OK) return pr;
         off += rec_len;
     }
     t->object_count = count;
@@ -1141,6 +1259,16 @@ static fhsm_rv_t objects_load_blob(fhsm_token_t *t) {
         close(fd); return FHSM_RV_FUNCTION_FAILED;
     }
     uint32_t ct_len = get_u32_le(hdr);
+    if (ct_len == FHSM_PUB_MAGIC) {
+        /* A section and no blob: every object of the token was made without
+         * a login (#45). The store is empty; the login takes them in. */
+        close(fd);
+        t->object_count = 0;
+        t->next_handle  = 1;
+        t->objects_loaded = 1;
+        t->objects_dirty  = 0;
+        return FHSM_RV_OK;
+    }
     uint8_t nonce[12]; memcpy(nonce, hdr + 4, 12);
     if (ct_len == 0 || ct_len > FHSM_OBJ_BLOB_MAX) { close(fd); return FHSM_RV_FUNCTION_FAILED; }
     uint8_t *ct = malloc(ct_len + 16);
@@ -1208,19 +1336,25 @@ static fhsm_rv_t objects_load_blob(fhsm_token_t *t) {
  * The store is full only if the blob and the session objects together pass
  * FHSM_MAX_OBJECTS, which a view that shows only part of the store cannot
  * prevent. The session objects that do not fit are destroyed, as C_Logout
- * destroys private ones: there is nowhere to keep them. */
+ * destroys private ones: there is nowhere to keep them.
+ *
+ * The pending objects (FHSM_OBJF3_PENDING), public token objects made before
+ * the login, are carried across the same way and go into the store: the
+ * write that follows the login encrypts them in the blob. One the blob holds
+ * already -- another process logged in since and took it in -- is dropped. */
 static fhsm_rv_t objects_decrypt_load(fhsm_token_t *t) {
     if (!t->dek_live) return FHSM_RV_USER_NOT_LOGGED_IN;
     uint32_t nkeep = 0;
     for (uint32_t i = 0; i < t->object_count; ++i)
-        if (t->objects[i].owner_session != 0) nkeep++;
+        if (t->objects[i].owner_session != 0 || obj_pending(&t->objects[i])) nkeep++;
     fhsm_object_t *keep = NULL;
     if (nkeep > 0) {
         keep = calloc(nkeep, sizeof(*keep));
         if (!keep) return FHSM_RV_HOST_MEMORY;
         uint32_t k = 0;
         for (uint32_t i = 0; i < t->object_count; ++i) {
-            if (t->objects[i].owner_session == 0) continue;
+            if (t->objects[i].owner_session == 0 && !obj_pending(&t->objects[i]))
+                continue;
             keep[k++] = t->objects[i];   /* the value moves with the struct */
             fhsm_zeroize(&t->objects[i], sizeof(t->objects[i]));
         }
@@ -1230,18 +1364,30 @@ static fhsm_rv_t objects_decrypt_load(fhsm_token_t *t) {
      * object_count, where the session objects are about to go. */
     if (rv != FHSM_RV_OK) objects_free_all(t);
 
+    /* A pending object the blob holds already: handle 0 marks it dropped. */
+    for (uint32_t k = 0; k < nkeep; ++k) {
+        if (obj_pending(&keep[k]) && pending_held(t, &keep[k])) {
+            obj_free_value(&keep[k]);
+            keep[k].handle = 0;
+        }
+    }
     uint32_t top = t->next_handle == 0 ? 1 : t->next_handle;
     for (uint32_t k = 0; k < nkeep; ++k)
         if (keep[k].handle >= top) top = keep[k].handle + 1;
     for (uint32_t i = 0; i < t->object_count; ++i) {
         for (uint32_t k = 0; k < nkeep; ++k) {
-            if (t->objects[i].handle == keep[k].handle) {
+            if (keep[k].handle != 0 && t->objects[i].handle == keep[k].handle) {
                 t->objects[i].handle = top++;
                 break;
             }
         }
     }
     for (uint32_t k = 0; k < nkeep; ++k) {
+        if (keep[k].handle == 0) continue;
+        if (obj_pending(&keep[k])) {
+            pending_settle(&keep[k]);
+            t->objects_dirty = 1;
+        }
         if (t->object_count < FHSM_MAX_OBJECTS)
             t->objects[t->object_count++] = keep[k];
         else
@@ -1293,44 +1439,204 @@ static fhsm_rv_t read_existing_blob(const char *path, uint8_t **out, size_t *out
  * it -- and could equally replace the whole file with a token of their own,
  * which a caller cannot tell apart before a login either. A login discards
  * the view. */
+/* Where the public section starts in the file open on `fd`, of `size`
+ * bytes: after the blob, or right after the header when there is no blob. 0
+ * when there is nothing to look for. */
+static size_t section_offset(int fd, size_t size) {
+    if (size < (size_t)FHSM_TOK_FILE_SZ + 8) return 0;
+    uint8_t bh[4];
+    if (pread(fd, bh, 4, FHSM_TOK_FILE_SZ) != 4) return 0;
+    uint32_t first = get_u32_le(bh);
+    if (first == FHSM_PUB_MAGIC) return FHSM_TOK_FILE_SZ;
+    if (first == 0 || first > FHSM_OBJ_BLOB_MAX) return 0;
+    return (size_t)FHSM_TOK_FILE_SZ + 16 + (size_t)first + 16;
+}
+
+/* The public section of the file at `path`: its plaintext, malloc'd, and the
+ * offset it starts at. FHSM_RV_OK with *pt NULL when the file has none, or
+ * one this build cannot read, or is another token's: a C_InitToken in another
+ * process gave the file a new serial, and its section is nothing of ours. */
+static fhsm_rv_t section_read(const fhsm_token_t *t, uint8_t **pt, size_t *len,
+                              size_t *at) {
+    *pt = NULL; *len = 0; *at = 0;
+    int fd = open(t->path, O_RDONLY | O_CLOEXEC);
+    if (fd < 0) return FHSM_RV_OK;
+    struct stat st;
+    uint8_t *b = NULL;
+    fhsm_rv_t rv = FHSM_RV_OK;
+    if (fstat(fd, &st) < 0) { rv = FHSM_RV_FUNCTION_FAILED; goto out; }
+    size_t size = (size_t)st.st_size;
+    char serial[sizeof(t->serial)];
+    if (pread(fd, serial, sizeof(serial), 72) != (ssize_t)sizeof(serial)
+        || memcmp(serial, t->serial, sizeof(serial)) != 0) goto out;
+    size_t off = section_offset(fd, size);
+    if (off == 0 || size < off + 8) goto out;
+    uint8_t ph[8];
+    if (pread(fd, ph, 8, (off_t)off) != 8) goto out;
+    uint32_t n = get_u32_le(ph + 4);
+    if (get_u32_le(ph) != FHSM_PUB_MAGIC || n < 12 || n > FHSM_OBJ_BLOB_MAX
+        || off + 8 + n != size) goto out;
+    b = malloc(n);
+    if (!b) { rv = FHSM_RV_HOST_MEMORY; goto out; }
+    if (pread(fd, b, n, (off_t)(off + 8)) != (ssize_t)n) goto out;
+    /* A v4 plaintext was written by 2.6.0 and 2.7.0, a v5 one by 2.8.0 and
+     * later. Nothing older ever wrote a section. */
+    if (get_u32_le(b) != FHSM_OBJ_BLOB_V5_MAGIC
+        && get_u32_le(b) != FHSM_OBJ_BLOB_V4_MAGIC) goto out;
+    *pt = b; *len = n; *at = off;
+    b = NULL;
+out:
+    free(b);
+    close(fd);
+    return rv;
+}
+
 static void public_view_load(fhsm_token_t *t) {
     int fd = open(t->path, O_RDONLY | O_CLOEXEC);
     if (fd < 0) return;
     struct stat st;
-    uint8_t *pt = NULL;
-    if (fstat(fd, &st) < 0) goto out;
+    int st_ok = fstat(fd, &st) == 0;
+    close(fd);
+    if (!st_ok) return;
     if ((size_t)st.st_size == FHSM_TOK_FILE_SZ) {   /* no object at all */
         t->objects_public = 1;
-        goto out;
+        return;
     }
-    if ((size_t)st.st_size <= FHSM_TOK_FILE_SZ + 16) goto out;
-    uint8_t bh[4];
-    if (pread(fd, bh, 4, FHSM_TOK_FILE_SZ) != 4) goto out;
-    uint32_t ct_len = get_u32_le(bh);
-    if (ct_len == 0 || ct_len > FHSM_OBJ_BLOB_MAX) goto out;
-    size_t pub_off = FHSM_TOK_FILE_SZ + 16 + (size_t)ct_len + 16;
-    if ((size_t)st.st_size < pub_off + 8) goto out;
-    uint8_t ph[8];
-    if (pread(fd, ph, 8, (off_t)pub_off) != 8) goto out;
-    uint32_t len = get_u32_le(ph + 4);
-    if (get_u32_le(ph) != FHSM_PUB_MAGIC || len < 12 || len > FHSM_OBJ_BLOB_MAX
-        || pub_off + 8 + len != (size_t)st.st_size) goto out;
-    pt = malloc(len);
-    if (!pt || pread(fd, pt, len, (off_t)(pub_off + 8)) != (ssize_t)len) goto out;
-    /* A v4 plaintext was written by 2.6.0 and 2.7.0, a v5 one by this build
-     * and later. Nothing older ever wrote a section. */
-    if (get_u32_le(pt) != FHSM_OBJ_BLOB_V5_MAGIC
-        && get_u32_le(pt) != FHSM_OBJ_BLOB_V4_MAGIC) goto out;
+    uint8_t *pt = NULL;
+    size_t len = 0, at = 0;
+    if (section_read(t, &pt, &len, &at) != FHSM_RV_OK || !pt) return;
     if (parse_objects(t, pt, len) != FHSM_RV_OK) { objects_free_all(t); goto out; }
     for (uint32_t i = 0; i < t->object_count; ++i)
         if (!obj_is_public(&t->objects[i])) { objects_free_all(t); goto out; }
     t->objects_public = 1;
 out:
     free(pt);
-    close(fd);
 }
 
-static fhsm_rv_t write_atomic(const fhsm_token_t *t) {
+/* The pending objects of the section `sec` that this process neither holds
+ * nor destroyed, into objects[] (#45): another process made them without a
+ * login since this one read the file, and the write about to happen rewrites
+ * the section -- and the blob, with the DEK -- from memory, which would drop
+ * them. With `settle` (the DEK is live) they go into the store at once.
+ * *seen is set when the section holds any pending record.
+ *
+ * Each is checked as the view checks the section: a record that does not
+ * parse, or is not fit for the section, is skipped. One whose handle this
+ * process uses for another object is given a new one: it has not been seen
+ * here under any handle. */
+static fhsm_rv_t pending_adopt(fhsm_token_t *t, const uint8_t *sec, size_t len,
+                               int settle, int *seen) {
+    *seen = 0;
+    if (!sec || len < 12) return FHSM_RV_OK;
+    const uint32_t fixed = get_u32_le(sec) == FHSM_OBJ_BLOB_V5_MAGIC
+                               ? FHSM_OBJ_REC_V5_FIXED : FHSM_OBJ_REC_V4_FIXED;
+    uint32_t count = get_u32_le(sec + 4);
+    if (count > FHSM_MAX_OBJECTS) return FHSM_RV_OK;
+    fhsm_object_t *o = NULL;
+    size_t off = 12;
+    for (uint32_t i = 0; i < count; ++i) {
+        if (off + 4 > len) break;
+        uint32_t rl = get_u32_le(sec + off); off += 4;
+        if (rl < fixed || rl > fixed + FHSM_OBJ_VALUE_MAX || off + rl > len) break;
+        const uint8_t *r = sec + off;
+        off += rl;
+        if (!(r[118] & FHSM_OBJF3_PENDING)) continue;
+        *seen = 1;
+        if (!o) {
+            o = calloc(1, sizeof(*o));
+            if (!o) return FHSM_RV_HOST_MEMORY;
+        }
+        memset(o, 0, sizeof(*o));
+        if (parse_record(o, r, rl, fixed) != FHSM_RV_OK || !obj_is_public(o)
+            || !obj_pending(o) || pending_held(t, o)
+            || t->object_count >= FHSM_MAX_OBJECTS) {
+            obj_free_value(o);
+            continue;
+        }
+        if (o->handle == 0 || handle_taken(t, o->handle)) {
+            uint32_t h = t->next_handle == 0 ? 1 : t->next_handle;
+            while (handle_taken(t, h)) h++;
+            o->handle = h;
+        }
+        if (settle) pending_settle(o);
+        if (o->handle >= t->next_handle) t->next_handle = o->handle + 1;
+        t->objects[t->object_count++] = *o;   /* the value moves with it */
+        t->objects_dirty = 1;
+    }
+    if (o) { fhsm_zeroize(o, sizeof(*o)); free(o); }
+    return FHSM_RV_OK;
+}
+
+/* The public section a write without the DEK leaves (#45): the records of the
+ * section on disk that are not pending, as they are, rewritten as v5; then
+ * the pending objects in memory. Without a section on disk, the public
+ * objects in memory stand for it: the store left in memory after a logout. */
+static fhsm_rv_t section_build(const fhsm_token_t *t, const uint8_t *sec,
+                               size_t sec_len, uint8_t **out, size_t *out_len) {
+    *out = NULL; *out_len = 0;
+    fhsm_object_t *o = calloc(1, sizeof(*o));
+    if (!o) return FHSM_RV_HOST_MEMORY;
+    uint32_t fixed = 0, count = 0, next_h = t->next_handle;
+    if (sec) {
+        fixed = get_u32_le(sec) == FHSM_OBJ_BLOB_V5_MAGIC
+                    ? FHSM_OBJ_REC_V5_FIXED : FHSM_OBJ_REC_V4_FIXED;
+        count = get_u32_le(sec + 4);
+        if (count > FHSM_MAX_OBJECTS) count = 0;
+        if (get_u32_le(sec + 8) > next_h) next_h = get_u32_le(sec + 8);
+    }
+    /* Two passes over the same records: the size, then the bytes. */
+    size_t need = 12;
+    uint8_t *buf = NULL;
+    uint32_t written = 0;
+    for (int pass = 0; pass < 2; ++pass) {
+        size_t w = 12;
+        written = 0;
+        size_t off = 12;
+        for (uint32_t i = 0; sec && i < count; ++i) {
+            if (off + 4 > sec_len) break;
+            uint32_t rl = get_u32_le(sec + off); off += 4;
+            if (rl < fixed || rl > fixed + FHSM_OBJ_VALUE_MAX || off + rl > sec_len) break;
+            const uint8_t *r = sec + off;
+            off += rl;
+            if (r[118] & FHSM_OBJF3_PENDING) continue;
+            memset(o, 0, sizeof(*o));
+            if (parse_record(o, r, rl, fixed) != FHSM_RV_OK || !obj_is_public(o)) {
+                obj_free_value(o);
+                continue;
+            }
+            if (pass == 0) w += 4 + FHSM_OBJ_REC_V5_FIXED + o->value_len;
+            else           w += serialize_record(o, buf + w);
+            written++;
+            obj_free_value(o);
+        }
+        for (uint32_t i = 0; i < t->object_count; ++i) {
+            const fhsm_object_t *m = &t->objects[i];
+            if (!sec ? !obj_is_public(m) : !obj_pending(m)) continue;
+            if (pass == 0) w += 4 + FHSM_OBJ_REC_V5_FIXED + m->value_len;
+            else           w += serialize_record(m, buf + w);
+            written++;
+        }
+        if (pass == 0) {
+            need = w;
+            buf = malloc(8 + need);
+            if (!buf) { fhsm_zeroize(o, sizeof(*o)); free(o); return FHSM_RV_HOST_MEMORY; }
+            buf += 8;
+        }
+    }
+    put_u32_le(buf + 0, FHSM_OBJ_BLOB_V5_MAGIC);
+    put_u32_le(buf + 4, written);
+    put_u32_le(buf + 8, next_h);
+    buf -= 8;
+    put_u32_le(buf, FHSM_PUB_MAGIC);
+    put_u32_le(buf + 4, (uint32_t)need);
+    fhsm_zeroize(o, sizeof(*o));
+    free(o);
+    *out = buf;
+    *out_len = 8 + need;
+    return FHSM_RV_OK;
+}
+
+static fhsm_rv_t write_atomic(fhsm_token_t *t) {
     /* Build the on-disk image in memory : 317-byte header + optional
      * AES-256-GCM-encrypted objects blob. We then write the whole thing
      * to <path>.tmp and rename. This preserves single-rename atomicity
@@ -1386,10 +1692,47 @@ static fhsm_rv_t write_atomic(const fhsm_token_t *t) {
     size_t   kept_len = 0;
     uint8_t *pub = NULL;      /* the public section, header included */
     size_t   pub_len = 0;
-    if (!(t->dek_live && t->objects_loaded)) {
+    const int store = t->dek_live && t->objects_loaded;
+    /* The pending objects other processes wrote to the section since this
+     * one read it (#45), before this write replaces it. Only where objects[]
+     * holds the store or the view: a token whose view could not be read makes
+     * no pending object, and its write copies the file as it is. */
+    uint8_t *sec = NULL;
+    size_t   sec_len = 0, sec_at = 0;
+    int      sec_pending = 0;
+    if (t->objects_loaded || t->objects_public) {
+        fhsm_rv_t sr = section_read(t, &sec, &sec_len, &sec_at);
+        if (sr == FHSM_RV_OK)
+            sr = pending_adopt(t, sec, sec_len, store, &sec_pending);
+        if (sr != FHSM_RV_OK) { free(sec); return sr; }
+    }
+    if (store) {
+        for (uint32_t i = 0; i < t->object_count; ++i)
+            if (obj_pending(&t->objects[i])) pending_settle(&t->objects[i]);
+        free(sec); sec = NULL;
+    }
+    if (!store) {
         /* The blob and the public section after it, both as they are. */
         fhsm_rv_t kr = read_existing_blob(t->path, &kept, &kept_len);
-        if (kr != FHSM_RV_OK) return kr;
+        if (kr != FHSM_RV_OK) { free(sec); return kr; }
+        /* With a pending object to write or to drop, the section is written
+         * afresh after the blob, which is kept as it is: up to the section
+         * read, or by its own length when no section could be read. */
+        if (has_pending(t) || sec_pending) {
+            if (sec) {
+                kept_len = sec_at - FHSM_TOK_FILE_SZ;
+            } else if (kept_len >= 4) {
+                uint32_t first = get_u32_le(kept);
+                if (first == FHSM_PUB_MAGIC)
+                    kept_len = 0;
+                else if (first != 0 && first <= FHSM_OBJ_BLOB_MAX
+                         && 32 + (size_t)first <= kept_len)
+                    kept_len = 32 + (size_t)first;
+            }
+            kr = section_build(t, sec, sec_len, &pub, &pub_len);
+            if (kr != FHSM_RV_OK) { free(sec); free(kept); return kr; }
+        }
+        free(sec); sec = NULL;
     } else if (t->object_count > 0) {
         size_t pt_sz = serialized_size(t, 0);
         uint8_t *pt = malloc(pt_sz);
@@ -1422,6 +1765,7 @@ static fhsm_rv_t write_atomic(const fhsm_token_t *t) {
         blob_ct_len = (uint32_t)ct_sz;
     }
 
+    free(sec);
     char tmp[600]; snprintf(tmp, sizeof(tmp), "%s.tmp", t->path);
     int fd = open(tmp, O_WRONLY | O_CREAT | O_TRUNC | O_CLOEXEC, 0600);
     if (fd < 0) { free(blob_ct); free(kept); free(pub); return FHSM_RV_FUNCTION_FAILED; }
@@ -2282,27 +2626,38 @@ fhsm_rv_t fhsm_token_object_add_ex(fhsm_token_t *t, uint32_t cko_class,
     if (!t || !out_handle) return FHSM_RV_ARGUMENTS_BAD;
     if (value_len > FHSM_OBJ_VALUE_MAX) return FHSM_RV_KEY_SIZE_RANGE;
     if (id_len > 32) return FHSM_RV_ARGUMENTS_BAD;
+    /* FHSM_OBJF3_PENDING is the store's: a copy does not inherit it. */
+    flags3 &= (uint8_t)~FHSM_OBJF3_PENDING;
     pthread_mutex_lock(&t->mu);
     const int store = t->dek_live && t->objects_loaded;
-    /* Without the store, only a public session object, and only where the
-     * objects in memory can be read: a token whose view could not be loaded
-     * answers every read CKR_USER_NOT_LOGGED_IN, and an object made there
-     * could not be used. Whether it is public is decided below, on the
-     * object as it will be. */
-    if (!store && (owner_session == 0
-                   || (!t->objects_loaded && !t->objects_public))) {
+    /* Without the store, only a public object, and only where the objects in
+     * memory can be read: a token whose view could not be loaded answers
+     * every read CKR_USER_NOT_LOGGED_IN, and an object made there could not
+     * be used. Whether it is public is decided below, on the object as it
+     * will be.
+     *
+     * A token object made here is pending (#45): written in clear in the
+     * public section until the next login takes it into the store. So it
+     * must be fit for the section -- not a private key, not sensitive --
+     * which a public session object, never written, need not be. */
+    if (!store && !t->objects_loaded && !t->objects_public) {
         pthread_mutex_unlock(&t->mu);
         return FHSM_RV_USER_NOT_LOGGED_IN;
     }
     if (!store) {
-        fhsm_object_t probe;
-        memset(&probe, 0, sizeof(probe));
-        probe.class = cko_class;
-        probe.flags3 = flags3;
-        if (obj_is_private(&probe)) {
+        fhsm_object_t *probe = calloc(1, sizeof(*probe));
+        if (!probe) { pthread_mutex_unlock(&t->mu); return FHSM_RV_HOST_MEMORY; }
+        probe->class = cko_class;
+        probe->flags = flags;
+        probe->flags3 = flags3;
+        const int refuse = owner_session != 0 ? obj_is_private(probe)
+                                              : !obj_is_public(probe);
+        free(probe);
+        if (refuse) {
             pthread_mutex_unlock(&t->mu);
             return FHSM_RV_USER_NOT_LOGGED_IN;
         }
+        if (owner_session == 0) flags3 |= FHSM_OBJF3_PENDING;
     }
     if (t->object_count >= FHSM_MAX_OBJECTS) {
         /* Token storage is full --- this is CKR_DEVICE_MEMORY (token
@@ -2327,6 +2682,10 @@ fhsm_rv_t fhsm_token_object_add_ex(fhsm_token_t *t, uint32_t cko_class,
     if (id && id_len)       { memcpy(o->id, id, id_len); o->id_len = (uint32_t)id_len; }
     o->flags = flags;
     o->flags3 = flags3;
+    if (flags3 & FHSM_OBJF3_PENDING) {
+        do fhsm_rng_bytes(o->pending_tag, FHSM_PENDING_TAG_LEN);
+        while (!tag_set(o->pending_tag));
+    }
     if (!(flags & FHSM_OBJF_SENSITIVE))  o->flags3 |= FHSM_OBJF3_WAS_NOT_SENSITIVE;
     if (flags & FHSM_OBJF_EXTRACTABLE)   o->flags3 |= FHSM_OBJF3_WAS_EXTRACTABLE;
     /* A session object made here is one from the start and is never written.
@@ -2952,6 +3311,18 @@ fhsm_rv_t fhsm_token_object_set_flags(fhsm_token_t *t, uint32_t handle,
                 return FHSM_RV_USER_NOT_LOGGED_IN;
             }
             fhsm_object_t *o = &t->objects[i];
+            /* A pending object must stay fit for the section, which a
+             * sensitive one is not (#45). */
+            {
+                const uint8_t was = o->flags;
+                o->flags = flags;
+                const int may = obj_may_change(t, o);
+                o->flags = was;
+                if (!may) {
+                    pthread_mutex_unlock(&t->mu);
+                    return FHSM_RV_USER_NOT_LOGGED_IN;
+                }
+            }
             /* CKA_SENSITIVE is one-way FALSE->TRUE, so a value allocated in
              * plain malloc can become sensitive after the fact. Migrate it
              * into the secure heap rather than leave the newly-sensitive key
@@ -3147,7 +3518,9 @@ fhsm_rv_t fhsm_token_object_set_flags3(fhsm_token_t *t, uint32_t handle,
             /* Without a login the object must stay public: FHSM_OBJF3_PUBLIC
              * is CKA_PRIVATE, and a private object is the user's to make. */
             const uint8_t was = o->flags3;
-            o->flags3 = flags3;
+            /* FHSM_OBJF3_PENDING is the store's to set and clear. */
+            o->flags3 = (uint8_t)((flags3 & ~FHSM_OBJF3_PENDING)
+                                  | (was & FHSM_OBJF3_PENDING));
             if (!obj_may_change(t, o)) {
                 o->flags3 = was;
                 pthread_mutex_unlock(&t->mu);
@@ -3174,6 +3547,7 @@ fhsm_rv_t fhsm_token_object_destroy(fhsm_token_t *t, uint32_t handle) {
             }
             /* A session object is not in the file: nothing to write. */
             const int session = t->objects[i].owner_session != 0;
+            if (obj_pending(&t->objects[i])) pending_forget(t, &t->objects[i]);
             /* Free the heap value, then zeroize before compacting (#125) */
             obj_free_value(&t->objects[i]);
             fhsm_zeroize(&t->objects[i], sizeof(t->objects[i]));

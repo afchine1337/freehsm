@@ -73,6 +73,25 @@ project adheres to [Semantic Versioning](https://semver.org/).
   3072/256, PKCS #3 from 1024 to 4096 bits, the sizes the key pair generators take. Not approved, and not in the
   nist-approved-only build. The probabilistic, Shawe-Taylor and
   `CKM_DSA_FIPS_G_GEN` mechanisms are not offered. `tests/test_domain_params.c`.
+* **Public token objects without a login** (#45, the second part). A R/W
+  session that is not logged in makes public token objects, as PKCS#11 v3.2
+  §5.6 allows: a public key or certificate, domain parameters, and a data
+  object or secret key asked `CKA_PRIVATE=FALSE` that is not sensitive. Without
+  a login there is no key to the encrypted store, so such an object is written
+  in clear in the public section of the token file, marked pending, and the
+  next login takes it into the store. Until then it is found, read, changed
+  and destroyed like any public object. A process logged in on the same token
+  takes in the pending objects another process made, rather than dropping
+  them at its next write. Refused with `CKR_USER_NOT_LOGGED_IN`, as before:
+  a private key and a sensitive secret key as token objects, whose value
+  would be on disk in clear, generated secret keys included unless the
+  template asks `CKA_SENSITIVE=FALSE`; and changing or destroying a token
+  object already in the encrypted store, since the change could only be
+  recorded in the unauthenticated section. Both are deviations from §5.6.
+  `CKA_TRUSTED` is cleared when a pending object enters the store. A build
+  older than 2.10.0 shows pending objects before a login and loses them at
+  its next login. `docs/TOKEN_STORE_FORMAT.md`, "Pending objects";
+  `tests/test_public_token.c`.
 
 ### Fixed
 * **`CKM_DSA` takes a digest of 20, 28, 32, 48 or 64 bytes**, as PKCS#11

@@ -12,7 +12,8 @@
  * from the start.
  *
  * On a token holding a public key and a secret key, reloaded with no login:
- *   (A) a token object, and a private session object, are refused; a public
+ *   (A) a token object the public section cannot hold (a private key), and a
+ *       private session object, are refused; a public
  *       secret key, a public private key and a public key made as session
  *       objects are accepted, found and read back, and the file is not
  *       touched;
@@ -145,9 +146,11 @@ int main(void)
     nb = file_read(path, before, sizeof before);
 
     uint32_t h = 0, hs = 0, hk = 0, hp = 0;
-    ok(add(t, CKO_PUBLIC_KEY_, CKK_EC_, "x", S_PUBLIC, sizeof S_PUBLIC, 0, 0, &h)
-           == FHSM_RV_USER_NOT_LOGGED_IN,
-       "(A) a token object is refused");
+    /* A public key would be made, pending in the public section until a login
+     * (2.10.0, tests/test_public_token.c); a private key cannot go there. */
+    ok(add(t, CKO_PRIVATE_KEY_, CKK_EC_, "x", S_PRIVATE, sizeof S_PRIVATE,
+           FHSM_OBJF3_PUBLIC, 0, &h) == FHSM_RV_USER_NOT_LOGGED_IN,
+       "(A) a public private key as a token object is refused");
     ok(add(t, CKO_SECRET_KEY_, CKK_GENERIC_, "x", S_SECRET, sizeof S_SECRET, 0, SESSION, &h)
            == FHSM_RV_USER_NOT_LOGGED_IN,
        "(A) a private secret key session object is refused");

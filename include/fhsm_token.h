@@ -479,6 +479,18 @@ fhsm_rv_t fhsm_token_object_set_flags2(fhsm_token_t *t, uint32_t handle,
 #define FHSM_OBJF3_SIGN_RECOVER      0x20
 #define FHSM_OBJF3_VERIFY_RECOVER    0x40
 
+/* A public token object made without a login (#45, 2.10.0). It is held in
+ * clear in the public section until a login takes it into the encrypted store
+ * and clears the bit, so the bit is never set in the blob. Without the DEK,
+ * the token objects carrying it are the only ones a session may change or
+ * destroy: a change to any other would be recorded in the unauthenticated
+ * section only.
+ *
+ * A build that predates the bit shows these objects before a login, from the
+ * section, and loses them at its next login: they are not in the blob it
+ * loads, and its next write drops them from the section. */
+#define FHSM_OBJF3_PENDING           0x80
+
 fhsm_rv_t fhsm_token_object_get_flags3(fhsm_token_t *t, uint32_t handle,
                                         uint8_t *out_flags3);
 fhsm_rv_t fhsm_token_object_set_flags3(fhsm_token_t *t, uint32_t handle,

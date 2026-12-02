@@ -29,6 +29,11 @@ round-trips, and minimal parser attack surface per CC EAL4+ ADV_TDS.3
 [ optional public section, in clear ]   (since 2.6.0; see "The public section")
 ```
 
+Since 2.10.0 a file may hold a public section and no blob: a token whose only
+objects were made without a login (see "Pending objects"). The section then
+starts at offset 317, and its magic, above any valid `ct_len`, tells it from a
+blob.
+
 ### Fixed header (317 bytes)
 
 | Offset | Size | Field | Notes |
@@ -143,7 +148,8 @@ sealing.
 ## Invariants an auditor can check
 
 1. File size is exactly 317, or `317 + 4 + 12 + ct_len + 16` bytes, or that
-   plus `8 + len` for the public section; anything else is corruption.
+   plus `8 + len` for the public section, or `317 + 8 + len` for a section
+   alone (2.10.0); anything else is corruption.
 2. `ct_len` ≡ 8 + k × 5 620 for some 1 ≤ k ≤ 64.
 3. Every write path goes through `write_atomic()` (single rename).
 4. No secret ever touches the file in clear, except one the caller made
@@ -160,16 +166,24 @@ sealing.
 6. The blob is re-encrypted only with the DEK live (`dek_live`: after a
    successful login, `fhsm_token_init` or `fhsm_token_reinit`) and the store
    loaded. Any other write -- a failure counter before a login, after a
-   logout, after a wrong PIN -- copies the blob on disk byte for byte.
+   logout, after a wrong PIN, a pending object -- copies the blob on disk
+   byte for byte.
 
-7. The public section is written only by the write that re-encrypts the
-   blob, from the same store, and copied byte for byte by every other write,
-   so it never describes a store other than the blob beside it.
+7. The public section is written afresh by the write that re-encrypts the
+   blob, from the same store. Every other write copies it byte for byte,
+   unless a pending object is made, changed or destroyed (2.10.0): it then
+   keeps the section's other records as they are on disk and writes the
+   pending ones from memory. Outside the records marked
+   `FHSM_OBJF3_PENDING`, the section never describes a store other than the
+   blob beside it.
 8. A session object is never written: it is made in memory, as one, and
    changed and destroyed there (2.9.0, #45). A public one is made without a
    login, and the first login's load keeps it, with its handle, beside the
    store; a blob object that happens to hold its handle is given a fresh
    one.
+9. A record marked `FHSM_OBJF3_PENDING` is only ever in the public section,
+   and only public and not sensitive: never in the blob, never a private key
+   (2.10.0, #45).
 
 ## The public section (2.6.0)
 
@@ -196,10 +210,11 @@ u8   plaintext[len]        a blob plaintext holding the public objects only
   and is seen after a login.
 * **The blob is the store.** A login drops the view and loads the blob. The
   write that re-encrypts the blob writes the section afresh from the same
-  store; every other write copies both as they are. The view itself cannot be
-  changed: every mutation of a token object needs the DEK and the loaded
-  store. Public session objects made before the login sit beside the view,
-  and are kept when the login replaces it (2.9.0, #45).
+  store; every other write copies both as they are. The objects of the view
+  that came from the blob cannot be changed: a change would be recorded in
+  this unauthenticated section only. Public session objects made before the
+  login sit beside the view, and are kept when the login replaces it (2.9.0,
+  #45); public token objects made before it are pending (2.10.0, below).
 * **Written even when empty.** A token holding objects but no public one has
   a section with a count of zero, so that a reader can tell "no public
   object" from a file written by a build without the section. A token with
@@ -215,6 +230,58 @@ u8   plaintext[len]        a blob plaintext holding the public objects only
   cannot tell apart before a login either. A login discards the view.
 
 `tests/test_public_objects.c` checks it from the file.
+
+### Pending objects (2.10.0)
+
+PKCS#11 v3.2 §5.6 gives a R/W public session read/write access to public
+token objects. Without a login there is no DEK, so a public token object made
+then cannot go into the blob. It is written into the section, marked
+`FHSM_OBJF3_PENDING` (0x80 in `flags3`), and the next login takes it into the
+store (#45).
+
+* **What can be pending.** What the section may hold: a public key, a
+  certificate, domain parameters, and a data object or secret key with
+  `CKA_PRIVATE=FALSE` that is not sensitive. A private key, a sensitive
+  secret key, and a generated key left sensitive by default are refused
+  with `CKR_USER_NOT_LOGGED_IN`: their value would be on disk in clear. A
+  pending object cannot be made sensitive.
+* **What can be changed.** Without a login, a pending object can be changed
+  and destroyed, and nothing else in the store. An object the blob holds is
+  read-only: a change could be recorded only in the section, which anyone who
+  can write the file can write, and the next login would take it in. That
+  would bypass `CKA_MODIFIABLE`, `CKA_DESTROYABLE` and the SO's
+  `CKA_TRUSTED`. This is a deviation from §5.6.
+* **The write.** A write without the DEK keeps the blob as it is on disk,
+  and writes a section holding the records of the section on disk that are
+  not pending, then the pending objects in memory. The blob is untouched;
+  only the section changes.
+* **The login.** The first login loads the blob and adds the pending objects
+  of the view, with their handles; one the blob holds already -- another
+  process's login took it in -- is dropped. A pending record carries a
+  random 6-byte tag in the v5 record's pad after the two certificate hash
+  lengths, which names it across processes and renames; once in the blob it
+  has none, and an object of the same class, key type, value, label and
+  `CKA_ID` counts as the same. `FHSM_OBJF3_PENDING` and `CKA_TRUSTED` are cleared:
+  the record came from a section anyone who can write the file can write,
+  and only the SO sets `CKA_TRUSTED`. The write that follows encrypts them in
+  the blob.
+* **Several processes.** Each write, with or without the DEK, first reads the
+  section on disk and takes in the pending objects another process made
+  since, by the same rule, so that rewriting the section or the blob from
+  memory does not drop them. A pending object this process destroyed is not
+  taken back.
+* **Not authenticated.** Whoever can write the file can add a pending
+  object, which the next login takes into the store. It is an object a
+  public session could have made through the module, with `CKA_TRUSTED`
+  cleared.
+* **Older builds.** A build that predates the bit shows pending objects
+  before a login, from the section, and loses them at its next login: they
+  are not in the blob it loads, and its next write drops them from the
+  section. A token whose only objects are pending has no blob; such a build
+  reads it as a token whose blob cannot be read.
+
+`tests/test_public_token.c` follows pending objects across `C_Initialize`, a
+second process and the login.
 
 ## Regression note: a wrong PIN and the blob (2.5.1)
 
@@ -520,6 +587,9 @@ check value itself is not stored; it is computed from the value when read, so
 a record written before the bit has one, as every key and certificate of a
 type with a rule for it does. It stays on the line: a build that predates the
 bit has no `CKA_CHECK_VALUE` to give, and the value is not secret.
+
+`FHSM_OBJF3_PENDING` (0x80, 2.10.0) marks a public token object made without
+a login, in the public section only; see "Pending objects".
 
 ## Objects blob v5 (2.8.0 — attributes without a field)
 
