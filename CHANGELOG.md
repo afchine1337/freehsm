@@ -100,6 +100,13 @@ project adheres to [Semantic Versioning](https://semver.org/).
   `C_InitPIN` and `C_SetPIN` take 4. An SO PIN outside 4 to 64 bytes is
   `CKR_PIN_LEN_RANGE` there too. Found setting up python-pkcs11's test suite,
   whose CI uses the SO PIN `5678`. `tests/test_pin_length.c`.
+* **The `*_ENCRYPT_DATA` derivations answer a key longer than the encrypted
+  data with `CKR_DATA_LEN_RANGE`**, as their description in PKCS#11 v3.2
+  says. They answered `CKR_ATTRIBUTE_VALUE_INVALID`, or
+  `CKR_TEMPLATE_INCONSISTENT` for a DES key type. A template that is wrong
+  whatever the data length (`CKK_AES` of 20 bytes) keeps its code. Found by
+  python-pkcs11's `NEGATIVE_256_BIT_SHORT_DATA` and `SHORT_IV` cases.
+  `tests/test_encrypt_data_derive.c`.
 * **`CKM_DSA` takes a digest of 20, 28, 32, 48 or 64 bytes**, as PKCS#11
   v3.2 Table 59 gives, and refuses another length with
   `CKR_DATA_LEN_RANGE`, in `C_Sign` and `C_Verify`. It signed any length,

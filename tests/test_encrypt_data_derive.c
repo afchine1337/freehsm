@@ -14,8 +14,12 @@
  *       the leading bytes; CKK_AES without it takes the whole output.
  *   (L) no parameter, data that is not whole blocks, and a CBC parameter
  *       too short are CKR_MECHANISM_PARAM_INVALID.
- *   (T) CKA_VALUE_LEN past the output, or CKK_AES of 20 bytes, is
- *       CKR_ATTRIBUTE_VALUE_INVALID.
+ *   (T) CKK_AES of 20 bytes is CKR_ATTRIBUTE_VALUE_INVALID.
+ *   (D) a key longer than the encrypted data -- CKA_VALUE_LEN 48 of 32
+ *       bytes, CKK_AES of 32 from 16, CKK_DES3 from 8 -- is
+ *       CKR_DATA_LEN_RANGE, as the mechanisms' description says. It was
+ *       CKR_ATTRIBUTE_VALUE_INVALID (CKR_TEMPLATE_INCONSISTENT for 3DES);
+ *       python-pkcs11's SHORT_DATA and SHORT_IV cases found it.
  *   (K) a generic secret base key with the AES form, and an AES base key
  *       with the 3DES form, are CKR_KEY_TYPE_INCONSISTENT.
  *   (N) where NIST's rules apply, C_DeriveKey is CKR_MECHANISM_INVALID, and
@@ -39,6 +43,7 @@ typedef struct { CK_BYTE iv[8]; CK_BYTE *pData; CK_ULONG length; } CK_DES_CBC_EN
 
 #define CKR_OK                         0x000UL
 #define CKR_ATTRIBUTE_VALUE_INVALID    0x013UL
+#define CKR_DATA_LEN_RANGE             0x021UL
 #define CKR_KEY_TYPE_INCONSISTENT      0x063UL
 #define CKR_MECHANISM_INVALID          0x070UL
 #define CKR_MECHANISM_PARAM_INVALID    0x071UL
@@ -286,11 +291,22 @@ int main(void) {
     /* (T) */
     {
         char what[128];
-        CK_RV r1 = derive(&ecb32, k128, CKK_GENERIC_SECRET, 48, NULL, NULL);
         CK_RV r2 = derive(&ecb32, k128, CKK_AES, 20, NULL, NULL);
-        snprintf(what, sizeof what, "(T) 48 of 32 bytes, CKK_AES of 20: ATTRIBUTE_VALUE_INVALID (0x%lx 0x%lx)",
-                 r1, r2);
-        ok(r1 == CKR_ATTRIBUTE_VALUE_INVALID && r2 == CKR_ATTRIBUTE_VALUE_INVALID, what);
+        snprintf(what, sizeof what, "(T) CKK_AES of 20: ATTRIBUTE_VALUE_INVALID (0x%lx)", r2);
+        ok(r2 == CKR_ATTRIBUTE_VALUE_INVALID, what);
+    }
+
+    /* (D) */
+    {
+        char what[128];
+        CK_KEY_DERIVATION_STRING_DATA sd8 = { d32, 8 };
+        CK_MECHANISM d8 = { CKM_DES3_ECB_ENCRYPT_DATA, &sd8, sizeof sd8 };
+        CK_RV r1 = derive(&ecb32, k128, CKK_GENERIC_SECRET, 48, NULL, NULL);
+        CK_RV r2 = derive(&ecb16, k256, CKK_AES, 32, NULL, NULL);
+        CK_RV r3 = derive(&d8,    k3,   CKK_DES3, 0, NULL, NULL);
+        snprintf(what, sizeof what, "(D) 48 of 32, AES-256 of 16, DES3 of 8: DATA_LEN_RANGE (0x%lx 0x%lx 0x%lx)",
+                 r1, r2, r3);
+        ok(r1 == CKR_DATA_LEN_RANGE && r2 == CKR_DATA_LEN_RANGE && r3 == CKR_DATA_LEN_RANGE, what);
     }
 
     /* (K) */

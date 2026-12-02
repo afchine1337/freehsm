@@ -8555,8 +8555,20 @@ CK_RV C_DeriveKey(CK_SESSION_HANDLE hSession, CK_MECHANISM *pMechanism,
         if (!data || dlen == 0 || (dlen % bs) != 0 || dlen > FHSM_DERIVE_MAX)
             return FHSM_RV_MECHANISM_PARAM_INVALID;
 
+        /* "If the data is too short to make the requested key then the
+         * mechanism returns CKR_DATA_LEN_RANGE" (PKCS#11 v3.2, the
+         * *_ENCRYPT_DATA mechanisms). ecdh_key_len answers a key longer than
+         * its input with CKR_ATTRIBUTE_VALUE_INVALID or, for a DES key type,
+         * CKR_TEMPLATE_INCONSISTENT. A template that a long enough input
+         * would satisfy is therefore short data, not a bad template. */
         size_t klen = 0;
         { CK_RV lr = ecdh_key_len(pTemplate, ulCount, (size_t)dlen, &klen);
+          if (lr == FHSM_RV_ATTRIBUTE_VALUE_INVALID || lr == CKR_TEMPLATE_INCONSISTENT) {
+              size_t any = 0;
+              if (ecdh_key_len(pTemplate, ulCount, FHSM_DERIVE_MAX, &any) == FHSM_RV_OK
+                  && any > (size_t)dlen)
+                  return FHSM_RV_DATA_LEN_RANGE;
+          }
           if (lr != FHSM_RV_OK) return lr; }
         EVP_CIPHER *ec = EVP_CIPHER_fetch(NULL, cn, NULL);
         if (!ec) return FHSM_RV_MECHANISM_INVALID;
