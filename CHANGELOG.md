@@ -5,7 +5,15 @@ All notable changes to FreeHSM C are documented in this file.
 The format follows [Keep a Changelog](https://keepachangelog.com/), and the
 project adheres to [Semantic Versioning](https://semver.org/).
 
-## [Unreleased]
+## [2.10.0] --- 2026-12-12
+
+*Minor, with a security fix. A copy of a key lost its source's usage
+attributes and could be used for any operation (GHSA-6934-3j67-mvh3), found by
+Jakub Jelen with pkcs11-provider's test suite. Public token objects can be
+made without a login (#45, the second part). `CKA_CHECK_VALUE`,
+`C_VerifySignature`, the message-based functions, `C_SignRecover` and
+`C_VerifyRecover`, and domain parameter objects with DSA and DH parameter
+generation: the PKCS#11 v3.2 functions and objects the module lacked.*
 
 ### Added
 * **`CKA_CHECK_VALUE`** (PKCS#11 v3.2 §4.11, §4.6.2), the three bytes that
@@ -121,6 +129,22 @@ project adheres to [Semantic Versioning](https://semver.org/).
   `CKM_TLS12_MAC` do not advertise the message signing flags**, which their
   Init refused: their parameter cannot be kept for later messages, as
   `CKM_AES_GMAC`'s cannot.
+
+### Security
+* **A copy of a key lost its usage attributes** (`CKA_ENCRYPT`,
+  `CKA_DECRYPT`, `CKA_SIGN`, `CKA_VERIFY`, `CKA_WRAP`, `CKA_UNWRAP`,
+  `CKA_DERIVE`). `C_CopyObject` made the new object without its source's
+  usage byte, and an object without one is taken as made before 1.5.0, with
+  no restriction: the copy reported the class defaults and every operation
+  its class allows went through. A key created with `CKA_DECRYPT=FALSE`
+  decrypted once copied, and one with `CKA_SIGN=FALSE` signed;
+  pkcs11-provider copies the keys it uses, so an RSA key it generated for
+  encryption only signed. The template of `C_CopyObject` cannot set these
+  attributes, so the caller could not ask for the restriction back. On 2.6.0
+  to 2.8.0 a copy also gave `CKA_DERIVE` to a key without it, the condition
+  of GHSA-4prj-44j8-656c and GHSA-376j-37f4-x496. A copy now keeps the
+  usage byte. Present since 1.5.0. Reported privately, with the fix, by
+  Jakub Jelen. GHSA-6934-3j67-mvh3. `tests/test_allowed_mechanisms.c`.
 
 ## [2.9.0] --- 2026-12-01
 

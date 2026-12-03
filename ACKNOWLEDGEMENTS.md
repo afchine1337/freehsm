@@ -257,6 +257,12 @@ flags saying a key had `CKA_ALLOWED_MECHANISMS` and nested templates, but
 not the lists themselves, so a copy refused every mechanism and was bound by
 none of its source's templates (GHSA-7f5w-rrv2-g6gr). In v2.9.0.
 
+**GHSA-6934-3j67-mvh3**, reported privately with the fix — `C_CopyObject` did
+not keep its source's usage attributes, so a copy decrypted, signed, wrapped
+or derived whatever its source allowed; pkcs11-provider, which copies the
+keys it uses, signed with an RSA key generated for encryption only. In
+v2.10.0.
+
 ---
 
 ## How this project treats reports

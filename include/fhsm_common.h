@@ -155,9 +155,17 @@ extern "C" {
  * asked CKA_PRIVATE=FALSE made public, DSA and DH key import. A derivation
  * that shortens a protected key is refused, CKM_XOR_BASE_AND_DATA leaves the
  * approved set, and the IKE derivations want the prf's key type: callers
- * that relied on those meet new answers, hence the minor. */
+ * that relied on those meet new answers, hence the minor.
+ *
+ * 2.10.0, MINOR: a security fix (a copy lost its source's usage
+ * attributes) and new capabilities: public token objects without a login,
+ * CKA_CHECK_VALUE, C_VerifySignature, the message-based API, C_SignRecover
+ * and C_VerifyRecover, domain parameter objects and DSA/DH parameter
+ * generation. The first C_InitToken takes a 4-byte SO PIN and short data in
+ * an *_ENCRYPT_DATA derivation is CKR_DATA_LEN_RANGE: new answers, hence
+ * the minor. */
 #define FHSM_VERSION_MAJOR   2
-#define FHSM_VERSION_MINOR   9
+#define FHSM_VERSION_MINOR   10
 #define FHSM_VERSION_PATCH   0
 /* No -FIPS suffix. It rode into LIB_VER (libfreehsm.so.2.0.0-FIPS), the
  * source tarball prefix and the build seed, asserting in three more places
@@ -165,7 +173,7 @@ extern "C" {
  * binary was built with is readable from CK_TOKEN_INFO and from
  * `fhsm-service --profile`; a version string is the wrong place for it,
  * and it was saying something worse than the profile anyway. */
-#define FHSM_VERSION_STRING  "2.9.0"
+#define FHSM_VERSION_STRING  "2.10.0"
 
 /* SHA-256 of the entire signed binary --- declaration moved to
  * include/fhsm_integrity.h (the canonical location). Including

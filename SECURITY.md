@@ -803,19 +803,72 @@ merged on 2026-11-30; released on 2026-12-01.
 
 ---
 
+## `C_CopyObject` dropped a key's usage attributes (2026-12-12)
+
+**Advisory:** [GHSA-6934-3j67-mvh3](https://github.com/afchine1337/freehsm/security/advisories/GHSA-6934-3j67-mvh3)
+· High · CWE-863
+
+**A copy of a key could be used for any operation its class allows,
+whatever usage its source was created with.** Affects v1.5.0 to v2.9.0, in
+both profiles. Fixed in v2.10.0.
+
+**Cause.** Since v1.5.0 the seven usage attributes (`CKA_ENCRYPT`,
+`CKA_DECRYPT`, `CKA_SIGN`, `CKA_VERIFY`, `CKA_WRAP`, `CKA_UNWRAP`,
+`CKA_DERIVE`) are stored in one byte of the object record, with a bit
+saying the byte is set. `fhsm_check_usage` refuses an operation whose bit
+is clear, and lets through an object without a set byte, as one made
+before v1.5.0. `C_CopyObject` made the new object without the byte.
+
+**Conditions.** A session that can reach the key, and `CKA_COPYABLE=TRUE`,
+the default. pkcs11-provider copies the keys it uses as a matter of course.
+
+**Effect.** A key created with `CKA_DECRYPT=FALSE` decrypted once copied, a
+key with `CKA_SIGN=FALSE` signed, and `CKA_WRAP`, `CKA_UNWRAP` and
+`CKA_DERIVE` were lifted the same way. `C_GetAttributeValue` on the copy
+reported the class defaults, not the source's values. On v2.6.0 to v2.8.0,
+where GHSA-4prj-44j8-656c and GHSA-376j-37f4-x496 recovered a sensitive
+key through derivations from a key with `CKA_DERIVE=TRUE`, a copy met that
+condition for any copyable secret key.
+
+**Fixed.** A copy keeps its source's usage byte. The template of
+`C_CopyObject` cannot change these attributes, so the copy has exactly the
+source's usage. `tests/test_allowed_mechanisms.c`.
+
+**If you ran an affected version.**
+
+- If something other than your own application could reach a key whose
+  usage was restricted and copy it, treat the restriction as not having
+  held: what the key could sign, decrypt, wrap, unwrap or derive, it may
+  have.
+- On v2.6.0 to v2.8.0, treat every copyable sensitive secret key as exposed
+  if something other than your own application could log in, as the two
+  derivation advisories above say for keys with `CKA_DERIVE=TRUE`.
+- `CKA_COPYABLE` can be set to FALSE on an existing key with
+  `C_SetAttributeValue`, and not back; that closes the path on an affected
+  version.
+
+**Found by** Jakub Jelen, while running pkcs11-provider's test suite against
+FreeHSM, who reported it privately with the fix.
+
+**Timeline.** Present since v1.5.0. Reported with the fix on 2026-12-02;
+released on 2026-12-12.
+
+---
+
 ## Supported versions
 
 | Version | Supported |
 |---|---|
-| `2.9.0` | ✅ — supported, active development |
-| `2.8.0` | ⚠️ — **affected by the two derivation disclosures, the copied-template loss** and the concurrent `C_SetPIN`; upgrade to v2.9.0 |
-| `2.7.0` | ⚠️ — **affected by the two derivation disclosures and the copied-template loss**; upgrade to v2.9.0 |
-| `2.6.1` | ⚠️ — affected by the derivation disclosures, the copied-template loss and **the private data object disclosure**; upgrade to v2.9.0 |
-| `2.6.0` | ⚠️ — affected by the above and **the unextractable-key wrapping**; upgrade to v2.9.0 |
-| `2.5.1` | ⚠️ — affected by the above and **the concatenation/XOR key disclosure**; after a `C_Logout` it does not enforce a public key's `CKA_ALLOWED_MECHANISMS` (low); upgrade to v2.9.0 |
-| `2.2.0` – `2.5.0` | ⚠️ — affected by the above, **the wrong-PIN object-store defect** and the `C_InitToken` check; upgrade to v2.9.0 |
-| `2.1.x` | ⚠️ — affected by the private data object disclosure, the unextractable-key wrapping, the wrong-PIN defect, the `C_InitToken` check and the `C_DecryptFinal` out-of-bounds write; upgrade to v2.9.0 |
-| `2.0.x` | ⚠️ — affected by the above, and by the `C_UnwrapKey` stack overflow; upgrade to v2.9.0 |
+| `2.10.0` | ✅ — supported, active development |
+| `2.9.0` | ⚠️ — **affected by the copied-usage loss**; upgrade to v2.10.0 |
+| `2.8.0` | ⚠️ — **affected by the copied-usage loss, the two derivation disclosures, the copied-template loss** and the concurrent `C_SetPIN`; upgrade to v2.10.0 |
+| `2.7.0` | ⚠️ — **affected by the copied-usage loss, the two derivation disclosures and the copied-template loss**; upgrade to v2.10.0 |
+| `2.6.1` | ⚠️ — affected by the copied-usage loss, the derivation disclosures, the copied-template loss and **the private data object disclosure**; upgrade to v2.10.0 |
+| `2.6.0` | ⚠️ — affected by the above and **the unextractable-key wrapping**; upgrade to v2.10.0 |
+| `2.5.1` | ⚠️ — affected by the above and **the concatenation/XOR key disclosure**; after a `C_Logout` it does not enforce a public key's `CKA_ALLOWED_MECHANISMS` (low); upgrade to v2.10.0 |
+| `2.2.0` – `2.5.0` | ⚠️ — affected by the above, **the wrong-PIN object-store defect** and the `C_InitToken` check; upgrade to v2.10.0 |
+| `2.1.x` | ⚠️ — affected by the copied-usage loss, the private data object disclosure, the unextractable-key wrapping, the wrong-PIN defect, the `C_InitToken` check and the `C_DecryptFinal` out-of-bounds write; upgrade to v2.10.0 |
+| `2.0.x` | ⚠️ — affected by the above, and by the `C_UnwrapKey` stack overflow; upgrade to v2.10.0 |
 | `1.5.x` – `1.6.x` | ⚠️ — affected by all of them; no backports planned, upgrade |
 | `1.4.0` | ❌ — **published unsigned** (see above); unusable as shipped, do not work around it |
 | `1.1.x` – `1.3.x` | ❌ — end of life. Affected by the `C_DecryptFinal` write, and all `1.1.x` additionally by the integrity self-test defect |
@@ -836,7 +889,7 @@ The unextractable-key wrapping reaches every row from `1.1.x` upward as
 well. v2.6.1 is the first version without it.
 
 This table was last accurate at v1.2.1, corrected when the `C_UnwrapKey` entry
-was written, corrected again for v2.2.0, v2.5.1, v2.6.0 and v2.6.1 — a supported-versions table
+was written, corrected again for v2.2.0, v2.5.1, v2.6.0, v2.6.1 and v2.10.0 — a supported-versions table
 that lags is the one place a reader checks to find out whether an advisory
 concerns them, so it is updated in the same commit as the advisory rather than
 in a tidying pass afterwards.
