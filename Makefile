@@ -937,6 +937,11 @@ tests/test_ecdh_key_len: tests/test_ecdh_key_len.c $(LIB)
 tests/test_ecdh_x963: tests/test_ecdh_x963.c $(LIB)
 	$(CC) $(CFLAGS) -o $@ $< -ldl
 
+# A C_ call leaves nothing on the caller's OpenSSL error queue (freehsm#49).
+# Links libcrypto, as an application does, to read that queue (2.11.0).
+tests/test_err_queue: tests/test_err_queue.c $(LIB)
+	$(CC) $(CFLAGS) -o $@ $< -ldl $(OPENSSL_LDFLAGS)
+
 # C_GetTokenInfo: COUNT_LOW, FINAL_TRY and LOCKED for the user and SO PINs.
 tests/test_pin_flags: tests/test_pin_flags.c $(LIB)
 	$(CC) $(CFLAGS) -o $@ $< -ldl
@@ -1519,6 +1524,7 @@ TEST_BINS = \
 	tests/test_ecdh_peer_point \
 	tests/test_ecdh_key_len \
 	tests/test_ecdh_x963 \
+	tests/test_err_queue \
 	tests/test_pin_flags \
 	tests/test_attr_rv \
 	tests/test_template_checks \
@@ -1728,6 +1734,8 @@ tests: $(TEST_BINS) tools/fhsm-token tools/fhsm-csr tools/fhsm-ca tools/fhsm-sig
 		$(TEST_LD) ./tests/test_ecdh_key_len
 	FHSM_INTEGRITY_ALLOW_UNSIGNED=1 FHSM_TOKENS_DIR=$$(mktemp -d) OPENSSL_CONF=/dev/null \
 		$(TEST_LD) ./tests/test_ecdh_x963
+	FHSM_INTEGRITY_ALLOW_UNSIGNED=1 FHSM_TOKENS_DIR=$$(mktemp -d) OPENSSL_CONF=/dev/null \
+		$(TEST_LD) ./tests/test_err_queue
 	FHSM_INTEGRITY_ALLOW_UNSIGNED=1 FHSM_TOKENS_DIR=$$(mktemp -d) OPENSSL_CONF=/dev/null \
 		$(TEST_LD) ./tests/test_pin_flags
 	FHSM_INTEGRITY_ALLOW_UNSIGNED=1 FHSM_TOKENS_DIR=$$(mktemp -d) OPENSSL_CONF=/dev/null \

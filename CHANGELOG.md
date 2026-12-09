@@ -35,6 +35,16 @@ project adheres to [Semantic Versioning](https://semver.org/).
   Ed448. `tests/test_eddsa_variants.c`, against RFC 8032 §7.2 to §7.5.
 
 ### Fixed
+* **OpenSSL errors left on the caller's error queue.** The module's OpenSSL
+  calls use the calling thread's error queue, and a call that returned
+  `CKR_OK` could leave entries there: `C_DeriveKey` reads an ECDH peer key
+  with `d2i_PUBKEY` before taking it as a bare point, and the failed decode
+  stayed on the queue. libssl took it as its own: after an ECDH handshake
+  on the token, `s_client`'s next `SSL_write` saw `ASN1_R_WRONG_TAG`, took
+  `SSL_ERROR_SSL` and closed the connection, which is why
+  pkcs11-provider's `tls` test failed with the provider forced for all
+  operations (#49). Every outermost `C_` call now removes what it added;
+  errors the caller had already queued are kept. `tests/test_err_queue.c`.
 * **The PIN retry flags in `C_GetTokenInfo`**: `CKF_USER_PIN_COUNT_LOW`
   after a wrong user PIN, `CKF_USER_PIN_FINAL_TRY` when one more would lock
   it, and the same two for the SO PIN. Only the `*_LOCKED` flags were

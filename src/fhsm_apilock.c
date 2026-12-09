@@ -40,6 +40,7 @@
 #include <stdlib.h>
 
 #include <openssl/crypto.h>
+#include <openssl/err.h>
 
 typedef struct fhsm_retired_s {
     void                  *p;
@@ -143,6 +144,7 @@ void fhsm_api_enter(fhsm_api_guard_t *g, fhsm_api_mode_t mode) {
     g->taken = 0;
     g->libctx_switched = 0;
     g->prev_libctx = NULL;
+    g->err_marked = 0;
     /* Nested C_ call: the outermost one holds the lock. The only nesting in
      * the module is C_CloseAllSessions -> C_CloseSession, both EXCLUSIVE. */
     if (tl_mode != FHSM_API_NONE) return;
@@ -155,6 +157,19 @@ void fhsm_api_enter(fhsm_api_guard_t *g, fhsm_api_mode_t mode) {
     }
     tl_mode = mode;
     g->taken = 1;
+    /* OpenSSL's error queue belongs to the thread, so to the application that
+     * called us: what the module's OpenSSL calls leave there, it sees. Trial
+     * decodes fail by design -- C_DeriveKey reads an ECDH peer key with
+     * d2i_PUBKEY before taking it as a bare point -- and their errors were
+     * left behind on a call that returned CKR_OK. libssl then read one as its
+     * own: after an ECDH handshake on the token, s_client's first SSL_write
+     * found ASN1_R_WRONG_TAG on the queue, took SSL_ERROR_SSL, and closed the
+     * connection (freehsm#49, pkcs11-provider's tls test with the provider
+     * forced). The module reports through CK_RV only, so every outermost C_
+     * call now removes what it added. Errors already on the queue are the
+     * caller's and stay. */
+    ERR_set_mark();
+    g->err_marked = 1;
     pthread_once(&g_libctx_once, libctx_init);
     if (g_libctx != NULL) {
         g->prev_libctx = OSSL_LIB_CTX_set0_default(g_libctx);
@@ -164,6 +179,10 @@ void fhsm_api_enter(fhsm_api_guard_t *g, fhsm_api_mode_t mode) {
 
 void fhsm_api_leave(fhsm_api_guard_t *g) {
     if (!g->taken) return;
+    if (g->err_marked) {
+        ERR_pop_to_mark();
+        g->err_marked = 0;
+    }
     if (g->libctx_switched) {
         OSSL_LIB_CTX_set0_default(g->prev_libctx);
         g->prev_libctx = NULL;

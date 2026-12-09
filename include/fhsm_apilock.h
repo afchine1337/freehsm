@@ -76,6 +76,7 @@ typedef struct {
     int           taken;
     int           libctx_switched;
     OSSL_LIB_CTX *prev_libctx;
+    int           err_marked;
 } fhsm_api_guard_t;
 
 /* Returns the module's private library context, creating it if needed. */
