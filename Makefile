@@ -927,6 +927,10 @@ tests/test_ecdh_peer_point: tests/test_ecdh_peer_point.c $(LIB)
 tests/test_ecdh_key_len: tests/test_ecdh_key_len.c $(LIB)
 	$(CC) $(CFLAGS) -o $@ $< -ldl
 
+# CKM_ECDH1_DERIVE with the ANSI X9.63 KDFs, checked against Z and C_Digest.
+tests/test_ecdh_x963: tests/test_ecdh_x963.c $(LIB)
+	$(CC) $(CFLAGS) -o $@ $< -ldl
+
 tests/test_attr_rv: tests/test_attr_rv.c $(LIB)
 	$(CC) $(CFLAGS) -o $@ $< -ldl
 
@@ -1503,6 +1507,7 @@ TEST_BINS = \
 	tests/test_derive_concat \
 	tests/test_ecdh_peer_point \
 	tests/test_ecdh_key_len \
+	tests/test_ecdh_x963 \
 	tests/test_attr_rv \
 	tests/test_template_checks \
 	tests/test_derive_hkdf \
@@ -1707,6 +1712,8 @@ tests: $(TEST_BINS) tools/fhsm-token tools/fhsm-csr tools/fhsm-ca tools/fhsm-sig
 		$(TEST_LD) ./tests/test_ecdh_peer_point
 	FHSM_INTEGRITY_ALLOW_UNSIGNED=1 FHSM_TOKENS_DIR=$$(mktemp -d) OPENSSL_CONF=/dev/null \
 		$(TEST_LD) ./tests/test_ecdh_key_len
+	FHSM_INTEGRITY_ALLOW_UNSIGNED=1 FHSM_TOKENS_DIR=$$(mktemp -d) OPENSSL_CONF=/dev/null \
+		$(TEST_LD) ./tests/test_ecdh_x963
 	FHSM_INTEGRITY_ALLOW_UNSIGNED=1 FHSM_TOKENS_DIR=$$(mktemp -d) OPENSSL_CONF=/dev/null \
 		$(TEST_LD) ./tests/test_attr_rv
 	FHSM_INTEGRITY_ALLOW_UNSIGNED=1 FHSM_TOKENS_DIR=$$(mktemp -d) OPENSSL_CONF=/dev/null \

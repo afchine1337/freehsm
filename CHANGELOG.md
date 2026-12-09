@@ -5,6 +5,30 @@ All notable changes to FreeHSM C are documented in this file.
 The format follows [Keep a Changelog](https://keepachangelog.com/), and the
 project adheres to [Semantic Versioning](https://semver.org/).
 
+## [Unreleased]
+
+### Added
+* **The ANSI X9.63 KDFs in `CKM_ECDH1_DERIVE`** (PKCS#11 v3.2 §6.3.16):
+  `CKD_SHA1_KDF`, `CKD_SHA224_KDF` to `CKD_SHA512_KDF` and `CKD_SHA3_224_KDF`
+  to `CKD_SHA3_512_KDF`, with or without shared data, for
+  `CKM_ECDH1_COFACTOR_DERIVE` too. The key is the KDF of the shared secret,
+  as long as the template asks, up to 4,096 bytes; without `CKA_VALUE_LEN`,
+  the curve's size, as under `CKD_NULL`. Only `CKD_NULL` was taken, and the
+  others answered `CKR_MECHANISM_PARAM_INVALID`: CMS with ECDH (RFC 5753)
+  failed on the token, and pkcs11-provider's CI ran FreeHSM with
+  `SUPPORT_ECDH_X963_KDF=0`. `CKD_SHA1_KDF` is refused where NIST's rules
+  apply (the `nist-approved-only` profile and `FHSM_MODE=fips`), as OpenSSL's
+  FIPS provider refuses SHA-1 in this KDF. The `CKD_*_KDF_SP800` family is
+  still refused. `CKM_ECDH_AES_KEY_WRAP` now uses the same KDF code.
+  `tests/test_ecdh_x963.c`.
+
+### Fixed
+* **Builds with GCC 16.** GCC 16 reports a variable that is only
+  incremented as set but not used, and `-Werror` turned the CAVP SHA-256
+  loop's `vec_idx` counter, never read, into a build failure.
+  pkcs11-provider's CI built FreeHSM with
+  `-Wno-error=unused-but-set-variable` for it. The counter is removed.
+
 ## [2.10.0] --- 2026-12-12
 
 *Minor, with a security fix. A copy of a key lost its source's usage

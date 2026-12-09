@@ -17,7 +17,7 @@
  *   (E1) CKM_ECDH1_DERIVE with a peer value that is not a point of the curve
  *        in any accepted form: CKR_MECHANISM_PARAM_INVALID, not
  *        CKR_ATTRIBUTE_VALUE_INVALID, and no key;
- *   (E2) CKM_ECDH1_DERIVE with a KDF other than CKD_NULL, or without a
+ *   (E2) CKM_ECDH1_DERIVE with a KDF the module does not take, or without a
  *        parameter: CKR_MECHANISM_PARAM_INVALID, not CKR_ARGUMENTS_BAD.
  * Each refusal ends the operation, and what was accepted before still is.
  * ======================================================================== */
@@ -64,7 +64,7 @@ typedef struct { CK_ULONG kdf, ulSharedDataLen; CK_BYTE *pSharedData;
 #define CKM_AES_CBC                    0x1082UL
 #define CKM_AES_CBC_PAD                0x1085UL
 #define CKD_NULL                       1UL
-#define CKD_SHA256_KDF                 6UL
+#define CKD_SHA256_KDF_SP800           0x10UL
 
 /* Test PINs, for a token this program makes in a throwaway directory. */
 #define SO_PIN   "sopin1234"
@@ -245,10 +245,12 @@ int main(void)
       ok(rv == CKR_MECHANISM_PARAM_INVALID && made == 0, "(E1) a point off the curve: the same");
 
       static CK_BYTE shared[19] = "shared information";
-      CK_ECDH1_DERIVE_PARAMS p4 = { CKD_SHA256_KDF, sizeof shared, shared, 65, point + 2 };
+      /* CKD_SHA256_KDF was the refused KDF here until 2.11.0 took the X9.63
+       * KDFs (tests/test_ecdh_x963.c); the SP 800-56C family still is. */
+      CK_ECDH1_DERIVE_PARAMS p4 = { CKD_SHA256_KDF_SP800, sizeof shared, shared, 65, point + 2 };
       rv = derive(&p4, sizeof p4, &made);
       ok(rv == CKR_MECHANISM_PARAM_INVALID && made == 0,
-         "(E2) CKD_SHA256_KDF with shared data: CKR_MECHANISM_PARAM_INVALID, no key");
+         "(E2) CKD_SHA256_KDF_SP800, shared data: CKR_MECHANISM_PARAM_INVALID, no key");
       ok(derive(NULL, 0, &made) == CKR_MECHANISM_PARAM_INVALID, "(E2) no parameter: the same");
       CK_ECDH1_DERIVE_PARAMS p5 = { CKD_NULL, 0, NULL, 0, NULL };
       ok(derive(&p5, sizeof p5, &made) == CKR_MECHANISM_PARAM_INVALID, "(E2) no peer value: the same"); }

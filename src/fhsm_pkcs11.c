@@ -6381,18 +6381,63 @@ CK_RV C_DestroyObject(CK_SESSION_HANDLE hSession, CK_OBJECT_HANDLE hObject) {
  * C_DeriveKey --- only CKM_ECDH1_DERIVE here.
  *
  * The mechanism parameter is a CK_ECDH1_DERIVE_PARAMS struct :
- *   CK_ULONG kdf;                  // CKD_NULL (0x01) for raw Z, no KDF
- *   CK_ULONG ulSharedDataLen;      // unused for CKD_NULL
+ *   CK_ULONG kdf;                  // CKD_NULL (0x01) for raw Z, or a
+ *                                  // CKD_SHA*_KDF (ANSI X9.63)
+ *   CK_ULONG ulSharedDataLen;      // the KDF's SharedInfo; none for CKD_NULL
  *   CK_BYTE_PTR pSharedData;
  *   CK_ULONG ulPublicDataLen;      // peer's EC public point bytes
  *   CK_BYTE_PTR pPublicData;       // uncompressed point 0x04|X|Y
  *
- * The derived secret is the raw shared secret Z (x-coordinate of the
- * scalar mult), length = curve byte size (32 for P-256, 48 for P-384,
- * 66 for P-521). The result is stored as a CKO_SECRET_KEY with
- * CKK_GENERIC_SECRET in the token's object store.
+ * Under CKD_NULL the derived secret is the raw shared secret Z
+ * (x-coordinate of the scalar mult), length = curve byte size (32 for
+ * P-256, 48 for P-384, 66 for P-521). Under a CKD_SHA*_KDF it is the
+ * ANSI X9.63 KDF of Z and the shared data, as long as the template asks.
+ * The result is stored as a CKO_SECRET_KEY in the token's object store.
  * ----------------------------------------------------------------------- */
 #define CKD_NULL 0x00000001UL
+
+/* The digest of an ANSI X9.63 KDF named by a CKD_ value (PKCS#11 v3.2
+ * §6.3.16, table 2.xx "EC key derivation functions"), or NULL for any value
+ * that is not one. CKD_SHA1_KDF is left out where NIST's rules apply:
+ * OpenSSL's FIPS provider refuses SHA-1 in X963KDF, and a refusal here says
+ * so as a parameter this module does not take rather than as
+ * CKR_FUNCTION_FAILED after the agreement. */
+static const char *ecdh_kdf_digest(CK_ULONG kdf, int strict) {
+    switch (kdf) {
+        case 0x02UL: return strict ? NULL : "SHA1";   /* CKD_SHA1_KDF */
+        case 0x05UL: return "SHA224";                 /* CKD_SHA224_KDF */
+        case 0x06UL: return "SHA256";                 /* CKD_SHA256_KDF */
+        case 0x07UL: return "SHA384";                 /* CKD_SHA384_KDF */
+        case 0x08UL: return "SHA512";                 /* CKD_SHA512_KDF */
+        case 0x0AUL: return "SHA3-224";               /* CKD_SHA3_224_KDF */
+        case 0x0BUL: return "SHA3-256";               /* CKD_SHA3_256_KDF */
+        case 0x0CUL: return "SHA3-384";               /* CKD_SHA3_384_KDF */
+        case 0x0DUL: return "SHA3-512";               /* CKD_SHA3_512_KDF */
+        default:     return NULL;
+    }
+}
+
+/* ANSI X9.63 KDF (SEC 1 §3.6.1): out = Hash(Z || counter || SharedInfo)...,
+ * OpenSSL's X963KDF. CKM_ECDH1_DERIVE and CKM_ECDH_AES_KEY_WRAP both use
+ * it; one copy so the two cannot drift. */
+static fhsm_rv_t ecdh_x963_kdf(const char *md, const void *shared, size_t shared_len,
+                               const uint8_t *z, size_t zl, uint8_t *out, size_t outl) {
+    EVP_KDF *kdf = EVP_KDF_fetch(NULL, "X963KDF", NULL);
+    EVP_KDF_CTX *kc = kdf ? EVP_KDF_CTX_new(kdf) : NULL;
+    EVP_KDF_free(kdf);
+    if (!kc) return FHSM_RV_FUNCTION_FAILED;
+    OSSL_PARAM kp[4];
+    int np = 0;
+    kp[np++] = OSSL_PARAM_construct_utf8_string(OSSL_KDF_PARAM_DIGEST, (char *)md, 0);
+    kp[np++] = OSSL_PARAM_construct_octet_string(OSSL_KDF_PARAM_KEY, (void *)z, zl);
+    if (shared_len)
+        kp[np++] = OSSL_PARAM_construct_octet_string(OSSL_KDF_PARAM_INFO, (void *)shared,
+                                                     shared_len);
+    kp[np] = OSSL_PARAM_construct_end();
+    int ok = EVP_KDF_derive(kc, out, outl, kp) == 1;
+    EVP_KDF_CTX_free(kc);
+    return ok ? FHSM_RV_OK : FHSM_RV_FUNCTION_FAILED;
+}
 
 typedef struct CK_ECDH1_DERIVE_PARAMS_s {
     CK_ULONG kdf;
@@ -6414,8 +6459,18 @@ typedef struct CK_ECDH1_DERIVE_PARAMS_s {
  *   - any other type: CKA_VALUE_LEN 1..z_len, else
  *     CKR_ATTRIBUTE_VALUE_INVALID; without one, all of Z.
  * Never more than Z: a length past it is CKR_ATTRIBUTE_VALUE_INVALID, or
- * CKR_TEMPLATE_INCONSISTENT for a DES type. */
+ * CKR_TEMPLATE_INCONSISTENT for a DES type.
+ *
+ * Under a KDF the key is the KDF's output, not a piece of Z, so its length
+ * is bounded by `max` instead (ecdh_key_len_max); without CKA_VALUE_LEN it
+ * is still z_len, as under CKD_NULL. */
+static CK_RV ecdh_key_len_max(CK_ATTRIBUTE *tmpl, CK_ULONG n, size_t z_len, size_t max,
+                              size_t *len);
 static CK_RV ecdh_key_len(CK_ATTRIBUTE *tmpl, CK_ULONG n, size_t z_len, size_t *len) {
+    return ecdh_key_len_max(tmpl, n, z_len, z_len, len);
+}
+static CK_RV ecdh_key_len_max(CK_ATTRIBUTE *tmpl, CK_ULONG n, size_t z_len, size_t max,
+                              size_t *len) {
     CK_ULONG kt = CKK_GENERIC_SECRET;
     long ki = find_attr(tmpl, n, CKA_KEY_TYPE);
     if (ki >= 0 && tmpl[ki].pValue && tmpl[ki].ulValueLen == sizeof(CK_ULONG))
@@ -6436,7 +6491,7 @@ static CK_RV ecdh_key_len(CK_ATTRIBUTE *tmpl, CK_ULONG n, size_t z_len, size_t *
         default: break;
     }
     if (fixed) {
-        if ((have && want != fixed) || fixed > z_len) return CKR_TEMPLATE_INCONSISTENT;
+        if ((have && want != fixed) || fixed > max) return CKR_TEMPLATE_INCONSISTENT;
         *len = fixed;
         return FHSM_RV_OK;
     }
@@ -6444,11 +6499,11 @@ static CK_RV ecdh_key_len(CK_ATTRIBUTE *tmpl, CK_ULONG n, size_t z_len, size_t *
         size_t l = have ? (size_t)want : z_len;
         if (l != 16 && l != 24 && l != 32)
             return have ? FHSM_RV_ATTRIBUTE_VALUE_INVALID : CKR_TEMPLATE_INCOMPLETE;
-        if (l > z_len) return FHSM_RV_ATTRIBUTE_VALUE_INVALID;
+        if (l > max) return FHSM_RV_ATTRIBUTE_VALUE_INVALID;
         *len = l;
         return FHSM_RV_OK;
     }
-    if (have && (want == 0 || want > z_len)) return FHSM_RV_ATTRIBUTE_VALUE_INVALID;
+    if (have && (want == 0 || want > max)) return FHSM_RV_ATTRIBUTE_VALUE_INVALID;
     *len = have ? (size_t)want : z_len;
     return FHSM_RV_OK;
 }
@@ -8718,21 +8773,31 @@ CK_RV C_DeriveKey(CK_SESSION_HANDLE hSession, CK_MECHANISM *pMechanism,
      * the arguments of the function, and a peer value that would not parse
      * CKR_ATTRIBUTE_VALUE_INVALID, which is for a template (#37 E1, E2).
      *
-     * Only CKD_NULL is offered. A caller asking for CKD_SHA256_KDF and the
-     * X9.63 derivation is told the parameter is not one this module takes,
-     * as 6.3.16 allows, and gets no key. */
+     * CKD_NULL and the ANSI X9.63 KDFs, CKD_SHA*_KDF, are offered. Only
+     * CKD_NULL was until 2.11.0: CMS (RFC 5753, ECDH with X9.63) failed on
+     * the token, and pkcs11-provider's CI ran with SUPPORT_ECDH_X963_KDF=0.
+     * Any other KDF -- CKD_SHA*_KDF_SP800 among them -- is told the parameter
+     * is not one this module takes, as 6.3.16 allows, and gets no key. */
     if (!pMechanism->pParameter
         || pMechanism->ulParameterLen < sizeof(CK_ECDH1_DERIVE_PARAMS))
         return FHSM_RV_MECHANISM_PARAM_INVALID;
 
     CK_ECDH1_DERIVE_PARAMS *p = pMechanism->pParameter;
-    if (p->kdf != CKD_NULL || !p->pPublicData || p->ulPublicDataLen == 0)
+    const char *kdf_md = NULL;
+    if (p->kdf != CKD_NULL) {
+        kdf_md = ecdh_kdf_digest(p->kdf, fhsm_build_fips_strict || fhsm_mode_is_fips());
+        if (!kdf_md) return FHSM_RV_MECHANISM_PARAM_INVALID;
+    }
+    if (!p->pPublicData || p->ulPublicDataLen == 0)
         return FHSM_RV_MECHANISM_PARAM_INVALID;
     /* §6.3.16, CK_ECDH1_DERIVE_PARAMS: "With the key derivation function
      * CKD_NULL, pSharedData must be NULL and ulSharedDataLen must be zero."
      * Shared data was accepted and ignored, so a caller who meant a KDF got
-     * raw Z and CKR_OK (#33 C15). */
-    if (p->pSharedData != NULL || p->ulSharedDataLen != 0)
+     * raw Z and CKR_OK (#33 C15). Under a KDF it is optional, and bounded as
+     * CKM_ECDH_AES_KEY_WRAP bounds it. */
+    if (!kdf_md && (p->pSharedData != NULL || p->ulSharedDataLen != 0))
+        return FHSM_RV_MECHANISM_PARAM_INVALID;
+    if (kdf_md && ((p->ulSharedDataLen && !p->pSharedData) || p->ulSharedDataLen > 0x10000UL))
         return FHSM_RV_MECHANISM_PARAM_INVALID;
 
     /* Load our private key. */
@@ -8905,14 +8970,31 @@ CK_RV C_DeriveKey(CK_SESSION_HANDLE hSession, CK_MECHANISM *pMechanism,
      * of the template. (The truncation removes bytes from the leading end of
      * the secret value.)" The whole of Z was stored whatever the template
      * said: CKA_VALUE_LEN 33 on P-256 made a 32-byte key, and an AES key
-     * asked 13 bytes came out 32. */
+     * asked 13 bytes came out 32.
+     *
+     * Under a KDF the length is the template's alone, up to FHSM_DERIVE_MAX,
+     * and nothing is cut: the KDF makes exactly that many bytes. */
     size_t key_len = 0;
-    CK_RV lrv = ecdh_key_len(pTemplate, ulCount, z_len, &key_len);
+    CK_RV lrv = ecdh_key_len_max(pTemplate, ulCount, z_len,
+                                 kdf_md ? FHSM_DERIVE_MAX : z_len, &key_len);
     if (lrv != FHSM_RV_OK) { fhsm_zeroize(z, sizeof(z)); return lrv; }
 
-    CK_RV srv = derive_store_secret(t, hSession, pTemplate, ulCount,
-                                     z + (z_len - key_len), key_len, CKO_SECRET_KEY,
-                                     hBaseKey, 0, 0, phKey);
+    CK_RV srv;
+    if (!kdf_md) {
+        srv = derive_store_secret(t, hSession, pTemplate, ulCount,
+                                  z + (z_len - key_len), key_len, CKO_SECRET_KEY,
+                                  hBaseKey, 0, 0, phKey);
+    } else {
+        uint8_t *k = OPENSSL_malloc(key_len);
+        if (!k) { fhsm_zeroize(z, sizeof(z)); return FHSM_RV_HOST_MEMORY; }
+        srv = ecdh_x963_kdf(kdf_md, p->pSharedData, (size_t)p->ulSharedDataLen,
+                            z, z_len, k, key_len);
+        if (srv == FHSM_RV_OK)
+            srv = derive_store_secret(t, hSession, pTemplate, ulCount, k, key_len,
+                                      CKO_SECRET_KEY, hBaseKey, 0, 0, phKey);
+        OPENSSL_cleanse(k, key_len);
+        OPENSSL_free(k);
+    }
     fhsm_zeroize(z, sizeof(z));
     return srv;
 }
@@ -9376,23 +9458,11 @@ static fhsm_rv_t ecdh_aes_kek(const fhsm_ecdh_aes_params_t *p, const uint8_t *z,
         memcpy(k, z, kl);
         return FHSM_RV_OK;
     }
-    const char *dn = p->kdf == 2 ? "SHA1" : p->kdf == 5 ? "SHA224" : p->kdf == 6 ? "SHA256"
-                   : p->kdf == 7 ? "SHA384" : "SHA512";
-    EVP_KDF *kdf = EVP_KDF_fetch(NULL, "X963KDF", NULL);
-    EVP_KDF_CTX *kc = kdf ? EVP_KDF_CTX_new(kdf) : NULL;
-    EVP_KDF_free(kdf);
-    if (!kc) return FHSM_RV_FUNCTION_FAILED;
-    OSSL_PARAM kp[4];
-    int np = 0;
-    kp[np++] = OSSL_PARAM_construct_utf8_string(OSSL_KDF_PARAM_DIGEST, (char *)dn, 0);
-    kp[np++] = OSSL_PARAM_construct_octet_string(OSSL_KDF_PARAM_KEY, (void *)z, zl);
-    if (p->ulSharedDataLen)
-        kp[np++] = OSSL_PARAM_construct_octet_string(OSSL_KDF_PARAM_INFO, p->pSharedData,
-                                                     (size_t)p->ulSharedDataLen);
-    kp[np] = OSSL_PARAM_construct_end();
-    int ok = EVP_KDF_derive(kc, k, kl, kp) == 1;
-    EVP_KDF_CTX_free(kc);
-    return ok ? FHSM_RV_OK : FHSM_RV_FUNCTION_FAILED;
+    /* ecdh_aes_params let through CKD_SHA1/224/256/384/512_KDF only; this
+     * mechanism is refused where NIST's rules apply, so SHA-1 stays. */
+    const char *dn = ecdh_kdf_digest(p->kdf, 0);
+    if (!dn) return FHSM_RV_MECHANISM_PARAM_INVALID;
+    return ecdh_x963_kdf(dn, p->pSharedData, (size_t)p->ulSharedDataLen, z, zl, k, kl);
 }
 
 /* Z between priv and peer, the peer's point checked on the curve first, as
