@@ -292,7 +292,6 @@ fhsm_rv_t fhsm_kat_run_all(fhsm_kat_result_t *out, size_t cap, size_t *count) {
             int     msg_bits = 0;
             uint8_t msg[256], md_expected[32];
             size_t  msg_len = 0;
-            int     vec_idx = 0;
             while (fgets(line, sizeof(line), f)) {
                 if (line[0] == '#' || line[0] == '\n' || line[0] == '[') continue;
                 if (strncmp(line, "Len = ", 6) == 0) {
@@ -337,7 +336,6 @@ fhsm_rv_t fhsm_kat_run_all(fhsm_kat_result_t *out, size_t cap, size_t *count) {
                     (*count)++;
                     fhsm_zeroize(got, sizeof(got));
                     have_len = have_msg = have_md = 0;
-                    vec_idx++;
                     if (!ok) { fclose(f); return FHSM_RV_KAT_FAILED; }
                 }
             }
