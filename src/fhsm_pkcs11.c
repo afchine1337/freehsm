@@ -1284,7 +1284,11 @@ CK_RV C_GetSlotInfo(CK_SLOT_ID slotID, CK_VOID_PTR pInfo) {
 #define CKF_LOGIN_REQUIRED       0x00000004UL
 #define CKF_USER_PIN_INITIALIZED 0x00000008UL
 #define CKF_TOKEN_INITIALIZED    0x00000400UL
+#define CKF_USER_PIN_COUNT_LOW   0x00010000UL
+#define CKF_USER_PIN_FINAL_TRY   0x00020000UL
 #define CKF_USER_PIN_LOCKED      0x00040000UL
+#define CKF_SO_PIN_COUNT_LOW     0x00100000UL
+#define CKF_SO_PIN_FINAL_TRY     0x00200000UL
 #define CKF_SO_PIN_LOCKED        0x00400000UL
 
 CK_RV C_GetTokenInfo(CK_SLOT_ID slotID, CK_VOID_PTR pInfo) {
@@ -1361,10 +1365,23 @@ CK_RV C_GetTokenInfo(CK_SLOT_ID slotID, CK_VOID_PTR pInfo) {
      * after its own `init` succeeded. */
     if (t && fhsm_token_user_initialized(t))
         info->flags |= CKF_USER_PIN_INITIALIZED;
-    if (t && fhsm_token_is_locked(t, FHSM_ROLE_USER))
-        info->flags |= CKF_USER_PIN_LOCKED;
-    if (t && fhsm_token_is_locked(t, FHSM_ROLE_SO))
-        info->flags |= CKF_SO_PIN_LOCKED;
+    /* The retry state, as the CK_TOKEN_INFO flags define it: COUNT_LOW once a
+     * wrong PIN has been entered since the last success, FINAL_TRY when one
+     * more would lock, LOCKED once it has. Only LOCKED was reported, so an
+     * application could not stop before locking the token: pkcs11-provider
+     * refuses an operation with a PIN on the final try, and its pinlock test
+     * entered wrong PINs until the token locked, after which it had no slot
+     * left for session keys. */
+    if (t) {
+        uint32_t fu = fhsm_token_failed_count(t, FHSM_ROLE_USER);
+        uint32_t fs = fhsm_token_failed_count(t, FHSM_ROLE_SO);
+        if (fu >= FHSM_PIN_MAX_FAILED)          info->flags |= CKF_USER_PIN_LOCKED;
+        else if (fu + 1 == FHSM_PIN_MAX_FAILED) info->flags |= CKF_USER_PIN_FINAL_TRY;
+        if (fu > 0 && fu < FHSM_PIN_MAX_FAILED) info->flags |= CKF_USER_PIN_COUNT_LOW;
+        if (fs >= FHSM_PIN_MAX_FAILED)          info->flags |= CKF_SO_PIN_LOCKED;
+        else if (fs + 1 == FHSM_PIN_MAX_FAILED) info->flags |= CKF_SO_PIN_FINAL_TRY;
+        if (fs > 0 && fs < FHSM_PIN_MAX_FAILED) info->flags |= CKF_SO_PIN_COUNT_LOW;
+    }
     info->ulMaxSessionCount     = 128;
     info->ulSessionCount         = 0;
     info->ulMaxRwSessionCount    = 128;

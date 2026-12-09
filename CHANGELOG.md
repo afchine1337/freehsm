@@ -23,6 +23,13 @@ project adheres to [Semantic Versioning](https://semver.org/).
   `tests/test_ecdh_x963.c`.
 
 ### Fixed
+* **The PIN retry flags in `C_GetTokenInfo`**: `CKF_USER_PIN_COUNT_LOW`
+  after a wrong user PIN, `CKF_USER_PIN_FINAL_TRY` when one more would lock
+  it, and the same two for the SO PIN. Only the `*_LOCKED` flags were
+  reported, so an application could not stop before locking the token.
+  pkcs11-provider refuses an operation with a PIN on the final try; its
+  `pinlock` test, never seeing that state, entered wrong PINs until the
+  token locked. `tests/test_pin_flags.c`.
 * **Builds with GCC 16.** GCC 16 reports a variable that is only
   incremented as set but not used, and `-Werror` turned the CAVP SHA-256
   loop's `vec_idx` counter, never read, into a build failure.
