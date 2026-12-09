@@ -2934,6 +2934,12 @@ typedef struct fhsm_op_s {
      * returns false, so C_VerifyInit accepts the operation and C_Verify /
      * C_VerifyFinal answer CKR_SIGNATURE_INVALID. */
     int         pq_ctx_toolong;
+    /* CKM_EDDSA with a CK_EDDSA_PARAMS block: ed_params is set, ed_ph is its
+     * phFlag, and the context is in pq_ctx. On an Ed25519 key the block
+     * selects Ed25519ctx or Ed25519ph; on an Ed448 key, Ed448 with its
+     * context or Ed448ph. No block is pure Ed25519 / Ed448. */
+    int         ed_params;
+    int         ed_ph;
     /* HashML-DSA: 1 + the row of HMLDSA[] the mechanism, or the generic
      * mechanism's CK_HASH_SIGN_ADDITIONAL_CONTEXT.hash, selected; 0 for
      * every other mechanism. Its context and hedge variant are the two
@@ -15468,6 +15474,8 @@ static fhsm_rv_t op_init(fhsm_op_t *op, CK_SESSION_HANDLE hSession,
     op->pq_ctx_have = 0;
     op->pq_ctx_len  = 0;
     op->pq_ctx_toolong = 0;
+    op->ed_params = 0;
+    op->ed_ph = 0;
     if (op->mechanism == 0x0000001DUL /* CKM_ML_DSA_OP */
         || op->mechanism == 0x0000002EUL /* CKM_SLH_DSA_OP */) {
         unsigned long hedge_variant = 0;
@@ -15561,12 +15569,27 @@ static fhsm_rv_t op_init(fhsm_op_t *op, CK_SESSION_HANDLE hSession,
      * carry. This is the seventh place in the series where a rule covered
      * some of the paths that reach a state and not the rest.
      *
-     * A context that is present and non-empty, or phFlag asking for the
-     * prehashed variant, is refused rather than dropped. This module signs
-     * pure Ed25519 / Ed448 with the empty context; returning CKR_OK on a
-     * request it does not honour would hand back a signature the caller did
-     * not ask for, over a different message than the one it believes it
-     * signed. */
+     * The block selects the RFC 8032 variant (PKCS#11 v3.2 Table 73): on an
+     * Ed25519 key, Ed25519ctx, or Ed25519ph with phFlag; on an Ed448 key,
+     * Ed448 with its context, or Ed448ph with phFlag. The context is at most
+     * 255 bytes (RFC 8032 §5.1, §5.2); a longer one is refused, on both
+     * sides. With phFlag the data is the message: the module computes
+     * SHA-512 or SHAKE256 of it, as OpenSSL's digest-sign does. Until 2.11.0
+     * a context or phFlag was refused with CKR_MECHANISM_PARAM_INVALID, and
+     * pkcs11-provider's CI ran FreeHSM with SUPPORT_EDDSA_PARAMS=0.
+     *
+     * Two refusals stay:
+     *   - Ed25519ctx with an empty context. RFC 8032 §5.1 says the context
+     *     SHOULD NOT be empty, and an Ed25519ctx signature over an empty one
+     *     is not an Ed25519 signature: a block with phFlag clear and no
+     *     context was answered with pure Ed25519 before 2.8.0, which
+     *     pkcs11-check 0.2.3 reported (TestEdDSAParametrizedModes::
+     *     test_edwards25519_ctx_*_roundtrip, "provider ignores
+     *     CK_EDDSA_PARAMS"). On Ed448 the same block is pure Ed448, which
+     *     the profile defines.
+     *   - Ed25519ctx where NIST's rules apply: FIPS 186-5 §7 approves
+     *     Ed25519, Ed448 with a context, and the two prehashed variants, not
+     *     Ed25519ctx. */
     if (op->mechanism == 0x00001057UL /* CKM_EDDSA */ && pMechanism->pParameter) {
         struct fhsm_ck_eddsa_params {
             unsigned char phFlag;
@@ -15576,24 +15599,11 @@ static fhsm_rv_t op_init(fhsm_op_t *op, CK_SESSION_HANDLE hSession,
         if (pMechanism->ulParameterLen < sizeof(ed))
             return FHSM_RV_MECHANISM_PARAM_INVALID;
         memcpy(&ed, pMechanism->pParameter, sizeof(ed));
-        if (ed.ulContextDataLen > 0x7FFFFFFFUL)
+        if (ed.ulContextDataLen > 255UL)
             return FHSM_RV_MECHANISM_PARAM_INVALID;
         if (ed.pContextData == NULL && ed.ulContextDataLen != 0)
             return FHSM_RV_MECHANISM_PARAM_INVALID;
-        if (ed.ulContextDataLen != 0 || ed.phFlag != 0)
-            return FHSM_RV_MECHANISM_PARAM_INVALID;
-        /* On an Ed25519 key the block is refused even when it is empty.
-         * PKCS#11 v3.2 makes its presence the switch: no parameters is pure
-         * Ed25519, a parameter block is Ed25519ctx (or Ed25519ph with phFlag),
-         * whose signature carries the dom2 prefix -- an Ed25519ctx signature
-         * over an empty context is not an Ed25519 signature. This module
-         * signs pure Ed25519 only, so a block with phFlag clear and no context
-         * was answered with a signature from the other variant. pkcs11-check
-         * 0.2.3 TestEdDSAParametrizedModes::test_edwards25519_ctx_*_roundtrip
-         * ("provider ignores CK_EDDSA_PARAMS").
-         *
-         * Ed448 is unaffected: there the block with phFlag clear and an empty
-         * context is pure Ed448, which is what is produced. */
+        int is_ed25519 = 0;
         {
             fhsm_token_t *tk = fhsm_session_token(hSession);
             const uint8_t *kv = NULL; size_t kvl = 0; uint32_t cl = 0, kt = 0;
@@ -15603,10 +15613,19 @@ static fhsm_rv_t op_init(fhsm_op_t *op, CK_SESSION_HANDLE hSession,
                 EVP_PKEY *pk = NULL;
                 if (cl == CKO_PUBLIC_KEY)       pk = fhsm_d2i_pubkey(NULL, &p, (long)kvl);
                 else if (cl == CKO_PRIVATE_KEY) pk = fhsm_d2i_private(NULL, &p, (long)kvl);
-                int is_ed25519 = pk && EVP_PKEY_is_a(pk, "ED25519");
+                is_ed25519 = pk && EVP_PKEY_is_a(pk, "ED25519");
                 EVP_PKEY_free(pk);
-                if (is_ed25519) return FHSM_RV_MECHANISM_PARAM_INVALID;
             }
+        }
+        if (is_ed25519 && !ed.phFlag
+            && (ed.ulContextDataLen == 0 || fhsm_build_fips_strict || fhsm_mode_is_fips()))
+            return FHSM_RV_MECHANISM_PARAM_INVALID;
+        op->ed_params = 1;
+        op->ed_ph = ed.phFlag != 0;
+        if (ed.ulContextDataLen) {
+            memcpy(op->pq_ctx, ed.pContextData, (size_t)ed.ulContextDataLen);
+            op->pq_ctx_len = (size_t)ed.ulContextDataLen;
+            op->pq_ctx_have = 1;
         }
     }
     /* Parameter validation (#125 input-validation) : reject wrong-size or
@@ -17980,6 +17999,26 @@ static int dsa_raw_len_bad(uint32_t mech, size_t n) {
         && n != 20 && n != 28 && n != 32 && n != 48 && n != 64;
 }
 
+/* CKM_EDDSA with a CK_EDDSA_PARAMS block (op_init): the RFC 8032 instance
+ * and its context, on the context of an EVP_DigestSign / EVP_DigestVerify
+ * already initialised with the key. No block leaves OpenSSL's default, pure
+ * Ed25519 / Ed448 with no context. Returns 1 on success. */
+static int eddsa_set_variant(EVP_PKEY_CTX *pkctx, EVP_PKEY *pkey, const fhsm_op_t *op) {
+    if (!op->ed_params) return 1;
+    const int is448 = EVP_PKEY_is_a(pkey, "ED448");
+    const char *inst = is448 ? (op->ed_ph ? "Ed448ph" : "Ed448")
+                             : (op->ed_ph ? "Ed25519ph" : "Ed25519ctx");
+    OSSL_PARAM sp[3];
+    int n = 0;
+    sp[n++] = OSSL_PARAM_construct_utf8_string(OSSL_SIGNATURE_PARAM_INSTANCE,
+                                               (char *)inst, 0);
+    if (op->pq_ctx_have && op->pq_ctx_len > 0)
+        sp[n++] = OSSL_PARAM_construct_octet_string(OSSL_SIGNATURE_PARAM_CONTEXT_STRING,
+                                                    (void *)op->pq_ctx, op->pq_ctx_len);
+    sp[n] = OSSL_PARAM_construct_end();
+    return EVP_PKEY_CTX_set_params(pkctx, sp) > 0;
+}
+
 static fhsm_rv_t sign_asymmetric(fhsm_token_t *t, fhsm_op_t *op,
                                   const uint8_t *data, size_t data_len,
                                   uint8_t *sig, size_t *sig_len) {
@@ -18048,7 +18087,11 @@ static fhsm_rv_t sign_asymmetric(fhsm_token_t *t, fhsm_op_t *op,
          * caller that expects a parameter-bound binding. hedgeVariant
          * remains unforwarded ; OpenSSL's default policy (hedged
          * when randomness is available) matches CKH_HEDGE_PREFERRED.
-         * EdDSA stays on the empty-context default for this branch. */
+         * EdDSA takes its variant and context from CK_EDDSA_PARAMS. */
+        if (op->mechanism == CKM_EDDSA && !eddsa_set_variant(pkctx, pkey, op)) {
+            EVP_MD_CTX_free(mdctx); EVP_PKEY_free(pkey);
+            return FHSM_RV_FUNCTION_FAILED;
+        }
         if (op->mechanism == CKM_ML_DSA_OP
             || op->mechanism == CKM_SLH_DSA_OP) {
             OSSL_PARAM sp[3];
@@ -18788,7 +18831,12 @@ static fhsm_rv_t verify_asymmetric(CK_SESSION_HANDLE hSession, fhsm_token_t *t,
              * with a non-empty pContext we forward it to OpenSSL via
              * OSSL_SIGNATURE_PARAM_CONTEXT_STRING. The default
              * (have=0) leaves OpenSSL with its built-in empty-context
-             * behaviour. EdDSA stays on the empty-context default. */
+             * behaviour. EdDSA takes its variant and context from
+             * CK_EDDSA_PARAMS (eddsa_set_variant). */
+            if (op->mechanism == CKM_EDDSA && !eddsa_set_variant(pkctx, pkey, op)) {
+                EVP_MD_CTX_free(mdctx); EVP_PKEY_free(pkey);
+                op->active = 0; return FHSM_RV_FUNCTION_FAILED;
+            }
             if ((op->mechanism == CKM_ML_DSA_OP
                  || op->mechanism == CKM_SLH_DSA_OP)
                 && op->pq_ctx_have && op->pq_ctx_len > 0) {

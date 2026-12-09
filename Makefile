@@ -833,6 +833,12 @@ tests/test_cipher_final_no_update: tests/test_cipher_final_no_update.c $(LIB)
 tests/test_eddsa_params: tests/test_eddsa_params.c $(LIB)
 	$(CC) $(CFLAGS) -o $@ $< -ldl
 
+# CK_EDDSA_PARAMS selects the RFC 8032 variant: Ed25519ctx, Ed25519ph, Ed448
+# with a context, Ed448ph, checked against RFC 8032 7.2-7.5; Ed25519ctx is
+# refused under NIST's rules. Runs itself again with FHSM_MODE=strict (2.11.0).
+tests/test_eddsa_variants: tests/test_eddsa_variants.c $(LIB)
+	$(CC) $(CFLAGS) -o $@ $< -ldl
+
 # Multipart digest knew three of the eleven digests C_DigestInit accepts,
 # and an Update error left the operation active. pkcs11-check 0.2.3,
 # TestMultipartDigest.
@@ -1492,6 +1498,7 @@ TEST_BINS = \
 	tests/test_hmac_multipart \
 	tests/test_cipher_final_no_update \
 	tests/test_eddsa_params \
+	tests/test_eddsa_variants \
 	tests/test_digest_multipart \
 	tests/test_sensitive_value \
 	tests/test_hash_ml_dsa \
@@ -1679,6 +1686,8 @@ tests: $(TEST_BINS) tools/fhsm-token tools/fhsm-csr tools/fhsm-ca tools/fhsm-sig
 		$(TEST_LD) ./tests/test_cipher_final_no_update
 	FHSM_INTEGRITY_ALLOW_UNSIGNED=1 FHSM_TOKENS_DIR=$$(mktemp -d) OPENSSL_CONF=/dev/null \
 		$(TEST_LD) ./tests/test_eddsa_params
+	FHSM_INTEGRITY_ALLOW_UNSIGNED=1 FHSM_TOKENS_DIR=$$(mktemp -d) OPENSSL_CONF=/dev/null \
+		$(TEST_LD) ./tests/test_eddsa_variants
 	FHSM_INTEGRITY_ALLOW_UNSIGNED=1 FHSM_TOKENS_DIR=$$(mktemp -d) OPENSSL_CONF=/dev/null \
 		$(TEST_LD) ./tests/test_digest_multipart
 	FHSM_INTEGRITY_ALLOW_UNSIGNED=1 FHSM_TOKENS_DIR=$$(mktemp -d) OPENSSL_CONF=/dev/null \

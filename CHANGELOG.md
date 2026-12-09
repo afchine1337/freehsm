@@ -21,6 +21,18 @@ project adheres to [Semantic Versioning](https://semver.org/).
   FIPS provider refuses SHA-1 in this KDF. The `CKD_*_KDF_SP800` family is
   still refused. `CKM_ECDH_AES_KEY_WRAP` now uses the same KDF code.
   `tests/test_ecdh_x963.c`.
+* **Ed25519ctx, Ed25519ph, Ed448 with a context and Ed448ph** in
+  `CKM_EDDSA` (PKCS#11 v3.2 Table 73, RFC 8032). `CK_EDDSA_PARAMS` selects
+  the variant: on an Ed25519 key, Ed25519ctx, or Ed25519ph with `phFlag`;
+  on an Ed448 key, Ed448 with the block's context, or Ed448ph. With
+  `phFlag` the data is the message, and the module computes SHA-512 or
+  SHAKE256 of it. A context is at most 255 bytes. A context or `phFlag` was
+  refused with `CKR_MECHANISM_PARAM_INVALID`, and pkcs11-provider's CI ran
+  FreeHSM with `SUPPORT_EDDSA_PARAMS=0`. Ed25519ctx is refused where NIST's
+  rules apply (the `nist-approved-only` profile and `FHSM_MODE=strict`):
+  FIPS 186-5 does not approve it. Ed25519ctx over an empty context stays
+  refused, as RFC 8032 §5.1 advises; on Ed448 the empty block is still pure
+  Ed448. `tests/test_eddsa_variants.c`, against RFC 8032 §7.2 to §7.5.
 
 ### Fixed
 * **The PIN retry flags in `C_GetTokenInfo`**: `CKF_USER_PIN_COUNT_LOW`

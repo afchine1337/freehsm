@@ -3,7 +3,7 @@
  * SPDX-License-Identifier: Apache-2.0
  * ===========================================================================
  * test_eddsa_params.c --- on an Ed25519 key, CK_EDDSA_PARAMS selects
- * Ed25519ctx / Ed25519ph, which this module does not implement.
+ * Ed25519ctx / Ed25519ph.
  *
  * PKCS#11 v3.2 makes the presence of the parameter block the switch: none is
  * pure Ed25519, a block is Ed25519ctx (Ed25519ph with phFlag), whose signature
@@ -11,6 +11,9 @@
  * phFlag, but took a block with phFlag clear and no context and signed pure
  * Ed25519 -- a signature from the other variant than the one asked for.
  * pkcs11-check 0.2.3, TestEdDSAParametrizedModes::test_edwards25519_ctx_*.
+ * Since 2.11.0 a context or phFlag selects the variant
+ * (test_eddsa_variants.c); Ed25519ctx over an empty context, which RFC 8032
+ * §5.1 says should not be used, stays refused.
  *
  * What is asserted:
  *   (1) Ed25519, no parameters: C_SignInit / C_VerifyInit accept, and the
