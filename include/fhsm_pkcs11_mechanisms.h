@@ -346,15 +346,11 @@ extern "C" {
 #define CKM_DH_PKCS_DERIVE                   0x00000021u
 #define CKM_X9_42_DH_KEY_PAIR_GEN            0x00000030u
 #define CKM_X9_42_DH_DERIVE                  0x00000031u
-
-/* --- RSA-X931-GEN --- */
-#define CKM_RSA_X9_31_KEY_PAIR_GEN           0x0000000Au
-
-/* --- RSA-X931 --- */
-#define CKM_RSA_X9_31                        0x0000000Bu
-#define CKM_SHA1_RSA_X9_31                   0x0000000Cu
+#define CKM_DH_PKCS_PARAMETER_GEN            0x00002001u
+#define CKM_X9_42_DH_PARAMETER_GEN           0x00002002u
 
 /* --- DSA --- */
+#define CKM_DSA_PARAMETER_GEN                0x00002000u
 #define CKM_DSA_KEY_PAIR_GEN                 0x00000010u
 #define CKM_DSA                              0x00000011u
 #define CKM_DSA_SHA1                         0x00000012u
@@ -366,6 +362,13 @@ extern "C" {
 #define CKM_DSA_SHA3_256                     0x00000019u
 #define CKM_DSA_SHA3_384                     0x0000001Au
 #define CKM_DSA_SHA3_512                     0x0000001Bu
+
+/* --- RSA-X931-GEN --- */
+#define CKM_RSA_X9_31_KEY_PAIR_GEN           0x0000000Au
+
+/* --- RSA-X931 --- */
+#define CKM_RSA_X9_31                        0x0000000Bu
+#define CKM_SHA1_RSA_X9_31                   0x0000000Cu
 
 /* ---- Dispatch handler signature ---- */
 /*
