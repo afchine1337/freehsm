@@ -386,8 +386,10 @@ int main(void) {
             int idx = y ? X509_get_ext_by_NID(y, NID_id_pkix_OCSP_noCheck, -1) : -1;
             ck("carries id-pkix-ocsp-nocheck", idx >= 0, "");
             if (idx >= 0) {
-                X509_EXTENSION *e = X509_get_ext(y, idx);
-                ASN1_OCTET_STRING *v = X509_EXTENSION_get_data(e);
+                /* const from OpenSSL 4 on; X509_EXTENSION_get_data takes a
+                 * non-const pointer before 4.0, hence the cast. */
+                const X509_EXTENSION *e = X509_get_ext(y, idx);
+                const ASN1_OCTET_STRING *v = X509_EXTENSION_get_data((X509_EXTENSION *)e);
                 ck("  whose value is DER NULL",
                    v && ASN1_STRING_length(v) == 2
                      && ASN1_STRING_get0_data(v)[0] == 0x05

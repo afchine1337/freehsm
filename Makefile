@@ -569,10 +569,10 @@ tests/test_integrity: tests/test_integrity.c $(LIB_OBJ)
 test-integrity: tests/test_integrity
 	@echo "test_integrity : module integrity self-check (no bypass)"
 	@# 1. Fresh build: digest slot is all zeros -> must NOT verify.
-	@env -u FHSM_INTEGRITY_ALLOW_UNSIGNED ./tests/test_integrity unsigned
+	@env -u FHSM_INTEGRITY_ALLOW_UNSIGNED $(TEST_LD) ./tests/test_integrity unsigned
 	@# 2. Sign it, exactly as the shipped module is signed.
 	@bash scripts/sign_module.sh ./tests/test_integrity >/dev/null
-	@env -u FHSM_INTEGRITY_ALLOW_UNSIGNED ./tests/test_integrity signed
+	@env -u FHSM_INTEGRITY_ALLOW_UNSIGNED $(TEST_LD) ./tests/test_integrity signed
 	@# 3. Flip one byte of the signed image (in a copy) -> must NOT verify.
 	@cp ./tests/test_integrity ./tests/test_integrity.tampered
 	@python3 -c "import sys; \
@@ -580,7 +580,7 @@ p='./tests/test_integrity.tampered'; d=bytearray(open(p,'rb').read()); \
 off=d.find(b'FHSM_TAMPER_CANARY'); \
 d[off+18]^=0x01; open(p,'wb').write(d)"
 	@chmod +x ./tests/test_integrity.tampered
-	@env -u FHSM_INTEGRITY_ALLOW_UNSIGNED ./tests/test_integrity.tampered tampered
+	@env -u FHSM_INTEGRITY_ALLOW_UNSIGNED $(TEST_LD) ./tests/test_integrity.tampered tampered
 	@rm -f ./tests/test_integrity.tampered
 	@echo "test_integrity : PASS"
 
@@ -1643,7 +1643,7 @@ tests: $(TEST_BINS) tools/fhsm-token tools/fhsm-csr tools/fhsm-ca tools/fhsm-sig
 # FHSM_MODE is cleared rather than assumed absent: the test drives the mode
 # through a conf file, and an inherited FHSM_MODE takes precedence over the
 # file by design, so it would silently decide every mode assertion.
-	env -u FHSM_MODE ./tests/test_conf
+	env -u FHSM_MODE $(TEST_LD) ./tests/test_conf
 	FHSM_INTEGRITY_ALLOW_UNSIGNED=1 FHSM_TOKENS_DIR=$$(mktemp -d) $(TEST_LD) ./tests/test_smoke
 	FHSM_INTEGRITY_ALLOW_UNSIGNED=1 FHSM_TOKENS_DIR=$$(mktemp -d) $(TEST_LD) ./tests/test_tpm
 	FHSM_INTEGRITY_ALLOW_UNSIGNED=1 FHSM_TOKENS_DIR=$$(mktemp -d) OPENSSL_CONF=/dev/null \

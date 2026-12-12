@@ -17,7 +17,7 @@ project adheres to [Semantic Versioning](https://semver.org/).
   others answered `CKR_MECHANISM_PARAM_INVALID`: CMS with ECDH (RFC 5753)
   failed on the token, and pkcs11-provider's CI ran FreeHSM with
   `SUPPORT_ECDH_X963_KDF=0`. `CKD_SHA1_KDF` is refused where NIST's rules
-  apply (the `nist-approved-only` profile and `FHSM_MODE=fips`), as OpenSSL's
+  apply (the `nist-approved-only` profile and `FHSM_MODE=strict`), as OpenSSL's
   FIPS provider refuses SHA-1 in this KDF. The `CKD_*_KDF_SP800` family is
   still refused. `CKM_ECDH_AES_KEY_WRAP` now uses the same KDF code.
   `tests/test_ecdh_x963.c`.
@@ -34,9 +34,9 @@ project adheres to [Semantic Versioning](https://semver.org/).
   `C_VerifyInit`, where the loaded providers cannot compute it: a signed
   module loads only OpenSSL's FIPS provider, which has no Ed25519ctx, so the
   variant needs the integrity bypass or an unsigned build on the default
-  provider. Ed25519ctx over an empty context stays
-  refused, as RFC 8032 §5.1 advises; on Ed448 the empty block is still pure
-  Ed448. `tests/test_eddsa_variants.c`, against RFC 8032 §7.2 to §7.5.
+  provider. Ed25519ctx over an empty context stays refused, as RFC 8032 §5.1
+  advises; on Ed448 the empty block is still pure Ed448.
+  `tests/test_eddsa_variants.c`, against RFC 8032 §7.2 to §7.5.
 
 ### Fixed
 * **OpenSSL errors left on the caller's error queue.** The module's OpenSSL
@@ -56,6 +56,16 @@ project adheres to [Semantic Versioning](https://semver.org/).
   pkcs11-provider refuses an operation with a PIN on the final try; its
   `pinlock` test, never seeing that state, entered wrong PINs until the
   token locked. `tests/test_pin_flags.c`.
+* **Builds against OpenSSL 4.** OpenSSL 4.0 made `ASN1_STRING` opaque and
+  returns several X.509 getters `const`, and the build stopped in
+  `fhsm_composite.c`, `fhsm_revocation.c` and two tests. A certificate's
+  signature is now set with `ASN1_BIT_STRING_set1`, new in 4.0, where the
+  module set the bit string's flags by hand; the rest only gains `const`.
+  `make tests` ran `test_conf` and `test_integrity` without the library
+  path of `OPENSSL_PREFIX`, so with an OpenSSL outside the system's they
+  could not start. Both profiles pass against 4.1.1, and a CI job,
+  `test-openssl-4`, builds and tests against it. OpenSSL 3.5 is still the
+  release target.
 * **Builds with GCC 16.** GCC 16 reports a variable that is only
   incremented as set but not used, and `-Werror` turned the CAVP SHA-256
   loop's `vec_idx` counter, never read, into a build failure.

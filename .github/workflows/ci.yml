@@ -416,6 +416,74 @@ jobs:
           path: suite.log
           retention-days: 14
 
+  # The suite against the current OpenSSL 4 release, built from source into
+  # a prefix: Debian 13 ships 3.5, and OpenSSL 4 is where the distributions
+  # go next. 4.0 made ASN1_STRING opaque and returns many X.509 getters
+  # const; the first build against 4.1.1, 2026-12-12, failed in
+  # fhsm_composite.c, fhsm_revocation.c and two tests on exactly that, and
+  # test_conf could not find libcrypto.so.4 because its run line lacked
+  # TEST_LD. The default provider only, under the integrity bypass, as in
+  # test-default-provider; the FIPS provider of 4.x is not tried here.
+  test-openssl-4:
+    runs-on: ubuntu-latest
+    needs: lint
+    timeout-minutes: 60
+    strategy:
+      fail-fast: false
+      matrix:
+        profile: [nist-approved-only, all-mechanisms]
+    env:
+      OSSL_VERSION: 4.1.1
+      # sha256 of openssl-4.1.1.tar.gz, checked against the release's
+      # published .sha256 when it was pinned.
+      OSSL_SHA256: cb6a1080edd2f71fd0cf785d57df479fe67998aa166151f407cb50e50db8fc62
+      OSSL_PREFIX: /opt/openssl-4
+    container:
+      image: ghcr.io/${{ github.repository_owner }}/freehsm-c-build:debian13-20261006
+      options: --user root
+    steps:
+      - uses: actions/checkout@v7
+
+      - name: Cache OpenSSL ${{ env.OSSL_VERSION }}
+        id: ossl
+        uses: actions/cache@v6
+        with:
+          path: ${{ env.OSSL_PREFIX }}
+          key: openssl-${{ env.OSSL_VERSION }}-debian13-20261006
+
+      - name: Build OpenSSL ${{ env.OSSL_VERSION }}
+        if: steps.ossl.outputs.cache-hit != 'true'
+        run: |
+          set -euo pipefail
+          apt-get update -qq
+          apt-get install -y -qq curl perl ca-certificates
+          cd /tmp
+          curl -fsSLO "https://github.com/openssl/openssl/releases/download/openssl-${OSSL_VERSION}/openssl-${OSSL_VERSION}.tar.gz"
+          echo "${OSSL_SHA256}  openssl-${OSSL_VERSION}.tar.gz" | sha256sum -c
+          tar xzf "openssl-${OSSL_VERSION}.tar.gz"
+          cd "openssl-${OSSL_VERSION}"
+          ./Configure --prefix="${OSSL_PREFIX}" --libdir=lib64 shared no-docs
+          make -j"$(nproc)" >/dev/null
+          make install_sw >/dev/null
+
+      - name: Generate, build and run the suite (${{ matrix.profile }})
+        run: |
+          set -o pipefail
+          P=${{ matrix.profile }}
+          LD_LIBRARY_PATH="${OSSL_PREFIX}/lib64" "${OSSL_PREFIX}/bin/openssl" version | tee suite.log
+          rm -f src/gen/.profile.stamp
+          make OPENSSL_PREFIX="${OSSL_PREFIX}" PROFILE=$P generate 2>&1 | tee -a suite.log
+          make OPENSSL_PREFIX="${OSSL_PREFIX}" PROFILE=$P 2>&1 | tee -a suite.log
+          make OPENSSL_PREFIX="${OSSL_PREFIX}" PROFILE=$P test 2>&1 | tee -a suite.log
+
+      - name: Upload log
+        if: always()
+        uses: actions/upload-artifact@v7
+        with:
+          name: suite-openssl-4-${{ matrix.profile }}
+          path: suite.log
+          retention-days: 14
+
   # The concurrency tests under ThreadSanitizer (#111-prep). They also run in
   # the plain suite, where they check results; only here do they see a race
   # that happens to give the right answer. Not the whole suite under TSan --

@@ -684,6 +684,18 @@ fail:
     return FHSM_RV_FUNCTION_FAILED;
 }
 
+/* The certificate's own SubjectPublicKeyInfo, to be filled in place.
+ * OpenSSL 4 returns it const from X509_get_X509_PUBKEY, and offers no setter
+ * that takes an X509_PUBKEY: X509_set_pubkey wants an EVP_PKEY, which a
+ * composite key is not. The slot belongs to a certificate this file is
+ * building and has not signed yet, so writing it is what the const would
+ * forbid only for a certificate someone else owns. Before 4.0 the same
+ * pointer came back without const. */
+static X509_PUBKEY *cert_pubkey_slot(X509 *x)
+{
+    return (X509_PUBKEY *)(uintptr_t)X509_get_X509_PUBKEY(x);
+}
+
 /* The same, from DER. A key type OpenSSL cannot load -- the composite --
  * still parses as a SubjectPublicKeyInfo; the attempt to load it leaves
  * errors behind, which are not ours to report, so they are popped. */
@@ -712,13 +724,21 @@ static int algor_from_der(X509_ALGOR *dst, const uint8_t *der, size_t len)
 }
 
 /* A signature is an integral number of octets: no unused bits, and the DER
- * encoder must not try to strip trailing zeros. */
+ * encoder must not try to strip trailing zeros.
+ *
+ * OpenSSL 4 made ASN1_STRING opaque, so the flags can no longer be set by
+ * hand; ASN1_BIT_STRING_set1, new in 4.0, takes the number of unused bits
+ * and keeps it. Before 4.0 the flags are the only way. */
 static int set_sig_bits(ASN1_BIT_STRING *bs, const uint8_t *sig, size_t n)
 {
+#if OPENSSL_VERSION_MAJOR >= 4
+    return ASN1_BIT_STRING_set1(bs, sig, n, 0) == 1;
+#else
     if (ASN1_BIT_STRING_set(bs, (unsigned char *)(uintptr_t)sig, (int)n) != 1) return 0;
     bs->flags &= ~(ASN1_STRING_FLAG_BITS_LEFT | 0x07);
     bs->flags |= ASN1_STRING_FLAG_BITS_LEFT;
     return 1;
+#endif
 }
 
 static int signer_ok(const fhsm_pki_signer_t *s)
@@ -950,7 +970,7 @@ fhsm_rv_t fhsm_pki_selfsigned(const fhsm_pki_signer_t *s, const char *subject,
     if (X509_set_subject_name(x, name) != 1) goto out;
     if (X509_set_issuer_name(x, name) != 1) goto out;
 
-    rv = spki_der_into_slot(X509_get_X509_PUBKEY(x), s->spki, s->spki_len);
+    rv = spki_der_into_slot(cert_pubkey_slot(x), s->spki, s->spki_len);
     if (rv != FHSM_RV_OK) goto out;
     rv = FHSM_RV_FUNCTION_FAILED;
 
@@ -1317,7 +1337,7 @@ fhsm_rv_t fhsm_pki_issue(const fhsm_pki_signer_t *s,
     }
 
     /* The requester's key, copied across verbatim, whatever its algorithm. */
-    rv = spki_into_slot(X509_get_X509_PUBKEY(x), X509_REQ_get_X509_PUBKEY(req));
+    rv = spki_into_slot(cert_pubkey_slot(x), X509_REQ_get_X509_PUBKEY(req));
     if (rv != FHSM_RV_OK) goto out;
     rv = FHSM_RV_FUNCTION_FAILED;
 
@@ -2569,7 +2589,7 @@ fhsm_rv_t fhsm_composite_cms_verify(fhsm_composite_alg_t alg,
         int loc = CMS_signed_get_attr_by_NID(si, NID_pkcs9_messageDigest, -1);
         if (loc < 0) goto out;
         X509_ATTRIBUTE *at = CMS_signed_get_attr(si, loc);
-        ASN1_TYPE *v = at ? X509_ATTRIBUTE_get0_type(at, 0) : NULL;
+        const ASN1_TYPE *v = at ? X509_ATTRIBUTE_get0_type(at, 0) : NULL;
         if (!v || v->type != V_ASN1_OCTET_STRING) goto out;
         if ((size_t)ASN1_STRING_length(v->value.octet_string) != digest_len) {
             rv = FHSM_RV_SIGNATURE_INVALID; goto out;
@@ -2867,7 +2887,7 @@ fhsm_rv_t fhsm_pki_cms_verify(const uint8_t *cms, size_t cms_len,
         int loc = CMS_signed_get_attr_by_NID(si, NID_pkcs9_messageDigest, -1);
         if (loc < 0) goto out;
         X509_ATTRIBUTE *at = CMS_signed_get_attr(si, loc);
-        ASN1_TYPE *v = at ? X509_ATTRIBUTE_get0_type(at, 0) : NULL;
+        const ASN1_TYPE *v = at ? X509_ATTRIBUTE_get0_type(at, 0) : NULL;
         if (!v || v->type != V_ASN1_OCTET_STRING) goto out;
         if ((size_t)ASN1_STRING_length(v->value.octet_string) != digest_len
             || memcmp(ASN1_STRING_get0_data(v->value.octet_string), digest, digest_len) != 0) {

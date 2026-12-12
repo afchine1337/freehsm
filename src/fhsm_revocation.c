@@ -511,7 +511,7 @@ int fhsm_ocsp_answer_ex(const uint8_t *reqder, size_t req_len,
     {
         int idx = OCSP_REQUEST_get_ext_by_NID(req, NID_id_pkix_OCSP_Nonce, -1);
         if (idx >= 0) {
-            X509_EXTENSION *e = OCSP_REQUEST_get_ext(req, idx);
+            const X509_EXTENSION *e = OCSP_REQUEST_get_ext(req, idx);
             uint8_t *one = NULL;
             int n = e ? i2d_X509_EXTENSION(e, &one) : 0;
             if (n > 0) {

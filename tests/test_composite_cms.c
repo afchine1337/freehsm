@@ -415,7 +415,7 @@ int main(void)
             ok(mdl >= 0, "messageDigest too");
             if (mdl >= 0) {
                 X509_ATTRIBUTE *at = CMS_signed_get_attr(s2, mdl);
-                ASN1_TYPE *v = X509_ATTRIBUTE_get0_type(at, 0);
+                const ASN1_TYPE *v = X509_ATTRIBUTE_get0_type(at, 0);
                 ok(v && v->type == V_ASN1_OCTET_STRING
                    && ASN1_STRING_length(v->value.octet_string) == 64
                    && memcmp(ASN1_STRING_get0_data(v->value.octet_string), dg, 64) == 0,
