@@ -21,6 +21,8 @@
 # (reports/pkcs11-check-nist-0.3.0b, reports/pkcs11-check-all-0.3.0).
 # Moved to 0.3.2 on 2026-11-30, the same way (reports/pkcs11-check-nist-0.3.2,
 # reports/pkcs11-check-all-0.3.2).
+# Moved to 0.3.5 after runs by hand on 2026-12-05, the same way
+# (reports/pkcs11-check-nist-0.3.5, reports/pkcs11-check-all-0.3.5).
 #
 # The three 0.2.3 entries -- the PKCS#1 v1.5 structured oracle and the two
 # C_AsyncGetID probes -- were removed on 2026-11-22. In the full-corpus runs
@@ -37,29 +39,9 @@
 # no longer fails), Camellia-CTR nonces (#92), the Montgomery import (#93),
 # the X9.31 oracle (#94) and the fixed-width RSA components (#95).
 
-# 0.3.2: the control leg of the 1-byte recovery oracle derives with
-# CKM_XOR_BASE_AND_DATA from a readable base, omitting the key type and the
-# length, then reads the child's CKA_VALUE to check it is one byte. The child
-# template does not say CKA_SENSITIVE, the token's default for a secret key
-# is TRUE, so the value is unavailable; the test counts that as a length of
-# -1 and fails where its sibling shapes skip. The child is one byte
-# (CKA_VALUE_LEN 1). mingulov/pkcs11-check#114. XOR is not offered in the
-# nist-approved-only build since #48.
-all-mechanisms  pkcs11_check/testcases/test_misc_kdf.py::TestByteRecoveryOracle::test_xor_short_default_1byte_recovery
-
-# 0.3.2, once the message functions advertised CKF_MESSAGE_SIGN (2.10.0):
-# TestRegistryMessageBlake2GenericSecret computes its known answer for
-# CKM_BLAKE2B_*_HMAC as keyed BLAKE2b, hashlib.blake2b(data, key=key), and
-# the _GENERAL forms as its first 8 bytes. test_blake2.py, in the same
-# release, computes the same mechanisms as HMAC over BLAKE2b,
-# hmac.new(key, data, blake2b), which the module passes, single-part and
-# multipart. One of the two is wrong, and not the module.
-# mingulov/pkcs11-check#120.
-all-mechanisms  pkcs11_check/testcases/test_mech_message.py::TestRegistryMessageBlake2GenericSecret::test_registry_message_blake2_generic_secret_sign[BLAKE2B_160_HMAC]
-all-mechanisms  pkcs11_check/testcases/test_mech_message.py::TestRegistryMessageBlake2GenericSecret::test_registry_message_blake2_generic_secret_sign[BLAKE2B_160_HMAC_GENERAL]
-all-mechanisms  pkcs11_check/testcases/test_mech_message.py::TestRegistryMessageBlake2GenericSecret::test_registry_message_blake2_generic_secret_sign[BLAKE2B_256_HMAC]
-all-mechanisms  pkcs11_check/testcases/test_mech_message.py::TestRegistryMessageBlake2GenericSecret::test_registry_message_blake2_generic_secret_sign[BLAKE2B_256_HMAC_GENERAL]
-all-mechanisms  pkcs11_check/testcases/test_mech_message.py::TestRegistryMessageBlake2GenericSecret::test_registry_message_blake2_generic_secret_sign[BLAKE2B_384_HMAC]
-all-mechanisms  pkcs11_check/testcases/test_mech_message.py::TestRegistryMessageBlake2GenericSecret::test_registry_message_blake2_generic_secret_sign[BLAKE2B_384_HMAC_GENERAL]
-all-mechanisms  pkcs11_check/testcases/test_mech_message.py::TestRegistryMessageBlake2GenericSecret::test_registry_message_blake2_generic_secret_sign[BLAKE2B_512_HMAC]
-all-mechanisms  pkcs11_check/testcases/test_mech_message.py::TestRegistryMessageBlake2GenericSecret::test_registry_message_blake2_generic_secret_sign[BLAKE2B_512_HMAC_GENERAL]
+# Removed with the move to 0.3.5, fixed upstream and passing in the
+# all-mechanisms profile: the 1-byte XOR recovery oracle, which now measures
+# the child without reading a sensitive value (#114), and the message-path
+# BLAKE2B_*_HMAC known answer, now HMAC over BLAKE2b as test_blake2.py
+# computes it (#120). The eight matching verify tests, xfailed under 0.3.2,
+# pass too. No failure is left to list.

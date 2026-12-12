@@ -192,7 +192,18 @@ jobs:
           # so the nested pValue pointers are that pattern, and the module
           # writes through them (mingulov/pkcs11-check#113). Crashes are not
           # gated; the report shows them.
-          /opt/p11check/bin/pip install --quiet 'pkcs11-check==0.3.2' 'pytest<9.2'
+          #
+          # 0.3.2 -> 0.3.5 on 2026-12-05, the same way, OpenSSL 3.5.10:
+          #
+          #   nist  passed 63312 · fail 0 · crash 0
+          #   all   passed 85065 · fail 0 · crash 0
+          #
+          # #113, #114 and #120 are fixed upstream: the two files no longer
+          # crash and their tests pass, and the nine known failures are
+          # removed. The four scalar attribute tests of #121 now run and
+          # pass. test_cancel_after_digest_init_subprocess is split in two
+          # (0.3.5's node-id-renames.json); both legs skip, as it did.
+          /opt/p11check/bin/pip install --quiet 'pkcs11-check==0.3.5' 'pytest<9.2'
           ln -sf /opt/p11check/bin/pkcs11-check /usr/local/bin/pkcs11-check
           ln -sf /opt/p11check/bin/pkcs11-check-report /usr/local/bin/pkcs11-check-report
           pkcs11-check version
@@ -210,7 +221,7 @@ jobs:
         uses: actions/cache@v6
         with:
           path: /root/.local/share/pkcs11-check/data
-          key: p11check-data-0.3.2
+          key: p11check-data-0.3.5
 
       - name: Fetch third-party vectors
         if: env.FULL_CORPUS == '1'
@@ -347,7 +358,7 @@ jobs:
           apt-get install -y -qq opensc python3-pip python3-venv
           python3 -m venv /opt/p11check
           # Same pins as the job above; see the note there before changing them.
-          /opt/p11check/bin/pip install --quiet 'pkcs11-check==0.3.2' 'pytest<9.2'
+          /opt/p11check/bin/pip install --quiet 'pkcs11-check==0.3.5' 'pytest<9.2'
           ln -sf /opt/p11check/bin/pkcs11-check /usr/local/bin/pkcs11-check
           ln -sf /opt/p11check/bin/pkcs11-check-report /usr/local/bin/pkcs11-check-report
           pkcs11-check version
@@ -357,7 +368,7 @@ jobs:
         uses: actions/cache@v6
         with:
           path: /root/.local/share/pkcs11-check/data
-          key: p11check-data-0.3.2
+          key: p11check-data-0.3.5
 
       - name: Fetch third-party vectors
         if: env.FULL_CORPUS == '1'
