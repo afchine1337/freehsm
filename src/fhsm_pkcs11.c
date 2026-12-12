@@ -1645,6 +1645,47 @@ static int fhsm_ecm_available(void) {
     return ok;
 }
 
+/* Can the providers loaded in this process sign Ed25519ctx?
+ *
+ * The X25519 question again, for an EdDSA variant. A signed module loads only
+ * the FIPS provider, and OpenSSL's FIPS provider has no Ed25519ctx, which
+ * FIPS 186-5 does not approve. The CK_EDDSA_PARAMS work for 2.11.0 refused
+ * Ed25519ctx in the strict profile and in strict mode only, so a signed
+ * all-mechanisms module accepted it at C_SignInit and failed C_Sign with
+ * CKR_FUNCTION_FAILED: the FIPS-provider job of the CI, 2026-12-12, the first
+ * time tests/test_eddsa_variants ran signed. Local tests run under the
+ * integrity bypass, on the default provider, and sign it.
+ *
+ * Asked once, by signing one byte with a throwaway key: what refuses the
+ * variant is the provider, and only an operation tells. Bracketed like
+ * fhsm_ecm_available. */
+static int fhsm_ed25519ctx_available(void) {
+    static int cached = -1;
+    if (cached >= 0) return cached;
+    int ok = 0;
+    ERR_set_mark();
+    EVP_PKEY *pk = EVP_PKEY_Q_keygen(NULL, NULL, "ED25519");
+    EVP_MD_CTX *md = EVP_MD_CTX_new();
+    EVP_PKEY_CTX *pc = NULL;
+    if (pk && md && EVP_DigestSignInit_ex(md, &pc, NULL, NULL, NULL, pk, NULL) == 1) {
+        unsigned char c = 'x', sig[64];
+        size_t sl = sizeof sig;
+        OSSL_PARAM p[3];
+        p[0] = OSSL_PARAM_construct_utf8_string(OSSL_SIGNATURE_PARAM_INSTANCE,
+                                                (char *)"Ed25519ctx", 0);
+        p[1] = OSSL_PARAM_construct_octet_string(OSSL_SIGNATURE_PARAM_CONTEXT_STRING,
+                                                 &c, 1);
+        p[2] = OSSL_PARAM_construct_end();
+        ok = EVP_PKEY_CTX_set_params(pc, p) == 1
+             && EVP_DigestSign(md, sig, &sl, &c, 1) == 1;
+    }
+    EVP_MD_CTX_free(md);
+    EVP_PKEY_free(pk);
+    ERR_pop_to_mark();
+    cached = ok;
+    return ok;
+}
+
 /* Can the providers loaded in this process compute this digest?
  *
  * The X25519 question again, for digests. A signed all-mechanisms module
@@ -15589,7 +15630,10 @@ static fhsm_rv_t op_init(fhsm_op_t *op, CK_SESSION_HANDLE hSession,
      *     the profile defines.
      *   - Ed25519ctx where NIST's rules apply: FIPS 186-5 §7 approves
      *     Ed25519, Ed448 with a context, and the two prehashed variants, not
-     *     Ed25519ctx. */
+     *     Ed25519ctx.
+     *   - Ed25519ctx where the loaded providers cannot compute it, which is
+     *     every signed module: it loads only the FIPS provider, which has no
+     *     Ed25519ctx, in either profile (fhsm_ed25519ctx_available). */
     if (op->mechanism == 0x00001057UL /* CKM_EDDSA */ && pMechanism->pParameter) {
         struct fhsm_ck_eddsa_params {
             unsigned char phFlag;
@@ -15618,7 +15662,8 @@ static fhsm_rv_t op_init(fhsm_op_t *op, CK_SESSION_HANDLE hSession,
             }
         }
         if (is_ed25519 && !ed.phFlag
-            && (ed.ulContextDataLen == 0 || fhsm_build_fips_strict || fhsm_mode_is_fips()))
+            && (ed.ulContextDataLen == 0 || fhsm_build_fips_strict || fhsm_mode_is_fips()
+                || !fhsm_ed25519ctx_available()))
             return FHSM_RV_MECHANISM_PARAM_INVALID;
         op->ed_params = 1;
         op->ed_ph = ed.phFlag != 0;

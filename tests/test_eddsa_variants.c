@@ -18,7 +18,10 @@
  * What is asserted (permissive mode):
  *   (1) Ed25519ctx, §7.2 "foo": the RFC signature; it verifies; with the
  *       context "bar", or with no parameters, it does not
- *       (in the nist-approved-only build Ed25519ctx is refused, as in (7))
+ *       (in the nist-approved-only build Ed25519ctx is refused, as in (7),
+ *       and in a signed module of either build: it loads only the FIPS
+ *       provider, which has no Ed25519ctx -- scripts/run_fips_tests.sh runs
+ *       this program signed, without FHSM_INTEGRITY_ALLOW_UNSIGNED)
  *   (2) Ed25519ph, §7.3: the RFC signature; it verifies; as pure Ed25519 it
  *       does not
  *   (3) Ed448, context "foo", §7.4: the RFC signature; it verifies; with no
@@ -247,8 +250,11 @@ static int permissive(void) {
     char what[128];
 
     /* (1) */
-    if (FHSM_BUILD_FIPS_STRICT) {
-        printf("  nist-approved-only build: Ed25519ctx follows NIST's rules\n");
+    const int signed_module = getenv("FHSM_INTEGRITY_ALLOW_UNSIGNED") == NULL;
+    if (FHSM_BUILD_FIPS_STRICT || signed_module) {
+        printf("  %s\n", FHSM_BUILD_FIPS_STRICT
+               ? "nist-approved-only build: Ed25519ctx follows NIST's rules"
+               : "signed module: the FIPS provider has no Ed25519ctx");
         if (import(&V25519CTX, &pub, &priv)) {
             CK_EDDSA_PARAMS p = { 0, 3, (CK_BYTE *)"foo" };
             CK_MECHANISM m = { CKM_EDDSA, &p, sizeof p };

@@ -30,7 +30,11 @@ project adheres to [Semantic Versioning](https://semver.org/).
   refused with `CKR_MECHANISM_PARAM_INVALID`, and pkcs11-provider's CI ran
   FreeHSM with `SUPPORT_EDDSA_PARAMS=0`. Ed25519ctx is refused where NIST's
   rules apply (the `nist-approved-only` profile and `FHSM_MODE=strict`):
-  FIPS 186-5 does not approve it. Ed25519ctx over an empty context stays
+  FIPS 186-5 does not approve it. It is also refused, at `C_SignInit` and
+  `C_VerifyInit`, where the loaded providers cannot compute it: a signed
+  module loads only OpenSSL's FIPS provider, which has no Ed25519ctx, so the
+  variant needs the integrity bypass or an unsigned build on the default
+  provider. Ed25519ctx over an empty context stays
   refused, as RFC 8032 §5.1 advises; on Ed448 the empty block is still pure
   Ed448. `tests/test_eddsa_variants.c`, against RFC 8032 §7.2 to §7.5.
 
