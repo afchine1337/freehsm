@@ -484,6 +484,115 @@ jobs:
           path: suite.log
           retention-days: 14
 
+  # test-fips-provider, against OpenSSL 4's own FIPS provider: a signed module,
+  # scripts/run_fips_tests.sh, no integrity bypass. test-openssl-4 above runs
+  # the default provider only, so without this the production configuration
+  # on 4.x would go unobserved. First run by hand on 2026-12-13: 160 of 160
+  # in both profiles. Its own OpenSSL build and cache key (enable-fips), so
+  # test-openssl-4 is left as it is. OpenSSL 3.5 stays the release target.
+  test-openssl-4-fips:
+    runs-on: ubuntu-latest
+    needs: lint
+    timeout-minutes: 60
+    strategy:
+      fail-fast: false
+      matrix:
+        profile: [nist-approved-only, all-mechanisms]
+    env:
+      OSSL_VERSION: 4.1.1
+      OSSL_SHA256: cb6a1080edd2f71fd0cf785d57df479fe67998aa166151f407cb50e50db8fc62
+      OSSL_PREFIX: /opt/openssl-4-fips
+      # Read by the Makefile (`?=`) and by run_fips_tests.sh, which sets the
+      # library path from it.
+      OPENSSL_PREFIX: /opt/openssl-4-fips
+      PROFILE: ${{ matrix.profile }}
+    container:
+      image: ghcr.io/${{ github.repository_owner }}/freehsm-c-build:debian13-20261006
+      options: --user root
+    steps:
+      - uses: actions/checkout@v7
+
+      - name: Cache OpenSSL ${{ env.OSSL_VERSION }} with its FIPS provider
+        id: ossl
+        uses: actions/cache@v6
+        with:
+          path: ${{ env.OSSL_PREFIX }}
+          key: openssl-${{ env.OSSL_VERSION }}-fips-debian13-20261006
+
+      - name: Build OpenSSL ${{ env.OSSL_VERSION }} with enable-fips
+        if: steps.ossl.outputs.cache-hit != 'true'
+        run: |
+          set -euo pipefail
+          apt-get update -qq
+          apt-get install -y -qq curl perl ca-certificates
+          cd /tmp
+          curl -fsSLO "https://github.com/openssl/openssl/releases/download/openssl-${OSSL_VERSION}/openssl-${OSSL_VERSION}.tar.gz"
+          echo "${OSSL_SHA256}  openssl-${OSSL_VERSION}.tar.gz" | sha256sum -c
+          tar xzf "openssl-${OSSL_VERSION}.tar.gz"
+          cd "openssl-${OSSL_VERSION}"
+          ./Configure --prefix="${OSSL_PREFIX}" --libdir=lib64 enable-fips shared no-docs
+          make -j"$(nproc)" >/dev/null
+          make install_sw install_fips >/dev/null
+
+      # The same configuration scripts/ci_install_openssl_fips.sh gives the
+      # Debian OpenSSL in test-fips-provider: the FIPS provider and the default
+      # one activated, fipsmodule.cnf included once. OPENSSLDIR is
+      # $OSSL_PREFIX/ssl, which install_sw leaves without an openssl.cnf.
+      # fipsinstall runs every time: it is cheap, and the MAC it writes is then
+      # always that of the fips.so in this prefix.
+      - name: Install the FIPS provider's configuration
+        run: |
+          set -euo pipefail
+          export LD_LIBRARY_PATH="${OSSL_PREFIX}/lib64"
+          OSSL="${OSSL_PREFIX}/bin/openssl"
+          SSLDIR="${OSSL_PREFIX}/ssl"
+          FIPSSO="${OSSL_PREFIX}/lib64/ossl-modules/fips.so"
+          [ -f "$FIPSSO" ] || { echo "::error::no $FIPSSO"; exit 1; }
+          mkdir -p "$SSLDIR"
+          rm -f "$SSLDIR/fipsmodule.cnf"
+          OPENSSL_CONF=/dev/null "$OSSL" fipsinstall -out "$SSLDIR/fipsmodule.cnf" -module "$FIPSSO"
+          printf '%s\n' \
+            'openssl_conf = openssl_init' \
+            '' \
+            '[openssl_init]' \
+            'providers = provider_sect' \
+            '' \
+            '[provider_sect]' \
+            'fips = fips_sect' \
+            'default = default_sect' \
+            '' \
+            '[default_sect]' \
+            'activate = 1' \
+            '' \
+            ".include $SSLDIR/fipsmodule.cnf" > "$SSLDIR/openssl.cnf"
+          "$OSSL" version -a | grep -E '^(OpenSSL|OPENSSLDIR|MODULESDIR)'
+          "$OSSL" list -providers | tee /dev/stderr | grep -A3 -i 'fips' | grep -qi 'status: active' \
+            || { echo "::error::the FIPS provider does not load from $SSLDIR/openssl.cnf"; exit 1; }
+
+      - name: Generate, build, sign, build the tests (${{ matrix.profile }})
+        run: |
+          set -o pipefail
+          rm -f src/gen/.profile.stamp
+          make generate
+          make
+          make test-bins
+          # Last: anything that relinked libfreehsm.so would drop the digest.
+          make integrity
+
+      - name: The suite against OpenSSL ${{ env.OSSL_VERSION }}'s FIPS provider
+        run: |
+          set -o pipefail
+          export PATH="${OSSL_PREFIX}/bin:${PATH}"
+          bash scripts/run_fips_tests.sh 2>&1 | tee fips-tests.log
+
+      - name: Upload log
+        if: always()
+        uses: actions/upload-artifact@v7
+        with:
+          name: fips-tests-openssl-4-${{ matrix.profile }}
+          path: fips-tests.log
+          retention-days: 30
+
   # The concurrency tests under ThreadSanitizer (#111-prep). They also run in
   # the plain suite, where they check results; only here do they see a race
   # that happens to give the right answer. Not the whole suite under TSan --
