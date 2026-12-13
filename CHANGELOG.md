@@ -64,8 +64,12 @@ project adheres to [Semantic Versioning](https://semver.org/).
   `make tests` ran `test_conf` and `test_integrity` without the library
   path of `OPENSSL_PREFIX`, so with an OpenSSL outside the system's they
   could not start. Both profiles pass against 4.1.1, and a CI job,
-  `test-openssl-4`, builds and tests against it. OpenSSL 3.5 is still the
-  release target.
+  `test-openssl-4`, builds and tests against it. A signed module passes
+  `scripts/run_fips_tests.sh` against 4.1.1's own FIPS provider too, in
+  both profiles (by hand). That script took `OPENSSL_PREFIX` from the
+  Makefile only, so a build made with it exported ran against another
+  libcrypto, or none; the environment now wins, as in the Makefile.
+  OpenSSL 3.5 is still the release target.
 * **Builds with GCC 16.** GCC 16 reports a variable that is only
   incremented as set but not used, and `-Werror` turned the CAVP SHA-256
   loop's `vec_idx` counter, never read, into a build failure.

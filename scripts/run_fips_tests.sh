@@ -78,7 +78,13 @@ unset OPENSSL_CONF
 # The Makefile runs every test under $(TEST_LD), which REPLACES the caller's
 # LD_LIBRARY_PATH so the tests resolve the OpenSSL they were built against.
 # Do the same here rather than hope the system one matches.
-OSSL_PREFIX=$(sed -n 's/^OPENSSL_PREFIX[[:space:]]*[?:]\?=[[:space:]]*//p' Makefile | head -1)
+#
+# The Makefile's `OPENSSL_PREFIX ?=` gives way to the environment, so a build
+# made with OPENSSL_PREFIX exported was linked against that prefix. Reading
+# only the Makefile's default here would run those binaries against another
+# libcrypto, or none: found on 2026-12-13, preparing the first run against
+# OpenSSL 4.1.1's FIPS provider. The environment wins here too.
+OSSL_PREFIX=${OPENSSL_PREFIX:-$(sed -n 's/^OPENSSL_PREFIX[[:space:]]*[?:]\?=[[:space:]]*//p' Makefile | head -1)}
 export LD_LIBRARY_PATH=".${OSSL_PREFIX:+:$OSSL_PREFIX/lib64:$OSSL_PREFIX/lib}"
 TEST_LD_ENV=""   # exported above; kept as a seam if that ever needs to differ
 
