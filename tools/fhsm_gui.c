@@ -4122,7 +4122,7 @@ static GtkWidget *cert_tab(void) {
     A.cert_page = page;
     GtkWidget *s = gtk_scrolled_window_new();
     gtk_scrolled_window_set_child(GTK_SCROLLED_WINDOW(s), page);
-    gtk_scrolled_window_set_policy(GTK_SCROLLED_WINDOW(s), GTK_POLICY_NEVER, GTK_POLICY_AUTOMATIC);
+    gtk_scrolled_window_set_policy(GTK_SCROLLED_WINDOW(s), GTK_POLICY_AUTOMATIC, GTK_POLICY_AUTOMATIC);
     return s;
 }
 
@@ -4221,7 +4221,7 @@ static GtkWidget *revocation_tab(void) {
 
     GtkWidget *s = gtk_scrolled_window_new();
     gtk_scrolled_window_set_child(GTK_SCROLLED_WINDOW(s), page);
-    gtk_scrolled_window_set_policy(GTK_SCROLLED_WINDOW(s), GTK_POLICY_NEVER, GTK_POLICY_AUTOMATIC);
+    gtk_scrolled_window_set_policy(GTK_SCROLLED_WINDOW(s), GTK_POLICY_AUTOMATIC, GTK_POLICY_AUTOMATIC);
     return s;
 }
 
@@ -4360,7 +4360,7 @@ static GtkWidget *encryption_tab(void) {
 
     GtkWidget *sw = gtk_scrolled_window_new();
     gtk_scrolled_window_set_child(GTK_SCROLLED_WINDOW(sw), page);
-    gtk_scrolled_window_set_policy(GTK_SCROLLED_WINDOW(sw), GTK_POLICY_NEVER, GTK_POLICY_AUTOMATIC);
+    gtk_scrolled_window_set_policy(GTK_SCROLLED_WINDOW(sw), GTK_POLICY_AUTOMATIC, GTK_POLICY_AUTOMATIC);
     return sw;
 }
 
@@ -4416,14 +4416,14 @@ static GtkWidget *signing_tab(void) {
 
     GtkWidget *s = gtk_scrolled_window_new();
     gtk_scrolled_window_set_child(GTK_SCROLLED_WINDOW(s), page);
-    gtk_scrolled_window_set_policy(GTK_SCROLLED_WINDOW(s), GTK_POLICY_NEVER, GTK_POLICY_AUTOMATIC);
+    gtk_scrolled_window_set_policy(GTK_SCROLLED_WINDOW(s), GTK_POLICY_AUTOMATIC, GTK_POLICY_AUTOMATIC);
     return s;
 }
 
 static GtkWidget *scrolled_page(GtkWidget *page) {
     GtkWidget *s = gtk_scrolled_window_new();
     gtk_scrolled_window_set_child(GTK_SCROLLED_WINDOW(s), page);
-    gtk_scrolled_window_set_policy(GTK_SCROLLED_WINDOW(s), GTK_POLICY_NEVER, GTK_POLICY_AUTOMATIC);
+    gtk_scrolled_window_set_policy(GTK_SCROLLED_WINDOW(s), GTK_POLICY_AUTOMATIC, GTK_POLICY_AUTOMATIC);
     return s;
 }
 
@@ -5017,7 +5017,7 @@ static void activate(GtkApplication *app, gpointer ud) {
      * cuts the tab off. */
     GtkWidget *token_page = gtk_scrolled_window_new();
     gtk_scrolled_window_set_child(GTK_SCROLLED_WINDOW(token_page), left);
-    gtk_scrolled_window_set_policy(GTK_SCROLLED_WINDOW(token_page), GTK_POLICY_NEVER, GTK_POLICY_AUTOMATIC);
+    gtk_scrolled_window_set_policy(GTK_SCROLLED_WINDOW(token_page), GTK_POLICY_AUTOMATIC, GTK_POLICY_AUTOMATIC);
     A.page_x_module = x_module_tab();
     gtk_notebook_append_page(GTK_NOTEBOOK(tabs), A.page_x_module, gtk_label_new("Module"));
     A.page_x_sessions = x_sessions_tab();
@@ -5076,6 +5076,11 @@ static void activate(GtkApplication *app, gpointer ud) {
     gtk_box_append(GTK_BOX(right), note);
     gtk_paned_set_end_child(GTK_PANED(paned), right);
     gtk_paned_set_position(GTK_PANED(paned), 540);
+    /* Never narrower than the tabs ask: a pane shrunk below its minimum is
+     * shown by its right-hand side, its left -- where the labels are -- cut
+     * off. The tabs scroll sideways instead (GTK_POLICY_AUTOMATIC above), so
+     * what they ask is small. */
+    gtk_paned_set_shrink_start_child(GTK_PANED(paned), FALSE);
 
     /* Status. */
     A.status = gtk_label_new("Load a PKCS#11 module to begin.");
