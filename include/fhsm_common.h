@@ -193,7 +193,7 @@ typedef uint32_t fhsm_rv_t;
 #define FHSM_RV_OK                          0x00000000u
 #define FHSM_RV_CANCEL                      0x00000001u
 #define FHSM_RV_HOST_MEMORY                 0x00000002u
-#define FHSM_RV_DEVICE_MEMORY               0x00000131u  /* CKR_DEVICE_MEMORY : token storage full */
+#define FHSM_RV_DEVICE_MEMORY               0x00000031u  /* CKR_DEVICE_MEMORY : token storage full */
 #define FHSM_RV_DEVICE_ERROR                0x00000030u  /* CKR_DEVICE_ERROR : token hardware fault (#109) */
 /* CKR_PIN_LEN_RANGE. A PIN outside the advertised bounds is a value the user
  * can correct, not a caller bug; reporting it as CKR_ARGUMENTS_BAD told

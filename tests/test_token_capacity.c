@@ -207,7 +207,7 @@ static int run_cert_roundtrip(const char *path) {
 /* --- #125 I1 : store-full must return CKR_DEVICE_MEMORY, not
  * CKR_HOST_MEMORY. Fill to FHSM_MAX_OBJECTS then assert the next add is
  * rejected with the token-storage code. */
-#define FHSM_RV_DEVICE_MEMORY_ 0x00000131u
+#define FHSM_RV_DEVICE_MEMORY_ 0x00000031u
 static int run_store_full(const char *path) {
     fhsm_token_t *t = NULL; fhsm_rv_t rv; unlink(path);
     rv = fhsm_token_init(path, SO_PIN, "full-test", &t);
@@ -224,7 +224,7 @@ static int run_store_full(const char *path) {
     }
     rv = fhsm_token_object_add(t, 0x4u, 0x1Fu, "overflow", key, sizeof key, NULL, 0, 0x1, &h);
     if (rv != FHSM_RV_DEVICE_MEMORY_) {
-        fprintf(stderr, "FAIL: store-full add -> 0x%08x (want CKR_DEVICE_MEMORY 0x131)\n", (unsigned)rv);
+        fprintf(stderr, "FAIL: store-full add -> 0x%08x (want CKR_DEVICE_MEMORY 0x31)\n", (unsigned)rv);
         return 1;
     }
     fhsm_token_logout(t); fhsm_token_close(t); unlink(path);
