@@ -545,11 +545,21 @@ check-profile:
 # a bare `make service-guards` put the tree back to nist-approved-only. Three
 # service scripts refused with the right diagnosis, and a 45-minute corpus run
 # was started against the wrong profile before the stamp was read.
+#
+# The stamp is written BEFORE the generator runs, and only when it changes.
+# Written after, as it was until 2026-12-14, it was always newer than the
+# files it describes, so every make found them out of date and regenerated
+# them, which rewrote the stamp, and so on: each invocation ran the generator
+# and recompiled whatever includes the generated header. If the generator
+# fails, the stamp names a profile the files do not have; check-profile
+# catches that, and the next make, seeing the stamp newer, regenerates.
 .PHONY: generate
 generate:
-	python3 scripts/gen_p11_thunks.py --profile=$(PROFILE_CANON)
 	@mkdir -p $(dir $(PROFILE_STAMP))
-	@printf '%s' '$(PROFILE_CANON)' > $(PROFILE_STAMP)
+	@if [ "$$(cat $(PROFILE_STAMP) 2>/dev/null)" != "$(PROFILE_CANON)" ]; then \
+	    printf '%s' '$(PROFILE_CANON)' > $(PROFILE_STAMP); \
+	fi
+	python3 scripts/gen_p11_thunks.py --profile=$(PROFILE_CANON)
 	@echo "[freehsm] generated for $(PROFILE_CANON), stamp written"
 
 # Generated artifacts depend on the script (so editing it triggers a re-gen)
@@ -578,7 +588,18 @@ $(LIB): $(LIB_OBJ) | check-profile
 
 $(OBJDIR)/%.o: %.c
 	@mkdir -p $(dir $@)
-	$(CC) $(CFLAGS) -c -o $@ $<
+	$(CC) $(CFLAGS) $(DEPFLAGS) -c -o $@ $<
+
+# Objects depend on the headers they include, not only on their source.
+# Without this, a change to a header alone rebuilt nothing: after a merge that
+# changed FHSM_RV_DEVICE_MEMORY in include/fhsm_common.h, the objects kept the
+# old value, while test_token_capacity, compiled from its own changed source,
+# expected the new one and failed. CI never saw it -- it builds from a fresh
+# clone. The compiler writes each object's header list beside it as a .d file;
+# -MP adds an empty rule per header, so a header that is removed or renamed
+# does not stop the build. The files live under OBJDIR and go with `clean`.
+DEPFLAGS = -MMD -MP
+-include $(shell find $(OBJDIR) -name '*.d' 2>/dev/null)
 
 # ---------------------------------------------------------------------------
 # Tests
@@ -776,7 +797,7 @@ tests/tpm_hw_probe: tests/tpm_hw_probe.c $(LIB_OBJ)
 # environment variable the module always reads.
 $(OBJDIR)/tests/fhsm_tpm_testhooks.o: src/fhsm_tpm.c
 	@mkdir -p $(dir $@)
-	$(CC) $(CFLAGS) -DFHSM_TPM_TEST_HOOKS -c -o $@ $<
+	$(CC) $(CFLAGS) $(DEPFLAGS) -DFHSM_TPM_TEST_HOOKS -c -o $@ $<
 
 tests/test_tpm: tests/test_tpm.c $(OBJDIR)/tests/fhsm_tpm_testhooks.o $(LIB_OBJ)
 	$(CC) $(CFLAGS) -o $@ $< $(OBJDIR)/tests/fhsm_tpm_testhooks.o \
