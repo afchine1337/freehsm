@@ -2906,13 +2906,13 @@ int pkiops_attr_read_all(pkiops_handle session, pkiops_handle object, int secret
                          struct pkiops_attrval **out, size_t *n, struct p11_err *e) {
     *out = NULL; *n = 0;
     /* The class first: whether a value is a key's secret depends on it. */
-    unsigned long cls_type = 0;
-    struct pkiops_attrval *cls = NULL;
-    if (pkiops_attr_read(session, object, &cls_type, 1, &cls, e)) return e->code;
+    struct pkiops_attrval cls = { 0 };          /* type 0: CKA_CLASS */
+    if (read_one((CK_SESSION_HANDLE)session, (CK_OBJECT_HANDLE)object, &cls, e)) return e->code;
     unsigned long cls_v = ~0UL;
-    if (cls[0].rv == CKR_OK && cls[0].len == sizeof(unsigned long))
-        memcpy(&cls_v, cls[0].value, sizeof cls_v);
-    pkiops_attrvals_free(cls, 1);
+    if (cls.rv == CKR_OK && cls.len == sizeof cls_v && cls.value)
+        memcpy(&cls_v, cls.value, sizeof cls_v);
+    free(cls.value);
+    free(cls.text);
     int is_key = cls_v == CKO_PRIVATE_KEY || cls_v == CKO_SECRET_KEY;
 
     size_t total = 0;
