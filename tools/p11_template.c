@@ -109,7 +109,7 @@ struct perr { char *msg; size_t cap; int line; };
 __attribute__((format(printf, 2, 3)))
 #endif
 static int fail(struct perr *pe, const char *fmt, ...) {
-    int w = snprintf(pe->msg, pe->cap, "line %d: ", pe->line);
+    int w = pe->line ? snprintf(pe->msg, pe->cap, "line %d: ", pe->line) : 0;
     if (w < 0 || (size_t)w >= pe->cap) return -1;
     va_list ap;
     va_start(ap, fmt);
@@ -290,6 +290,33 @@ static int parse_value(unsigned long type, char *v, struct buf *b, struct perr *
         if (*v == '"') return parse_quoted(v, b, pe);
         return parse_hex(v, b, pe);
     }
+}
+
+/* --- bytes alone ---------------------------------------------------------- */
+
+int p11_bytes_parse(const char *text, unsigned char **out, size_t *len,
+                    char *err, size_t cap) {
+    struct perr pe = { err, cap, 0 };
+    *out = NULL; *len = 0;
+    if (cap) err[0] = '\0';
+    if (!text) return 0;
+    size_t tl = strlen(text);
+    char *copy = malloc(tl + 1);
+    if (!copy) { snprintf(err, cap, "out of memory"); return -1; }
+    memcpy(copy, text, tl + 1);
+    char *v = trim(copy);
+    struct buf b = { 0 };
+    int rc = parse_value(0x011UL /* CKA_VALUE: bytes */, v, &b, &pe);
+    if (!rc && b.oom) rc = fail(&pe, "out of memory");
+    if (!rc && b.n) {
+        *out = malloc(b.n);
+        if (!*out) rc = fail(&pe, "out of memory");
+        else { memcpy(*out, b.p, b.n); *len = b.n; }
+    }
+    buf_drop(&b);
+    OPENSSL_cleanse(copy, tl);
+    free(copy);
+    return rc;
 }
 
 /* --- templates ----------------------------------------------------------- */

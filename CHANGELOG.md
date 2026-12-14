@@ -36,6 +36,21 @@ project adheres to [Semantic Versioning](https://semver.org/).
   `C_SetAttributeValue` are optional to the loader. The call log names a
   template's attribute types, never its values.
   `tests/test_pkiops_objects_x.c`.
+* **`fhsm-gui` expert mode, stage 3: operations.** An **Operations** tab:
+  digest, encrypt, decrypt, sign and verify, single-part or through
+  `..Update` and `..Final`; sign and verify with recovery; wrap, unwrap and
+  derive a key; generate a key or a key pair from templates; random bytes.
+  The mechanism's parameter is typed as text, one field per line, and built
+  in the standard's structure: `CK_GCM_PARAMS`, `CK_CCM_PARAMS`,
+  `CK_AES_CTR_PARAMS`, ChaCha20-Poly1305, `CK_RSA_PKCS_PSS_PARAMS`,
+  `CK_RSA_PKCS_OAEP_PARAMS`, `CK_ECDH1_DERIVE_PARAMS`, `CK_EDDSA_PARAMS`,
+  `CK_SIGN_ADDITIONAL_CONTEXT`, `CK_HKDF_PARAMS`, the MAC length, an IV; or
+  `raw = ...`, any bytes. What comes out is shown in hex and can be saved.
+  `tools/p11_mech.{c,h}` (`tests/test_p11_mech.c`, layouts field by field,
+  no module); fifteen more optional functions in the tools' loader, compared
+  with `dlsym` by `tests/test_p11_loader.c`; `tests/test_pkiops_ops_x.c`,
+  against SHA-256, SP 800-38A, the GCM specification's test case 4, RFC 4231
+  and RFC 3394. The call log gives byte counts, never the bytes.
 * **The ANSI X9.63 KDFs in `CKM_ECDH1_DERIVE`** (PKCS#11 v3.2 §6.3.16):
   `CKD_SHA1_KDF`, `CKD_SHA224_KDF` to `CKD_SHA512_KDF` and `CKD_SHA3_224_KDF`
   to `CKD_SHA3_512_KDF`, with or without shared data, for

@@ -153,7 +153,7 @@ The CA set on the CA tab is not remembered between runs.
 ## Expert mode
 
 The plan and its stages are in
-[`fhsm-gui-expert-plan.md`](fhsm-gui-expert-plan.md); stages 1 and 2 are built.
+[`fhsm-gui-expert-plan.md`](fhsm-gui-expert-plan.md); stages 1 to 3 are built.
 
 **Module.** *Read the module* calls `C_GetInfo`, then `C_GetSlotInfo` and
 `C_GetTokenInfo` for every slot, and shows every field: versions,
@@ -212,11 +212,70 @@ CRT coefficients — are read only when *Read secret values* is ticked, and
 then only if the module gives them: a key marked sensitive answers
 `CKR_ATTRIBUTE_SENSITIVE`, shown as such.
 
+**Operations.** On the same session: an operation, a mechanism, its
+parameter, and what the operation takes — a key by its handle (*Use the
+selected object* takes the Objects tab's), data, a signature, templates. The
+tab shows only the fields the operation uses.
+
+| Operation | Calls | Takes |
+|---|---|---|
+| Digest | `C_DigestInit`, `C_Digest` | data |
+| Encrypt, Decrypt | `C_EncryptInit`, `C_Encrypt` ... | key, data |
+| Sign, Verify | `C_SignInit`, `C_Sign` ... | key, data (and the signature) |
+| Sign, Verify with recovery | `C_SignRecoverInit`, `C_SignRecover` ... | key, data or signature |
+| Wrap a key | `C_WrapKey` | wrapping key, key to wrap |
+| Unwrap a key | `C_UnwrapKey` | unwrapping key, wrapped key, template |
+| Derive a key | `C_DeriveKey` | base key, template |
+| Generate a key, a key pair | `C_GenerateKey`, `C_GenerateKeyPair` | one template, or two |
+| Random bytes | `C_GenerateRandom` | a length |
+
+With a *part size* above 0, digest, encrypt, decrypt, sign and verify go
+through `..Update` with parts of that size, then `..Final`. Data and
+signatures are bytes typed as an attribute's: hex, `hex:...`, `"text"`,
+`file:/path`.
+
+The mechanism is a name — `CKM_AES_GCM`, or `AES_GCM` — or a number, and
+the line under it says which fields its parameter takes. The parameter is
+typed as a template is, one field per line:
+
+| Mechanisms | Parameter | Fields |
+|---|---|---|
+| `*_CBC`, `*_CBC_PAD`, `*_CTS`, `*_OFB`, `*_CFB*`, `CKM_AES_XTS` | the IV | `iv` |
+| `CKM_AES_KEY_WRAP`, `_PAD`, `_KWP` | the IV, or none | `iv` |
+| `CKM_AES_GCM`, `CKM_AES_GMAC` | `CK_GCM_PARAMS` | `iv`, `aad`, `tag_bits` (128), `iv_bits` |
+| `*_CCM` | `CK_CCM_PARAMS` | `nonce`, `aad`, `mac_len` (16), `data_len` (the data's) |
+| `*_CTR` | `CK_AES_CTR_PARAMS` | `cb`, `counter_bits` (128) |
+| `CKM_CHACHA20_POLY1305` | `CK_SALSA20_CHACHA20_POLY1305_PARAMS` | `nonce`, `aad` |
+| `*_PSS` | `CK_RSA_PKCS_PSS_PARAMS` | `hash`, `mgf`, `salt_len` |
+| `CKM_RSA_PKCS_OAEP` | `CK_RSA_PKCS_OAEP_PARAMS` | `hash`, `mgf`, `label` |
+| `CKM_ECDH1_DERIVE`, `_COFACTOR_DERIVE` | `CK_ECDH1_DERIVE_PARAMS` | `public`, `kdf` (`CKD_NULL`), `shared` |
+| `CKM_EDDSA` | `CK_EDDSA_PARAMS`, or none | `ph`, `context` |
+| ML-DSA, SLH-DSA | `CK_SIGN_ADDITIONAL_CONTEXT`, or none | `hedge`, `context` |
+| `CKM_HKDF_DERIVE`, `CKM_HKDF_DATA` | `CK_HKDF_PARAMS` | `prf`, `extract`, `expand`, `salt` or `salt_key`, `info` |
+| `*_GENERAL` | `CK_MAC_GENERAL_PARAMS` | `length` |
+
+For PSS and OAEP the hash is the mechanism's own (SHA-256 for the bare ones),
+the MGF is MGF1 with it, and PSS's salt is the hash's length; each can be
+typed. Constants go by name: `hash = CKM_SHA384`, `mgf = CKG_MGF1_SHA384`,
+`kdf = CKD_SHA256_KDF`, `hedge = CKH_DETERMINISTIC_REQUIRED`. ECDH's `public`
+is the peer's `CKA_EC_POINT`, which the Objects tab shows as `hex:...` ready
+to paste. EdDSA, ML-DSA and SLH-DSA send no parameter when no field is
+typed. And for any mechanism, `raw = ...` sends those bytes as the whole
+parameter: for a family the table does not list, or to see what the module
+does with a parameter that is wrong on purpose.
+
+What comes out is shown in hex — a decryption's too: expert mode shows what
+the module gives — with the parameter as it was sent, by lengths and
+constants; *Save output...* writes the bytes to a file. A verification says
+*valid*, or the module's `CKR_SIGNATURE_INVALID`. The call log gives byte
+counts, never the bytes.
+
 What expert mode does not do on the module's behalf: interpret, retry, or
 refuse. It asks once before every call that changes the token — `C_SetPIN`,
 `C_InitPIN`, `C_SetAttributeValue`, `C_CopyObject`, `C_CreateObject`,
-`C_DestroyObject` — and before `C_CloseAllSessions`, naming the call; the
-module's answer, refusal included, is the result.
+`C_DestroyObject`, and the operations that make a key — and before
+`C_CloseAllSessions`, naming the call; the module's answer, refusal
+included, is the result.
 
 Two things a person meets, and which are the standard's, not the window's:
 

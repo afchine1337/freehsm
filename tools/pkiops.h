@@ -532,4 +532,47 @@ int pkiops_copy(pkiops_handle session, pkiops_handle object, const struct p11_tm
 int pkiops_object_size(pkiops_handle session, pkiops_handle object, unsigned long *size,
                        struct p11_err *e);
 
+/* --- expert mode, stage 3: operations ---------------------------------------
+ *
+ * The mechanism and its parameter are tools/p11_mech's, as a person typed
+ * them; it is not const, because CK_CCM_PARAMS takes the data's length. Every
+ * output is malloc'd, NULL when empty; the caller frees it, and wipes it when
+ * it may be a secret (a decryption, an unwrapped key's bytes). The call log
+ * gives byte counts only. */
+#include "p11_mech.h"
+
+enum pkiops_xop {
+    PKIOPS_XOP_DIGEST,
+    PKIOPS_XOP_ENCRYPT,
+    PKIOPS_XOP_DECRYPT,
+    PKIOPS_XOP_SIGN,
+    PKIOPS_XOP_VERIFY,          /* `sig` is the signature; no output */
+    PKIOPS_XOP_SIGN_RECOVER,
+    PKIOPS_XOP_VERIFY_RECOVER   /* `sig` is the signature; the data comes out */
+};
+
+/* ..Init, then the single-part call (chunk 0) or ..Update with parts of
+ * `chunk` bytes and ..Final. The digest takes no key. A refusal fails with
+ * the call's name and its CKR_* -- C_Verify's CKR_SIGNATURE_INVALID among
+ * them. */
+int pkiops_x_crypt(pkiops_handle session, enum pkiops_xop op, struct p11_mech *m,
+                   pkiops_handle key, const uint8_t *in, size_t in_len,
+                   const uint8_t *sig, size_t sig_len, size_t chunk,
+                   uint8_t **out, size_t *out_len, struct p11_err *e);
+
+int pkiops_x_wrap(pkiops_handle session, struct p11_mech *m, pkiops_handle wrapping,
+                  pkiops_handle key, uint8_t **out, size_t *out_len, struct p11_err *e);
+int pkiops_x_unwrap(pkiops_handle session, struct p11_mech *m, pkiops_handle unwrapping,
+                    const uint8_t *wrapped, size_t len, const struct p11_tmpl *t,
+                    pkiops_handle *key, struct p11_err *e);
+int pkiops_x_derive(pkiops_handle session, struct p11_mech *m, pkiops_handle base,
+                    const struct p11_tmpl *t, pkiops_handle *key, struct p11_err *e);
+int pkiops_x_generate_key(pkiops_handle session, struct p11_mech *m, const struct p11_tmpl *t,
+                          pkiops_handle *key, struct p11_err *e);
+int pkiops_x_generate_pair(pkiops_handle session, struct p11_mech *m,
+                           const struct p11_tmpl *pub_t, const struct p11_tmpl *priv_t,
+                           pkiops_handle *pub, pkiops_handle *priv, struct p11_err *e);
+/* 1 byte to 1 MiB. */
+int pkiops_x_random(pkiops_handle session, size_t n, uint8_t **out, struct p11_err *e);
+
 #endif /* FHSM_TOOLS_PKIOPS_H */

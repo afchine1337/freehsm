@@ -5,7 +5,7 @@ SPDX-License-Identifier: Apache-2.0
 
 # `fhsm-gui`, expert mode — plan
 
-Status: stages 1 and 2 built, 2026-12-14, on `gui-expert-mode`; stages 3 and 4 proposed.
+Status: stages 1 to 3 built, 2026-12-14, on `gui-expert-mode`; stage 4 proposed.
 
 ## What is being asked
 
@@ -54,6 +54,10 @@ Tabs, in the order a person meets them:
    key, and data from hex or a file; then digest, encrypt, decrypt, sign,
    verify, sign-recover, wrap, unwrap, derive, generate a key or a key pair
    from a template, generate random bytes. Single-part or multi-part.
+   *Built* with the parameter typed as text, one field per line, rather than
+   a form per family: the families are many, and the text says exactly what
+   is sent -- and `raw = ...` sends anything, a malformed parameter on
+   purpose included.
 5. **Import and export** — a PKCS#12 file (key pair and certificate, under a
    label and CKA_ID chosen by the operator), a certificate, a public key;
    export of a certificate or public key as DER or PEM.
@@ -72,7 +76,16 @@ Tabs, in the order a person meets them:
    `pkiops_attr_set`, `pkiops_create`, `pkiops_copy`, `pkiops_object_size`
    (`tests/test_pkiops_objects_x.c`); the Objects tab.
 3. **Operations.** The mechanism-parameter builders, one family at a time,
-   each with a test against FreeHSM's known answers.
+   each with a test against FreeHSM's known answers. *Built:*
+   `tools/p11_mech.{c,h}`, thirteen families (IV, key wrap, GCM, CCM, CTR,
+   ChaCha20-Poly1305, PSS, OAEP, ECDH, EdDSA, ML-DSA and SLH-DSA context,
+   HKDF, MAC length) and `raw`, read back field by field by
+   `tests/test_p11_mech.c` through structures written again from the
+   standard; `pkiops_x_crypt`, `_wrap`, `_unwrap`, `_derive`,
+   `_generate_key`, `_generate_pair`, `_random`, and fifteen more optional
+   functions in the loader; `tests/test_pkiops_ops_x.c` against SHA-256,
+   SP 800-38A CBC and CTR, GCM test case 4, RFC 4231 and RFC 3394; the
+   Operations tab.
 4. **Import and export.**
 
 Each stage ends with `make tests` and `make gui-smoke` green in CI and this

@@ -46,6 +46,11 @@
  *  attribute of an object read one by one and shown decoded, a key's secret
  *  values only on request; C_SetAttributeValue, C_CopyObject,
  *  C_CreateObject, C_DestroyObject, C_GetObjectSize, each asked once.
+ *  Stage 3, the Operations tab: a mechanism and its parameter typed as text
+ *  (tools/p11_mech), a key by its handle, data as bytes; digest, encrypt,
+ *  decrypt, sign, verify, single-part or in parts, sign and verify with
+ *  recovery, wrap, unwrap, derive, generate a key or a key pair from
+ *  templates, random bytes. What comes out is shown in hex and can be saved.
  *
  *  Everything it does goes through tools/pkiops, the same operations the
  *  command-line tools call, so the window adds no second way of talking to
@@ -159,6 +164,12 @@ static struct {
     pkiops_handle *x_objs; size_t n_x_objs;
     char *x_last_find;              /* the template of the last search */
     int x_quiet;                    /* a row selected by the program, not a person */
+    /* Expert mode, stage 3: the Operations tab. Rows by XR_* bit. */
+    GtkWidget *page_x_ops, *x_op_box, *x_op_session, *x_op_drop, *x_op_mech, *x_op_help;
+    GtkWidget *x_op_params, *x_op_key, *x_op_key2, *x_op_data, *x_op_sig, *x_op_tmpl;
+    GtkWidget *x_op_tmpl2, *x_op_chunk, *x_op_rand, *x_op_result;
+    GtkWidget *x_op_lbl[10], *x_op_fld[10];
+    uint8_t *x_op_out; size_t x_op_out_len;     /* the last output, wiped when replaced */
 
     int loaded, logged_in, busy;
     int closing;                    /* the widgets are going: touch none */
@@ -279,6 +290,7 @@ static void update_sensitivity(void) {
     gtk_widget_set_sensitive(A.x_module_box,  !A.busy && A.loaded);
     gtk_widget_set_sensitive(A.x_sess_box,    !A.busy && A.loaded);
     gtk_widget_set_sensitive(A.x_obj_box,     !A.busy && A.loaded);
+    gtk_widget_set_sensitive(A.x_op_box,      !A.busy && A.loaded);
 }
 
 static void clear_list(GtkWidget *box) {
@@ -306,7 +318,7 @@ enum job_kind { J_LOAD, J_UNLOAD, J_SLOTS, J_LOGIN, J_KEYS, J_KEYGEN, J_LOGOUT,
                 J_X_MODULE, J_X_MECHS, J_X_REFRESH, J_X_OPEN, J_X_LOGIN, J_X_LOGOUT,
                 J_X_CLOSE, J_X_CLOSE_ALL, J_X_SET_PIN, J_X_INIT_PIN,
                 J_X_FIND, J_X_ATTRS, J_X_SIZE, J_X_SET_ATTR, J_X_COPY, J_X_CREATE,
-                J_X_DESTROY };
+                J_X_DESTROY, J_X_OP };
 
 struct job {
     enum job_kind kind;
@@ -362,6 +374,16 @@ struct job {
     pkiops_handle *found; size_t n_found;
     char **found_rows;              /* NULL when the search did not run */
     char *attr_text;                /* may hold a secret: wiped when freed */
+    /* expert mode, stage 3 (J_X_OP): the key is `object` */
+    int x_op;                       /* XO_* */
+    struct p11_mech mech;
+    pkiops_handle key2;             /* the key to wrap */
+    uint8_t *data, *sig;            /* typed: wiped when freed */
+    size_t data_len, sig_len;
+    struct p11_tmpl tmpl2;          /* the private key's template */
+    size_t chunk, rand_len;
+    uint8_t *xout; size_t xout_len; /* what came out: wiped when freed */
+    pkiops_handle new2;             /* the private key of a pair */
 };
 
 static void job_free(gpointer p) {
@@ -379,6 +401,11 @@ static void job_free(gpointer p) {
     g_strfreev(j->found_rows);
     if (j->attr_text) { OPENSSL_cleanse(j->attr_text, strlen(j->attr_text)); g_free(j->attr_text); }
     g_free(j->module);
+    p11_mech_free(&j->mech);
+    p11_tmpl_free(&j->tmpl2);
+    if (j->data) { OPENSSL_cleanse(j->data, j->data_len); free(j->data); }
+    if (j->sig)  { OPENSSL_cleanse(j->sig, j->sig_len); free(j->sig); }
+    if (j->xout) { OPENSSL_cleanse(j->xout, j->xout_len); free(j->xout); }
     g_free(j->label);
     g_free(j->subject);
     g_free(j->san);
@@ -1007,6 +1034,85 @@ static void x_after(struct job *j, pkiops_handle show) {
     if (show) x_attrs(j, show, &ignored);
 }
 
+/* --- expert mode, stage 3: operations ------------------------------------ */
+
+enum x_opk { XO_DIGEST, XO_ENCRYPT, XO_DECRYPT, XO_SIGN, XO_VERIFY, XO_SIGN_RECOVER,
+             XO_VERIFY_RECOVER, XO_WRAP, XO_UNWRAP, XO_DERIVE, XO_GENKEY, XO_GENPAIR,
+             XO_RANDOM, XO_COUNT };
+
+/* The Operations tab's rows, by bit. */
+enum { XR_MECH = 1 << 0, XR_PARAMS = 1 << 1, XR_KEY = 1 << 2, XR_KEY2 = 1 << 3,
+       XR_DATA = 1 << 4, XR_SIG = 1 << 5, XR_TMPL = 1 << 6, XR_TMPL2 = 1 << 7,
+       XR_CHUNK = 1 << 8, XR_RAND = 1 << 9 };
+#define XR_N 10
+
+static const struct x_opdef {
+    const char *menu, *call, *key, *data, *tmpl, *mech_hint;
+    unsigned rows;
+    int creates;                    /* makes an object: asked once */
+} XOPS[XO_COUNT] = {
+    { "Digest", "C_Digest", NULL, "Data", NULL, "CKM_SHA256",
+      XR_MECH | XR_PARAMS | XR_DATA | XR_CHUNK, 0 },
+    { "Encrypt", "C_Encrypt", "Key", "Data", NULL, "CKM_AES_GCM",
+      XR_MECH | XR_PARAMS | XR_KEY | XR_DATA | XR_CHUNK, 0 },
+    { "Decrypt", "C_Decrypt", "Key", "Ciphertext", NULL, "CKM_AES_GCM",
+      XR_MECH | XR_PARAMS | XR_KEY | XR_DATA | XR_CHUNK, 0 },
+    { "Sign", "C_Sign", "Signing key", "Data", NULL, "CKM_ECDSA_SHA256",
+      XR_MECH | XR_PARAMS | XR_KEY | XR_DATA | XR_CHUNK, 0 },
+    { "Verify", "C_Verify", "Verification key", "Data", NULL, "CKM_ECDSA_SHA256",
+      XR_MECH | XR_PARAMS | XR_KEY | XR_DATA | XR_SIG | XR_CHUNK, 0 },
+    { "Sign with recovery", "C_SignRecover", "Private key", "Data", NULL, "CKM_RSA_PKCS",
+      XR_MECH | XR_PARAMS | XR_KEY | XR_DATA, 0 },
+    { "Verify with recovery", "C_VerifyRecover", "Public key", NULL, NULL, "CKM_RSA_PKCS",
+      XR_MECH | XR_PARAMS | XR_KEY | XR_SIG, 0 },
+    { "Wrap a key", "C_WrapKey", "Wrapping key", NULL, NULL, "CKM_AES_KEY_WRAP_PAD",
+      XR_MECH | XR_PARAMS | XR_KEY | XR_KEY2, 0 },
+    { "Unwrap a key", "C_UnwrapKey", "Unwrapping key", "Wrapped key", "Template of the new key",
+      "CKM_AES_KEY_WRAP_PAD", XR_MECH | XR_PARAMS | XR_KEY | XR_DATA | XR_TMPL, 1 },
+    { "Derive a key", "C_DeriveKey", "Base key", NULL, "Template of the new key", "CKM_ECDH1_DERIVE",
+      XR_MECH | XR_PARAMS | XR_KEY | XR_TMPL, 1 },
+    { "Generate a key", "C_GenerateKey", NULL, NULL, "Template", "CKM_AES_KEY_GEN",
+      XR_MECH | XR_PARAMS | XR_TMPL, 1 },
+    { "Generate a key pair", "C_GenerateKeyPair", NULL, NULL, "Public key template",
+      "CKM_EC_KEY_PAIR_GEN", XR_MECH | XR_PARAMS | XR_TMPL | XR_TMPL2, 1 },
+    { "Random bytes", "C_GenerateRandom", NULL, NULL, NULL, NULL, XR_RAND, 0 },
+};
+
+static void x_run_op(struct job *j) {
+    switch (j->x_op) {
+    case XO_WRAP:
+        j->rc = pkiops_x_wrap(j->target, &j->mech, j->object, j->key2, &j->xout, &j->xout_len, &j->e);
+        break;
+    case XO_UNWRAP:
+        j->rc = pkiops_x_unwrap(j->target, &j->mech, j->object, j->data, j->data_len, &j->tmpl,
+                                &j->new_object, &j->e);
+        break;
+    case XO_DERIVE:
+        j->rc = pkiops_x_derive(j->target, &j->mech, j->object, &j->tmpl, &j->new_object, &j->e);
+        break;
+    case XO_GENKEY:
+        j->rc = pkiops_x_generate_key(j->target, &j->mech, &j->tmpl, &j->new_object, &j->e);
+        break;
+    case XO_GENPAIR:
+        j->rc = pkiops_x_generate_pair(j->target, &j->mech, &j->tmpl, &j->tmpl2, &j->new_object,
+                                       &j->new2, &j->e);
+        break;
+    case XO_RANDOM:
+        j->rc = pkiops_x_random(j->target, j->rand_len, &j->xout, &j->e);
+        j->xout_len = j->rc ? 0 : j->rand_len;
+        break;
+    default: {
+        static const enum pkiops_xop map[] = {
+            PKIOPS_XOP_DIGEST, PKIOPS_XOP_ENCRYPT, PKIOPS_XOP_DECRYPT, PKIOPS_XOP_SIGN,
+            PKIOPS_XOP_VERIFY, PKIOPS_XOP_SIGN_RECOVER, PKIOPS_XOP_VERIFY_RECOVER };
+        if (j->x_op < 0 || j->x_op > XO_VERIFY_RECOVER) { j->rc = 1; break; }
+        j->rc = pkiops_x_crypt(j->target, map[j->x_op], &j->mech, j->object, j->data, j->data_len,
+                               j->sig, j->sig_len, j->chunk, &j->xout, &j->xout_len, &j->e);
+        break;
+    }
+    }
+}
+
 static void run_job(GTask *task, gpointer src, gpointer data, GCancellable *c) {
     (void)task; (void)src; (void)c;
     struct job *j = data;
@@ -1217,6 +1323,9 @@ static void run_job(GTask *task, gpointer src, gpointer data, GCancellable *c) {
     case J_X_DESTROY:
         j->rc = pkiops_destroy(j->target, j->object, &j->e);
         x_after(j, j->rc ? j->object : 0);
+        break;
+    case J_X_OP:
+        x_run_op(j);
         break;
     }
 }
@@ -1478,8 +1587,11 @@ static void show_x_sessions(struct job *j) {
 }
 
 static void clear_x_objects(void);
+static void x_op_clear_out(void);
 
 static void clear_x(void) {
+    x_op_clear_out();
+    if (A.x_op_result) gtk_label_set_text(GTK_LABEL(A.x_op_result), "");
     A.n_x_sess = 0;
     A.x_quiet = 1;
     clear_list(A.x_sess_list);
@@ -1635,6 +1747,65 @@ static void x_objects_done(struct job *j) {
         break;
     }
     status(msg);
+}
+
+/* --- expert mode, stage 3: operations, on the main thread --------------- */
+
+#define X_OP_SHOWN 4096             /* bytes shown in hex; Save output writes all */
+
+static void x_op_clear_out(void) {
+    if (A.x_op_out) { OPENSSL_cleanse(A.x_op_out, A.x_op_out_len); free(A.x_op_out); }
+    A.x_op_out = NULL;
+    A.x_op_out_len = 0;
+}
+
+static void x_op_done(struct job *j) {
+    const struct x_opdef *d = &XOPS[j->x_op];
+    GString *g = g_string_new(NULL);
+    char line[600];
+    if (j->x_op != XO_RANDOM)
+        g_string_append_printf(g, "%s: %s\n", d->call, p11_mech_describe(&j->mech, line, sizeof line));
+    else
+        g_string_append_printf(g, "%s: %zu bytes asked for\n", d->call, j->rand_len);
+    x_op_clear_out();
+    if (j->rc) {
+        g_string_append_printf(g, "\n%s", j->e.msg);
+        status_err(d->call, &j->e);
+    } else {
+        switch (j->x_op) {
+        case XO_VERIFY:
+            g_string_append(g, "\nValid: the module answered CKR_OK.\n");
+            break;
+        case XO_UNWRAP: case XO_DERIVE: case XO_GENKEY:
+            g_string_append_printf(g, "\nNew key: object %lu. The Objects tab shows it after a "
+                                   "search.\n", (unsigned long)j->new_object);
+            break;
+        case XO_GENPAIR:
+            g_string_append_printf(g, "\nPublic key: object %lu. Private key: object %lu.\n",
+                                   (unsigned long)j->new_object, (unsigned long)j->new2);
+            break;
+        default: {
+            g_string_append_printf(g, "\n%zu bytes out%s\n", j->xout_len,
+                                   j->xout_len > X_OP_SHOWN ? " -- the first 4096 shown; "
+                                   "Save output writes all of them" : "");
+            size_t shown = j->xout_len < X_OP_SHOWN ? j->xout_len : X_OP_SHOWN;
+            for (size_t i = 0; i < shown; i++)
+                g_string_append_printf(g, "%02x%s", j->xout[i],
+                                       (i + 1) % 32 == 0 || i + 1 == shown ? "\n" : "");
+            /* Kept for Save output; the job's copy goes with the job. */
+            A.x_op_out = j->xout;
+            A.x_op_out_len = j->xout_len;
+            j->xout = NULL;
+            j->xout_len = 0;
+            break;
+        }
+        }
+        snprintf(line, sizeof line, "%s: done.", d->call);
+        status(line);
+    }
+    gtk_label_set_text(GTK_LABEL(A.x_op_result), g->str);
+    OPENSSL_cleanse(g->str, g->len);
+    g_string_free(g, TRUE);
 }
 
 static void job_done(GObject *src, GAsyncResult *res, gpointer ud) {
@@ -1948,6 +2119,9 @@ static void job_done(GObject *src, GAsyncResult *res, gpointer ud) {
     }
     case J_X_FIND: case J_X_SET_ATTR: case J_X_COPY: case J_X_CREATE: case J_X_DESTROY:
         x_objects_done(j);
+        break;
+    case J_X_OP:
+        x_op_done(j);
         break;
     }
     if (j->kind == J_CRL) refresh_crl_status();
@@ -2944,6 +3118,7 @@ static void x_session_label(void) {
     if (x_selected(&s)) snprintf(t, sizeof t, "No session: select one in the Sessions tab.");
     else snprintf(t, sizeof t, "On session %lu, selected in the Sessions tab.", (unsigned long)s);
     gtk_label_set_text(GTK_LABEL(A.x_obj_session), t);
+    if (A.x_op_session) gtk_label_set_text(GTK_LABEL(A.x_op_session), t);
 }
 
 static void on_x_sess_selected(GtkListBox *box, GtkListBoxRow *row, gpointer ud) {
@@ -3105,6 +3280,170 @@ static void on_x_change(GtkButton *b, gpointer kind) {
     }
 }
 
+/* --- expert mode, stage 3: operations, actions -------------------------- */
+
+/* The rows the chosen operation takes, and what they are called for it. */
+static void on_x_op_changed(GObject *o, GParamSpec *ps, gpointer ud) {
+    (void)o; (void)ps; (void)ud;
+    guint op = gtk_drop_down_get_selected(GTK_DROP_DOWN(A.x_op_drop));
+    if (op >= XO_COUNT) return;
+    const struct x_opdef *d = &XOPS[op];
+    for (int r = 0; r < XR_N; r++) {
+        gboolean on = (d->rows & (1u << r)) != 0;
+        gtk_widget_set_visible(A.x_op_lbl[r], on);
+        gtk_widget_set_visible(A.x_op_fld[r], on);
+    }
+    if (d->key)  gtk_label_set_text(GTK_LABEL(A.x_op_lbl[2]), d->key);
+    if (d->data) gtk_label_set_text(GTK_LABEL(A.x_op_lbl[4]), d->data);
+    if (d->tmpl) gtk_label_set_text(GTK_LABEL(A.x_op_lbl[6]), d->tmpl);
+    if (d->mech_hint) gtk_entry_set_placeholder_text(GTK_ENTRY(A.x_op_mech), d->mech_hint);
+}
+
+/* The mechanism typed: its name, its number, and the fields its parameter
+ * takes. */
+static void on_x_mech_changed(GtkEditable *ed, gpointer ud) {
+    (void)ud;
+    char name[128];
+    snprintf(name, sizeof name, "%s", gtk_editable_get_text(ed));
+    g_strstrip(name);
+    unsigned long type;
+    char t[300];
+    char *end = NULL;
+    int named = name[0] && !p11_ckm_parse(name, &type);
+    int numbered = 0;
+    if (name[0] && !named) {
+        type = strtoul(name, &end, 0);
+        numbered = end && end != name && !*end;
+    }
+    if (!name[0]) {
+        snprintf(t, sizeof t, "A name, CKM_AES_GCM or AES_GCM, or a number. The Module tab "
+                 "lists the slot's mechanisms.");
+    } else if (named) {
+        snprintf(t, sizeof t, "%s (0x%lx). %s", p11_ckm_name(type), type, p11_mech_help(type));
+    } else if (numbered) {
+        const char *nm = p11_ckm_name(type);
+        snprintf(t, sizeof t, "%s (0x%lx). %s", nm ? nm : "a mechanism this window does not name",
+                 type, p11_mech_help(type));
+    } else {
+        snprintf(t, sizeof t, "\"%s\" is not a mechanism this window names: type its number.", name);
+    }
+    gtk_label_set_text(GTK_LABEL(A.x_op_help), t);
+}
+
+/* The object selected in the Objects tab, into a key field. */
+static void on_x_use_selected(GtkButton *b, gpointer entry) {
+    (void)b;
+    pkiops_handle o;
+    if (x_obj_selected(&o)) { status("Select an object in the Objects tab first."); return; }
+    char t[32];
+    snprintf(t, sizeof t, "%lu", (unsigned long)o);
+    gtk_editable_set_text(GTK_EDITABLE(entry), t);
+}
+
+static int x_handle_of(GtkWidget *entry, const char *what, pkiops_handle *out) {
+    const char *t = gtk_editable_get_text(GTK_EDITABLE(entry));
+    char *end = NULL;
+    unsigned long v = t && *t ? strtoul(t, &end, 0) : 0;
+    if (!t || !*t || !end || *end) {
+        char msg[200];
+        snprintf(msg, sizeof msg, "%s: type the object's handle, or take the one selected in "
+                 "the Objects tab.", what);
+        status(msg);
+        return -1;
+    }
+    *out = (pkiops_handle)v;
+    return 0;
+}
+
+static int x_bytes_of(GtkWidget *view, const char *what, uint8_t **out, size_t *len) {
+    char *text = x_view_text(view);
+    char err[300];
+    int rc = p11_bytes_parse(text, out, len, err, sizeof err);
+    OPENSSL_cleanse(text, strlen(text));
+    g_free(text);
+    if (rc) {
+        char msg[400];
+        snprintf(msg, sizeof msg, "%s: %s", what, err);
+        status(msg);
+    }
+    return rc;
+}
+
+static void on_x_run(GtkButton *b, gpointer ud) {
+    (void)b; (void)ud;
+    if (A.busy || !A.loaded) return;
+    guint op = gtk_drop_down_get_selected(GTK_DROP_DOWN(A.x_op_drop));
+    if (op >= XO_COUNT) return;
+    const struct x_opdef *d = &XOPS[op];
+    pkiops_handle s;
+    if (x_selected(&s)) { status("Select a session in the Sessions tab first."); return; }
+    struct job *j = g_new0(struct job, 1);
+    j->kind = J_X_OP;
+    j->target = s;
+    j->x_op = (int)op;
+    int bad = 0;
+    if (d->rows & XR_MECH) {
+        char *params = x_view_text(A.x_op_params);
+        char err[300];
+        if (p11_mech_parse(gtk_editable_get_text(GTK_EDITABLE(A.x_op_mech)), params, &j->mech,
+                           err, sizeof err)) {
+            char msg[400];
+            snprintf(msg, sizeof msg, "The mechanism: %s", err);
+            status(msg);
+            bad = 1;
+        }
+        OPENSSL_cleanse(params, strlen(params));
+        g_free(params);
+    }
+    if (!bad && (d->rows & XR_KEY))  bad = x_handle_of(A.x_op_key, d->key, &j->object);
+    if (!bad && (d->rows & XR_KEY2)) bad = x_handle_of(A.x_op_key2, "The key to wrap", &j->key2);
+    if (!bad && (d->rows & XR_DATA)) bad = x_bytes_of(A.x_op_data, d->data, &j->data, &j->data_len);
+    if (!bad && (d->rows & XR_SIG))  bad = x_bytes_of(A.x_op_sig, "The signature", &j->sig, &j->sig_len);
+    if (!bad && (d->rows & XR_TMPL)) bad = x_view_tmpl(A.x_op_tmpl, &j->tmpl, d->tmpl);
+    if (!bad && (d->rows & XR_TMPL2)) bad = x_view_tmpl(A.x_op_tmpl2, &j->tmpl2, "The private key template");
+    if (bad) { job_free(j); return; }
+    if (d->rows & XR_CHUNK)
+        j->chunk = (size_t)gtk_spin_button_get_value_as_int(GTK_SPIN_BUTTON(A.x_op_chunk));
+    if (d->rows & XR_RAND)
+        j->rand_len = (size_t)gtk_spin_button_get_value_as_int(GTK_SPIN_BUTTON(A.x_op_rand));
+    if (d->creates) {
+        char q[120], det[300];
+        snprintf(q, sizeof q, "%s with %s?", d->call, p11_ckm_name(j->mech.type)
+                 ? p11_ckm_name(j->mech.type) : "this mechanism");
+        snprintf(det, sizeof det, "A new object, from the template. With CKA_TOKEN true it "
+                 "stays on the token; without, it lasts as long as the session.");
+        x_confirm(j, q, det, "Run");
+        return;
+    }
+    status("Working...");
+    start(j);
+}
+
+static void on_x_op_saved(GObject *src, GAsyncResult *res, gpointer data) {
+    (void)data;
+    GFile *f = gtk_file_dialog_save_finish(GTK_FILE_DIALOG(src), res, NULL);
+    char *path = f ? g_file_get_path(f) : NULL;
+    if (f) g_object_unref(f);
+    if (!path || A.closing) { g_free(path); return; }
+    struct p11_err e;
+    char msg[1200];
+    if (!A.x_op_out_len) snprintf(msg, sizeof msg, "Nothing to save: the last operation gave no bytes.");
+    else if (write_out(path, A.x_op_out, A.x_op_out_len, 0, NULL, &e)) snprintf(msg, sizeof msg, "%s", e.msg);
+    else snprintf(msg, sizeof msg, "%zu bytes written to %s.", A.x_op_out_len, path);
+    status(msg);
+    g_free(path);
+}
+
+static void on_x_op_save(GtkButton *b, gpointer ud) {
+    (void)b; (void)ud;
+    if (!A.x_op_out_len) { status("Nothing to save: the last operation gave no bytes."); return; }
+    GtkFileDialog *d = gtk_file_dialog_new();
+    gtk_file_dialog_set_title(d, "Save the output");
+    gtk_file_dialog_set_initial_name(d, "output.bin");
+    gtk_file_dialog_save(d, GTK_WINDOW(A.win), NULL, on_x_op_saved, NULL);
+    g_object_unref(d);
+}
+
 /* --- operator mode ------------------------------------------------------- */
 
 /* Exploration, operator, expert: the selector at the top. Expert mode keeps
@@ -3122,6 +3461,7 @@ static void on_mode(GObject *o, GParamSpec *ps, gpointer ud) {
     gtk_widget_set_visible(A.page_x_module, ex);
     gtk_widget_set_visible(A.page_x_sessions, ex);
     gtk_widget_set_visible(A.page_x_objects, ex);
+    gtk_widget_set_visible(A.page_x_ops, ex);
     gtk_window_set_title(GTK_WINDOW(A.win), op ? "fhsm-gui \xe2\x80\x94 operator"
                                           : ex ? "fhsm-gui \xe2\x80\x94 expert"
                                                : "fhsm-gui \xe2\x80\x94 exploration");
@@ -3129,7 +3469,7 @@ static void on_mode(GObject *o, GParamSpec *ps, gpointer ud) {
     status(op ? "Operator mode: guided steps for one CA, and refusals where the "
                 "command line trusts its user. The command-line tools are unchanged."
          : ex ? "Expert mode: the module's own answers, call by call, in the Module, "
-                "Sessions and Objects tabs. Nothing is refused on the module's behalf."
+                "Sessions, Objects and Operations tabs. Nothing is refused on the module's behalf."
               : "Exploration mode: every operation, with the command line's defaults "
                 "and none of operator mode's refusals.");
 }
@@ -4062,6 +4402,92 @@ static GtkWidget *x_objects_tab(void) {
     return scrolled_page(page);
 }
 
+/* Expert mode, stage 3: operations. One labelled row per XR_* bit. */
+static void x_op_row(GtkWidget *grid, int r, const char *label, GtkWidget *w, int top) {
+    GtkWidget *l = gtk_label_new(label);
+    gtk_label_set_xalign(GTK_LABEL(l), 1.0f);
+    if (top) { gtk_widget_set_valign(l, GTK_ALIGN_START); gtk_widget_set_margin_top(l, 6); }
+    gtk_grid_attach(GTK_GRID(grid), l, 0, r, 1, 1);
+    gtk_widget_set_hexpand(w, TRUE);
+    gtk_grid_attach(GTK_GRID(grid), w, 1, r, 1, 1);
+    A.x_op_lbl[r] = l;
+    A.x_op_fld[r] = w;
+}
+
+/* A handle field, and a button that takes the Objects tab's selection. */
+static GtkWidget *x_key_field(GtkWidget **entry) {
+    GtkWidget *row = gtk_box_new(GTK_ORIENTATION_HORIZONTAL, 6);
+    *entry = entry_with("an object handle, as the Objects tab lists it");
+    gtk_widget_set_hexpand(*entry, TRUE);
+    gtk_box_append(GTK_BOX(row), *entry);
+    gtk_box_append(GTK_BOX(row), button_to("Use the selected object", G_CALLBACK(on_x_use_selected), *entry));
+    return row;
+}
+
+static GtkWidget *x_ops_tab(void) {
+    GtkWidget *page = op_page();
+    A.x_op_box = page;
+    A.x_op_session = note_label("No session: select one in the Sessions tab.");
+    gtk_box_append(GTK_BOX(page), A.x_op_session);
+
+    GtkWidget *top = gtk_box_new(GTK_ORIENTATION_HORIZONTAL, 6);
+    const char *names[XO_COUNT + 1];
+    for (int i = 0; i < XO_COUNT; i++) names[i] = XOPS[i].menu;
+    names[XO_COUNT] = NULL;
+    A.x_op_drop = gtk_drop_down_new_from_strings(names);
+    g_signal_connect(A.x_op_drop, "notify::selected", G_CALLBACK(on_x_op_changed), NULL);
+    gtk_box_append(GTK_BOX(top), A.x_op_drop);
+    gtk_box_append(GTK_BOX(top), button_to("Run", G_CALLBACK(on_x_run), NULL));
+    gtk_box_append(GTK_BOX(page), top);
+
+    GtkWidget *g = form();
+    A.x_op_mech = entry_with("CKM_AES_GCM");
+    g_signal_connect(A.x_op_mech, "changed", G_CALLBACK(on_x_mech_changed), NULL);
+    x_op_row(g, 0, "Mechanism", A.x_op_mech, 0);
+    GtkWidget *pbox = gtk_box_new(GTK_ORIENTATION_VERTICAL, 4);
+    A.x_op_help = note_label("");
+    gtk_box_append(GTK_BOX(pbox), A.x_op_help);
+    gtk_box_append(GTK_BOX(pbox), text_box(&A.x_op_params, 3,
+        "One field per line, name = value: iv = 000102..., aad = \"header\", tag_bits = 96, "
+        "hash = CKM_SHA384, public = hex:04..., context = \"ctx\". raw = ... sends bytes as "
+        "the whole parameter."));
+    x_op_row(g, 1, "Parameter", pbox, 1);
+    x_op_row(g, 2, "Key", x_key_field(&A.x_op_key), 0);
+    x_op_row(g, 3, "Key to wrap", x_key_field(&A.x_op_key2), 0);
+    x_op_row(g, 4, "Data", text_box(&A.x_op_data, 3,
+        "Bytes: hex digits (spaces and colons allowed), hex:..., \"text\", or file:/path "
+        "(at most 1 MiB)."), 1);
+    x_op_row(g, 5, "Signature", text_box(&A.x_op_sig, 2,
+        "The signature, as bytes: hex, hex:..., or file:/path."), 1);
+    x_op_row(g, 6, "Template", text_box(&A.x_op_tmpl, 4,
+        "One attribute per line, as in the Objects tab: CKA_CLASS = CKO_SECRET_KEY, "
+        "CKA_VALUE_LEN = 32, CKA_TOKEN = false..."), 1);
+    x_op_row(g, 7, "Private key template", text_box(&A.x_op_tmpl2, 3,
+        "The private key's attributes: CKA_SIGN = true, CKA_SENSITIVE = true..."), 1);
+    A.x_op_chunk = gtk_spin_button_new_with_range(0, 1048576, 1);
+    gtk_widget_set_tooltip_text(A.x_op_chunk,
+        "0: the single-part call, C_Encrypt. More: C_EncryptUpdate with parts of that many "
+        "bytes, then C_EncryptFinal -- the same for digest, decrypt, sign and verify.");
+    x_op_row(g, 8, "Part size", A.x_op_chunk, 0);
+    A.x_op_rand = gtk_spin_button_new_with_range(1, 1048576, 1);
+    gtk_spin_button_set_value(GTK_SPIN_BUTTON(A.x_op_rand), 32);
+    x_op_row(g, 9, "Length", A.x_op_rand, 0);
+    gtk_box_append(GTK_BOX(page), g);
+
+    gtk_box_append(GTK_BOX(page), heading("What the module answered"));
+    gtk_box_append(GTK_BOX(page), scrolled(x_text(&A.x_op_result), 200));
+    GtkWidget *row = gtk_box_new(GTK_ORIENTATION_HORIZONTAL, 6);
+    gtk_box_append(GTK_BOX(row), button_to("Save output\xe2\x80\xa6", G_CALLBACK(on_x_op_save), NULL));
+    gtk_box_append(GTK_BOX(page), row);
+    gtk_box_append(GTK_BOX(page), note_label(
+        "The output is shown in hex, a decryption's included: expert mode shows what the "
+        "module gives. The call log gives byte counts, never the bytes. Operations that make "
+        "an object ask once."));
+    on_x_op_changed(NULL, NULL, NULL);
+    on_x_mech_changed(GTK_EDITABLE(A.x_op_mech), NULL);
+    return scrolled_page(page);
+}
+
 /* Stage 5, operator mode: the CA every other step works for. */
 static GtkWidget *op_ca_tab(void) {
     GtkWidget *page = op_page();
@@ -4311,6 +4737,8 @@ static void activate(GtkApplication *app, gpointer ud) {
     gtk_notebook_append_page(GTK_NOTEBOOK(tabs), A.page_x_sessions, gtk_label_new("Sessions"));
     A.page_x_objects = x_objects_tab();
     gtk_notebook_append_page(GTK_NOTEBOOK(tabs), A.page_x_objects, gtk_label_new("Objects"));
+    A.page_x_ops = x_ops_tab();
+    gtk_notebook_append_page(GTK_NOTEBOOK(tabs), A.page_x_ops, gtk_label_new("Operations"));
     gtk_notebook_append_page(GTK_NOTEBOOK(tabs), token_page, gtk_label_new("Token"));
     A.page_certs = cert_tab();       /* first: it creates the key list the others share */
     gtk_notebook_append_page(GTK_NOTEBOOK(tabs), A.page_certs, gtk_label_new("Certificates"));
@@ -4332,6 +4760,7 @@ static void activate(GtkApplication *app, gpointer ud) {
     gtk_widget_set_visible(A.page_x_module, FALSE);
     gtk_widget_set_visible(A.page_x_sessions, FALSE);
     gtk_widget_set_visible(A.page_x_objects, FALSE);
+    gtk_widget_set_visible(A.page_x_ops, FALSE);
     g_signal_connect(mode_switch, "notify::selected", G_CALLBACK(on_mode), NULL);
     gtk_paned_set_start_child(GTK_PANED(paned), tabs);
 

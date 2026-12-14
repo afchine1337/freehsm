@@ -71,4 +71,11 @@ int p11_attr_is_secret(unsigned long type);
 char *p11_attr_text(unsigned long type, const unsigned char *v, size_t len,
                     char *out, size_t cap);
 
+/* Bytes alone, as any attribute's value is typed: hex digits (with spaces
+ * or colons), "hex:...", "quoted text", "file:/path" (at most 1 MiB), or
+ * nothing. 0, or -1 with the reason in `err`; *out is malloc'd, NULL when
+ * empty. */
+int p11_bytes_parse(const char *text, unsigned char **out, size_t *len,
+                    char *err, size_t cap);
+
 #endif /* FHSM_TOOLS_P11_TEMPLATE_H */

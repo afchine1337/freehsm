@@ -168,6 +168,24 @@ static struct {
                         CK_OBJECT_HANDLE*);
     CK_RV (*GetObjectSize)(CK_SESSION_HANDLE,CK_OBJECT_HANDLE,CK_ULONG*);
     CK_RV (*SetAttributeValue)(CK_SESSION_HANDLE,CK_OBJECT_HANDLE,CK_ATTRIBUTE*,CK_ULONG);
+    CK_RV (*Digest)(CK_SESSION_HANDLE,CK_BYTE*,CK_ULONG,CK_BYTE*,CK_ULONG*);
+    CK_RV (*DigestUpdate)(CK_SESSION_HANDLE,CK_BYTE*,CK_ULONG);
+    CK_RV (*DigestFinal)(CK_SESSION_HANDLE,CK_BYTE*,CK_ULONG*);
+    CK_RV (*EncryptUpdate)(CK_SESSION_HANDLE,CK_BYTE*,CK_ULONG,CK_BYTE*,CK_ULONG*);
+    CK_RV (*EncryptFinal)(CK_SESSION_HANDLE,CK_BYTE*,CK_ULONG*);
+    CK_RV (*DecryptUpdate)(CK_SESSION_HANDLE,CK_BYTE*,CK_ULONG,CK_BYTE*,CK_ULONG*);
+    CK_RV (*DecryptFinal)(CK_SESSION_HANDLE,CK_BYTE*,CK_ULONG*);
+    CK_RV (*Verify)(CK_SESSION_HANDLE,CK_BYTE*,CK_ULONG,CK_BYTE*,CK_ULONG);
+    CK_RV (*SignRecoverInit)(CK_SESSION_HANDLE,CK_MECHANISM*,CK_OBJECT_HANDLE);
+    CK_RV (*SignRecover)(CK_SESSION_HANDLE,CK_BYTE*,CK_ULONG,CK_BYTE*,CK_ULONG*);
+    CK_RV (*VerifyRecoverInit)(CK_SESSION_HANDLE,CK_MECHANISM*,CK_OBJECT_HANDLE);
+    CK_RV (*VerifyRecover)(CK_SESSION_HANDLE,CK_BYTE*,CK_ULONG,CK_BYTE*,CK_ULONG*);
+    CK_RV (*WrapKey)(CK_SESSION_HANDLE,CK_MECHANISM*,CK_OBJECT_HANDLE,CK_OBJECT_HANDLE,
+                     CK_BYTE*,CK_ULONG*);
+    CK_RV (*UnwrapKey)(CK_SESSION_HANDLE,CK_MECHANISM*,CK_OBJECT_HANDLE,CK_BYTE*,CK_ULONG,
+                       CK_ATTRIBUTE*,CK_ULONG,CK_OBJECT_HANDLE*);
+    CK_RV (*DeriveKey)(CK_SESSION_HANDLE,CK_MECHANISM*,CK_OBJECT_HANDLE,CK_ATTRIBUTE*,
+                       CK_ULONG,CK_OBJECT_HANDLE*);
 } real;
 
 static CK_RV w_Initialize(void *a) {
@@ -423,6 +441,109 @@ static CK_RV w_SetAttributeValue(CK_SESSION_HANDLE s, CK_OBJECT_HANDLE o, CK_ATT
     return rv;
 }
 
+/* Stage 3: operations. Mechanism, key, byte counts -- never a byte of data,
+ * which here is anything: a plaintext, a key being wrapped, a secret. */
+#define OUT_N(rv, on) ((rv) == CKR_OK && (on) ? (unsigned long)*(on) : 0UL)
+static CK_RV w_Digest(CK_SESSION_HANDLE s, CK_BYTE *in, CK_ULONG n, CK_BYTE *out, CK_ULONG *on) {
+    double t = now_ms(); CK_RV rv = real.Digest(s, in, n, out, on);
+    logcall("C_Digest", rv, t, "session %lu, %lu bytes in -> %lu out%s", (unsigned long)s,
+            (unsigned long)n, OUT_N(rv, on), out ? "" : " (size)");
+    return rv;
+}
+static CK_RV w_DigestUpdate(CK_SESSION_HANDLE s, CK_BYTE *in, CK_ULONG n) {
+    double t = now_ms(); CK_RV rv = real.DigestUpdate(s, in, n);
+    logcall("C_DigestUpdate", rv, t, "session %lu, %lu bytes", (unsigned long)s, (unsigned long)n);
+    return rv;
+}
+static CK_RV w_DigestFinal(CK_SESSION_HANDLE s, CK_BYTE *out, CK_ULONG *on) {
+    double t = now_ms(); CK_RV rv = real.DigestFinal(s, out, on);
+    logcall("C_DigestFinal", rv, t, "session %lu -> %lu bytes%s", (unsigned long)s, OUT_N(rv, on),
+            out ? "" : " (size)");
+    return rv;
+}
+static CK_RV w_EncryptUpdate(CK_SESSION_HANDLE s, CK_BYTE *in, CK_ULONG n, CK_BYTE *out, CK_ULONG *on) {
+    double t = now_ms(); CK_RV rv = real.EncryptUpdate(s, in, n, out, on);
+    logcall("C_EncryptUpdate", rv, t, "session %lu, %lu bytes in -> %lu out, not shown", (unsigned long)s,
+            (unsigned long)n, OUT_N(rv, on));
+    return rv;
+}
+static CK_RV w_EncryptFinal(CK_SESSION_HANDLE s, CK_BYTE *out, CK_ULONG *on) {
+    double t = now_ms(); CK_RV rv = real.EncryptFinal(s, out, on);
+    logcall("C_EncryptFinal", rv, t, "session %lu -> %lu bytes, not shown", (unsigned long)s, OUT_N(rv, on));
+    return rv;
+}
+static CK_RV w_DecryptUpdate(CK_SESSION_HANDLE s, CK_BYTE *in, CK_ULONG n, CK_BYTE *out, CK_ULONG *on) {
+    double t = now_ms(); CK_RV rv = real.DecryptUpdate(s, in, n, out, on);
+    logcall("C_DecryptUpdate", rv, t, "session %lu, %lu bytes in -> %lu out, not shown", (unsigned long)s,
+            (unsigned long)n, OUT_N(rv, on));
+    return rv;
+}
+static CK_RV w_DecryptFinal(CK_SESSION_HANDLE s, CK_BYTE *out, CK_ULONG *on) {
+    double t = now_ms(); CK_RV rv = real.DecryptFinal(s, out, on);
+    logcall("C_DecryptFinal", rv, t, "session %lu -> %lu bytes, not shown", (unsigned long)s, OUT_N(rv, on));
+    return rv;
+}
+static CK_RV w_Verify(CK_SESSION_HANDLE s, CK_BYTE *d, CK_ULONG dn, CK_BYTE *sig, CK_ULONG sn) {
+    double t = now_ms(); CK_RV rv = real.Verify(s, d, dn, sig, sn);
+    logcall("C_Verify", rv, t, "session %lu, %lu bytes, signature of %lu", (unsigned long)s,
+            (unsigned long)dn, (unsigned long)sn);
+    return rv;
+}
+static CK_RV w_SignRecoverInit(CK_SESSION_HANDLE s, CK_MECHANISM *m, CK_OBJECT_HANDLE k) {
+    double t = now_ms(); CK_RV rv = real.SignRecoverInit(s, m, k);
+    char mb[32];
+    logcall("C_SignRecoverInit", rv, t, "session %lu, %s, key %lu", (unsigned long)s,
+            m ? mech_name(m->mechanism, mb) : "no mechanism", (unsigned long)k);
+    return rv;
+}
+static CK_RV w_SignRecover(CK_SESSION_HANDLE s, CK_BYTE *d, CK_ULONG dn, CK_BYTE *sig, CK_ULONG *sn) {
+    double t = now_ms(); CK_RV rv = real.SignRecover(s, d, dn, sig, sn);
+    logcall("C_SignRecover", rv, t, "session %lu, %lu bytes -> %lu%s", (unsigned long)s,
+            (unsigned long)dn, OUT_N(rv, sn), sig ? "" : " (size)");
+    return rv;
+}
+static CK_RV w_VerifyRecoverInit(CK_SESSION_HANDLE s, CK_MECHANISM *m, CK_OBJECT_HANDLE k) {
+    double t = now_ms(); CK_RV rv = real.VerifyRecoverInit(s, m, k);
+    char mb[32];
+    logcall("C_VerifyRecoverInit", rv, t, "session %lu, %s, key %lu", (unsigned long)s,
+            m ? mech_name(m->mechanism, mb) : "no mechanism", (unsigned long)k);
+    return rv;
+}
+static CK_RV w_VerifyRecover(CK_SESSION_HANDLE s, CK_BYTE *sig, CK_ULONG sn, CK_BYTE *d, CK_ULONG *dn) {
+    double t = now_ms(); CK_RV rv = real.VerifyRecover(s, sig, sn, d, dn);
+    logcall("C_VerifyRecover", rv, t, "session %lu, signature of %lu -> %lu bytes, not shown%s",
+            (unsigned long)s, (unsigned long)sn, OUT_N(rv, dn), d ? "" : " (size)");
+    return rv;
+}
+static CK_RV w_WrapKey(CK_SESSION_HANDLE s, CK_MECHANISM *m, CK_OBJECT_HANDLE wk, CK_OBJECT_HANDLE k,
+                       CK_BYTE *out, CK_ULONG *on) {
+    double t = now_ms(); CK_RV rv = real.WrapKey(s, m, wk, k, out, on);
+    char mb[32];
+    logcall("C_WrapKey", rv, t, "session %lu, %s, wrapping key %lu, key %lu -> %lu bytes, not shown%s",
+            (unsigned long)s, m ? mech_name(m->mechanism, mb) : "no mechanism", (unsigned long)wk,
+            (unsigned long)k, OUT_N(rv, on), out ? "" : " (size)");
+    return rv;
+}
+static CK_RV w_UnwrapKey(CK_SESSION_HANDLE s, CK_MECHANISM *m, CK_OBJECT_HANDLE uk, CK_BYTE *w,
+                         CK_ULONG wn, CK_ATTRIBUTE *tp, CK_ULONG n, CK_OBJECT_HANDLE *k) {
+    double t = now_ms(); CK_RV rv = real.UnwrapKey(s, m, uk, w, wn, tp, n, k);
+    char mb[32], ty[200]; attr_types(ty, sizeof ty, tp, n);
+    logcall("C_UnwrapKey", rv, t, "session %lu, %s, unwrapping key %lu, %lu bytes, %s -> key %lu",
+            (unsigned long)s, m ? mech_name(m->mechanism, mb) : "no mechanism", (unsigned long)uk,
+            (unsigned long)wn, n ? ty : "no attributes", OUT_N(rv, k));
+    return rv;
+}
+static CK_RV w_DeriveKey(CK_SESSION_HANDLE s, CK_MECHANISM *m, CK_OBJECT_HANDLE base, CK_ATTRIBUTE *tp,
+                         CK_ULONG n, CK_OBJECT_HANDLE *k) {
+    double t = now_ms(); CK_RV rv = real.DeriveKey(s, m, base, tp, n, k);
+    char mb[32], ty[200]; attr_types(ty, sizeof ty, tp, n);
+    logcall("C_DeriveKey", rv, t, "session %lu, %s, base key %lu, %s -> key %lu", (unsigned long)s,
+            m ? mech_name(m->mechanism, mb) : "no mechanism", (unsigned long)base,
+            n ? ty : "no attributes", OUT_N(rv, k));
+    return rv;
+}
+#undef OUT_N
+
 /* Swap every function the module gave for its wrapper. A function the module
  * left unset (the non-conforming load path does not fetch the mechanism
  * queries) stays unset rather than becoming a wrapper around NULL. */
@@ -438,6 +559,9 @@ static void install_wrappers(void) {
     W(GetInfo); W(GetSlotInfo); W(SetPIN); W(CloseAllSessions);
     W(GetSessionInfo); W(Logout);
     W(CreateObject); W(CopyObject); W(GetObjectSize); W(SetAttributeValue);
+    W(Digest); W(DigestUpdate); W(DigestFinal); W(EncryptUpdate); W(EncryptFinal);
+    W(DecryptUpdate); W(DecryptFinal); W(Verify); W(SignRecoverInit); W(SignRecover);
+    W(VerifyRecoverInit); W(VerifyRecover); W(WrapKey); W(UnwrapKey); W(DeriveKey);
     #undef W
 }
 
@@ -2980,5 +3104,307 @@ int pkiops_object_size(pkiops_handle session, pkiops_handle object, unsigned lon
     CK_RV rv = p11.GetObjectSize((CK_SESSION_HANDLE)session, (CK_OBJECT_HANDLE)object, &sz);
     if (rv != CKR_OK) return fail_rv(e, "C_GetObjectSize", rv);
     *size = (unsigned long)sz;
+    return 0;
+}
+
+/* --- expert mode, stage 3: operations (docs/fhsm-gui-expert-plan.md) ------
+ *
+ * The mechanism and its parameter come from tools/p11_mech, as a person typed
+ * them; templates from tools/p11_template. Each call is the standard's own:
+ * the size first where the standard offers it, then the call. Nothing is
+ * retried or interpreted, beyond growing a buffer the module says is short.
+ * ------------------------------------------------------------------------- */
+#include "p11_mech.h"
+
+#define CKR_BUFFER_TOO_SMALL_ 0x150UL
+
+static CK_MECHANISM ck_mech(const struct p11_mech *m) {
+    CK_MECHANISM c = { (CK_ULONG)m->type, m->param, (CK_ULONG)m->param_len };
+    return c;
+}
+
+/* Output gathered across calls, wiped when dropped. */
+struct acc { uint8_t *p; size_t n, cap; };
+
+static int acc_room(struct acc *a, size_t more, struct p11_err *e) {
+    if (a->n + more <= a->cap) return 0;
+    size_t c = a->cap ? a->cap : 256;
+    while (c < a->n + more) c *= 2;
+    uint8_t *q = malloc(c);
+    if (!q) return p11_fail(e, 2, "out of memory\n");
+    if (a->p) { memcpy(q, a->p, a->n); OPENSSL_cleanse(a->p, a->cap); free(a->p); }
+    a->p = q; a->cap = c;
+    return 0;
+}
+
+static void acc_drop(struct acc *a) {
+    if (a->p) { OPENSSL_cleanse(a->p, a->cap); free(a->p); }
+    memset(a, 0, sizeof *a);
+}
+
+/* One call that writes output, CK_BYTE_PTR + CK_ULONG_PTR, with or without
+ * input. `query`: ask for the size first (NULL output), as single-part calls
+ * and finals do; otherwise offer room for the input and some, and grow on
+ * CKR_BUFFER_TOO_SMALL. */
+enum out_fn { OF_DIGEST, OF_ENCRYPT, OF_DECRYPT, OF_SIGN, OF_SIGN_RECOVER, OF_VERIFY_RECOVER,
+              OF_ENCRYPT_UPDATE, OF_DECRYPT_UPDATE, OF_DIGEST_FINAL, OF_ENCRYPT_FINAL,
+              OF_DECRYPT_FINAL, OF_SIGN_FINAL };
+
+static const char *of_name(enum out_fn f) {
+    static const char *const n[] = { "C_Digest", "C_Encrypt", "C_Decrypt", "C_Sign", "C_SignRecover",
+        "C_VerifyRecover", "C_EncryptUpdate", "C_DecryptUpdate", "C_DigestFinal", "C_EncryptFinal",
+        "C_DecryptFinal", "C_SignFinal" };
+    return n[f];
+}
+
+static CK_RV of_call(enum out_fn f, CK_SESSION_HANDLE s, CK_BYTE *in, CK_ULONG n, CK_BYTE *out,
+                     CK_ULONG *on) {
+    switch (f) {
+    case OF_DIGEST:         return p11.Digest(s, in, n, out, on);
+    case OF_ENCRYPT:        return p11.Encrypt(s, in, n, out, on);
+    case OF_DECRYPT:        return p11.Decrypt(s, in, n, out, on);
+    case OF_SIGN:           return p11.Sign(s, in, n, out, on);
+    case OF_SIGN_RECOVER:   return p11.SignRecover(s, in, n, out, on);
+    case OF_VERIFY_RECOVER: return p11.VerifyRecover(s, in, n, out, on);
+    case OF_ENCRYPT_UPDATE: return p11.EncryptUpdate(s, in, n, out, on);
+    case OF_DECRYPT_UPDATE: return p11.DecryptUpdate(s, in, n, out, on);
+    case OF_DIGEST_FINAL:   return p11.DigestFinal(s, out, on);
+    case OF_ENCRYPT_FINAL:  return p11.EncryptFinal(s, out, on);
+    case OF_DECRYPT_FINAL:  return p11.DecryptFinal(s, out, on);
+    case OF_SIGN_FINAL:     return p11.SignFinal(s, out, on);
+    }
+    return 0x5UL;   /* CKR_GENERAL_ERROR */
+}
+
+static int out_call(enum out_fn f, CK_SESSION_HANDLE s, const uint8_t *in, size_t n, int query,
+                    struct acc *a, struct p11_err *e) {
+    CK_ULONG room = (CK_ULONG)(n + 256);
+    CK_RV rv;
+    if (query) {
+        room = 0;
+        rv = of_call(f, s, (CK_BYTE *)(uintptr_t)in, (CK_ULONG)n, NULL, &room);
+        if (rv != CKR_OK) return fail_rv(e, of_name(f), rv);
+    }
+    for (int tries = 0; ; tries++) {
+        if (acc_room(a, (size_t)room + 1, e)) return e->code;
+        CK_ULONG got = room;
+        rv = of_call(f, s, (CK_BYTE *)(uintptr_t)in, (CK_ULONG)n, a->p + a->n, &got);
+        if (rv == CKR_BUFFER_TOO_SMALL_ && tries < 2 && got > room) { room = got; continue; }
+        if (rv != CKR_OK) return fail_rv(e, of_name(f), rv);
+        a->n += (size_t)got;
+        return 0;
+    }
+}
+
+int pkiops_x_crypt(pkiops_handle session, enum pkiops_xop op, struct p11_mech *m, pkiops_handle key,
+                   const uint8_t *in, size_t in_len, const uint8_t *sig, size_t sig_len,
+                   size_t chunk, uint8_t **out, size_t *out_len, struct p11_err *e) {
+    *out = NULL; *out_len = 0;
+    CK_SESSION_HANDLE s = (CK_SESSION_HANDLE)session;
+    CK_OBJECT_HANDLE k = (CK_OBJECT_HANDLE)key;
+    p11_mech_set_data_len(m, in_len);
+    CK_MECHANISM cm = ck_mech(m);
+    const int multi = chunk > 0;
+    if (multi && (op == PKIOPS_XOP_SIGN_RECOVER || op == PKIOPS_XOP_VERIFY_RECOVER))
+        return p11_fail(e, 1, "recovery has no multi-part form: leave the part size at 0\n");
+
+    /* Init. */
+    CK_RV rv;
+    const char *init_name;
+    switch (op) {
+    case PKIOPS_XOP_DIGEST:  init_name = "C_DigestInit";  rv = p11.DigestInit(s, &cm); break;
+    case PKIOPS_XOP_ENCRYPT:
+        if (!p11.EncryptInit) return missing(e, "C_EncryptInit");
+        init_name = "C_EncryptInit"; rv = p11.EncryptInit(s, &cm, k); break;
+    case PKIOPS_XOP_DECRYPT:
+        if (!p11.DecryptInit) return missing(e, "C_DecryptInit");
+        init_name = "C_DecryptInit"; rv = p11.DecryptInit(s, &cm, k); break;
+    case PKIOPS_XOP_SIGN:    init_name = "C_SignInit";    rv = p11.SignInit(s, &cm, k); break;
+    case PKIOPS_XOP_VERIFY:  init_name = "C_VerifyInit";  rv = p11.VerifyInit(s, &cm, k); break;
+    case PKIOPS_XOP_SIGN_RECOVER:
+        if (!p11.SignRecoverInit || !p11.SignRecover) return missing(e, "C_SignRecover");
+        init_name = "C_SignRecoverInit"; rv = p11.SignRecoverInit(s, &cm, k); break;
+    case PKIOPS_XOP_VERIFY_RECOVER:
+        if (!p11.VerifyRecoverInit || !p11.VerifyRecover) return missing(e, "C_VerifyRecover");
+        init_name = "C_VerifyRecoverInit"; rv = p11.VerifyRecoverInit(s, &cm, k); break;
+    default:
+        return p11_fail(e, 1, "no such operation\n");
+    }
+    if (rv != CKR_OK) return fail_rv(e, init_name, rv);
+
+    struct acc a = { 0 };
+    int rc = 0;
+    if (!multi) {
+        switch (op) {
+        case PKIOPS_XOP_DIGEST:
+            rc = p11.Digest ? out_call(OF_DIGEST, s, in, in_len, 1, &a, e) : missing(e, "C_Digest");
+            break;
+        case PKIOPS_XOP_ENCRYPT: rc = out_call(OF_ENCRYPT, s, in, in_len, 1, &a, e); break;
+        case PKIOPS_XOP_DECRYPT: rc = out_call(OF_DECRYPT, s, in, in_len, 1, &a, e); break;
+        case PKIOPS_XOP_SIGN:    rc = out_call(OF_SIGN, s, in, in_len, 1, &a, e); break;
+        case PKIOPS_XOP_SIGN_RECOVER: rc = out_call(OF_SIGN_RECOVER, s, in, in_len, 1, &a, e); break;
+        case PKIOPS_XOP_VERIFY_RECOVER: rc = out_call(OF_VERIFY_RECOVER, s, sig, sig_len, 1, &a, e); break;
+        case PKIOPS_XOP_VERIFY:
+            if (!p11.Verify) { rc = missing(e, "C_Verify"); break; }
+            rv = p11.Verify(s, (CK_BYTE *)(uintptr_t)in, (CK_ULONG)in_len,
+                            (CK_BYTE *)(uintptr_t)sig, (CK_ULONG)sig_len);
+            if (rv != CKR_OK) rc = fail_rv(e, "C_Verify", rv);
+            break;
+        }
+    } else {
+        /* Every part through ..Update, then ..Final. An empty input is one
+         * empty part, so that the Update is still called. */
+        size_t off = 0;
+        do {
+            size_t part = in_len - off < chunk ? in_len - off : chunk;
+            const uint8_t *pp = in ? in + off : NULL;
+            switch (op) {
+            case PKIOPS_XOP_DIGEST:
+                if (!p11.DigestUpdate) { rc = missing(e, "C_DigestUpdate"); break; }
+                rv = p11.DigestUpdate(s, (CK_BYTE *)(uintptr_t)pp, (CK_ULONG)part);
+                if (rv != CKR_OK) rc = fail_rv(e, "C_DigestUpdate", rv);
+                break;
+            case PKIOPS_XOP_SIGN:
+                rv = p11.SignUpdate(s, (CK_BYTE *)(uintptr_t)pp, (CK_ULONG)part);
+                if (rv != CKR_OK) rc = fail_rv(e, "C_SignUpdate", rv);
+                break;
+            case PKIOPS_XOP_VERIFY:
+                rv = p11.VerifyUpdate(s, (CK_BYTE *)(uintptr_t)pp, (CK_ULONG)part);
+                if (rv != CKR_OK) rc = fail_rv(e, "C_VerifyUpdate", rv);
+                break;
+            case PKIOPS_XOP_ENCRYPT:
+                rc = p11.EncryptUpdate ? out_call(OF_ENCRYPT_UPDATE, s, pp, part, 0, &a, e)
+                                       : missing(e, "C_EncryptUpdate");
+                break;
+            case PKIOPS_XOP_DECRYPT:
+                rc = p11.DecryptUpdate ? out_call(OF_DECRYPT_UPDATE, s, pp, part, 0, &a, e)
+                                       : missing(e, "C_DecryptUpdate");
+                break;
+            default:
+                break;
+            }
+            off += part;
+        } while (!rc && off < in_len);
+        if (!rc) switch (op) {
+            case PKIOPS_XOP_DIGEST:
+                rc = p11.DigestFinal ? out_call(OF_DIGEST_FINAL, s, NULL, 0, 1, &a, e) : missing(e, "C_DigestFinal");
+                break;
+            case PKIOPS_XOP_SIGN:    rc = out_call(OF_SIGN_FINAL, s, NULL, 0, 1, &a, e); break;
+            case PKIOPS_XOP_ENCRYPT:
+                rc = p11.EncryptFinal ? out_call(OF_ENCRYPT_FINAL, s, NULL, 0, 1, &a, e) : missing(e, "C_EncryptFinal");
+                break;
+            case PKIOPS_XOP_DECRYPT:
+                rc = p11.DecryptFinal ? out_call(OF_DECRYPT_FINAL, s, NULL, 0, 1, &a, e) : missing(e, "C_DecryptFinal");
+                break;
+            case PKIOPS_XOP_VERIFY:
+                rv = p11.VerifyFinal(s, (CK_BYTE *)(uintptr_t)sig, (CK_ULONG)sig_len);
+                if (rv != CKR_OK) rc = fail_rv(e, "C_VerifyFinal", rv);
+                break;
+            default:
+                break;
+        }
+    }
+    if (rc) { acc_drop(&a); return rc; }
+    if (a.n) {
+        *out = malloc(a.n);
+        if (!*out) { acc_drop(&a); return p11_fail(e, 2, "out of memory\n"); }
+        memcpy(*out, a.p, a.n);
+        *out_len = a.n;
+    }
+    acc_drop(&a);
+    return 0;
+}
+
+int pkiops_x_wrap(pkiops_handle session, struct p11_mech *m, pkiops_handle wrapping,
+                  pkiops_handle key, uint8_t **out, size_t *out_len, struct p11_err *e) {
+    *out = NULL; *out_len = 0;
+    if (!p11.WrapKey) return missing(e, "C_WrapKey");
+    CK_MECHANISM cm = ck_mech(m);
+    CK_ULONG n = 0;
+    CK_RV rv = p11.WrapKey((CK_SESSION_HANDLE)session, &cm, (CK_OBJECT_HANDLE)wrapping,
+                           (CK_OBJECT_HANDLE)key, NULL, &n);
+    if (rv != CKR_OK) return fail_rv(e, "C_WrapKey", rv);
+    uint8_t *buf = malloc(n ? n : 1);
+    if (!buf) return p11_fail(e, 2, "out of memory\n");
+    rv = p11.WrapKey((CK_SESSION_HANDLE)session, &cm, (CK_OBJECT_HANDLE)wrapping,
+                     (CK_OBJECT_HANDLE)key, buf, &n);
+    if (rv != CKR_OK) { free(buf); return fail_rv(e, "C_WrapKey", rv); }
+    *out = buf; *out_len = (size_t)n;
+    return 0;
+}
+
+int pkiops_x_unwrap(pkiops_handle session, struct p11_mech *m, pkiops_handle unwrapping,
+                    const uint8_t *wrapped, size_t len, const struct p11_tmpl *t,
+                    pkiops_handle *key, struct p11_err *e) {
+    if (!p11.UnwrapKey) return missing(e, "C_UnwrapKey");
+    CK_ATTRIBUTE *a = ck_template(t, e);
+    if (!a) return e->code;
+    CK_MECHANISM cm = ck_mech(m);
+    CK_OBJECT_HANDLE h = 0;
+    CK_RV rv = p11.UnwrapKey((CK_SESSION_HANDLE)session, &cm, (CK_OBJECT_HANDLE)unwrapping,
+                             (CK_BYTE *)(uintptr_t)wrapped, (CK_ULONG)len, a,
+                             t ? (CK_ULONG)t->n : 0, &h);
+    free(a);
+    if (rv != CKR_OK) return fail_rv(e, "C_UnwrapKey", rv);
+    *key = (pkiops_handle)h;
+    return 0;
+}
+
+int pkiops_x_derive(pkiops_handle session, struct p11_mech *m, pkiops_handle base,
+                    const struct p11_tmpl *t, pkiops_handle *key, struct p11_err *e) {
+    if (!p11.DeriveKey) return missing(e, "C_DeriveKey");
+    CK_ATTRIBUTE *a = ck_template(t, e);
+    if (!a) return e->code;
+    CK_MECHANISM cm = ck_mech(m);
+    CK_OBJECT_HANDLE h = 0;
+    CK_RV rv = p11.DeriveKey((CK_SESSION_HANDLE)session, &cm, (CK_OBJECT_HANDLE)base, a,
+                             t ? (CK_ULONG)t->n : 0, &h);
+    free(a);
+    if (rv != CKR_OK) return fail_rv(e, "C_DeriveKey", rv);
+    *key = (pkiops_handle)h;
+    return 0;
+}
+
+int pkiops_x_generate_key(pkiops_handle session, struct p11_mech *m, const struct p11_tmpl *t,
+                          pkiops_handle *key, struct p11_err *e) {
+    if (!p11.GenerateKey) return missing(e, "C_GenerateKey");
+    CK_ATTRIBUTE *a = ck_template(t, e);
+    if (!a) return e->code;
+    CK_MECHANISM cm = ck_mech(m);
+    CK_OBJECT_HANDLE h = 0;
+    CK_RV rv = p11.GenerateKey((CK_SESSION_HANDLE)session, &cm, a, t ? (CK_ULONG)t->n : 0, &h);
+    free(a);
+    if (rv != CKR_OK) return fail_rv(e, "C_GenerateKey", rv);
+    *key = (pkiops_handle)h;
+    return 0;
+}
+
+int pkiops_x_generate_pair(pkiops_handle session, struct p11_mech *m,
+                           const struct p11_tmpl *pub_t, const struct p11_tmpl *priv_t,
+                           pkiops_handle *pub, pkiops_handle *priv, struct p11_err *e) {
+    CK_ATTRIBUTE *pa = ck_template(pub_t, e);
+    if (!pa) return e->code;
+    CK_ATTRIBUTE *va = ck_template(priv_t, e);
+    if (!va) { free(pa); return e->code; }
+    CK_MECHANISM cm = ck_mech(m);
+    CK_OBJECT_HANDLE hp = 0, hv = 0;
+    CK_RV rv = p11.GenerateKeyPair((CK_SESSION_HANDLE)session, &cm, pa, pub_t ? (CK_ULONG)pub_t->n : 0,
+                                   va, priv_t ? (CK_ULONG)priv_t->n : 0, &hp, &hv);
+    free(pa);
+    free(va);
+    if (rv != CKR_OK) return fail_rv(e, "C_GenerateKeyPair", rv);
+    *pub = (pkiops_handle)hp;
+    *priv = (pkiops_handle)hv;
+    return 0;
+}
+
+int pkiops_x_random(pkiops_handle session, size_t n, uint8_t **out, struct p11_err *e) {
+    *out = NULL;
+    if (n == 0 || n > 1024UL * 1024UL) return p11_fail(e, 1, "from 1 byte to 1 MiB of random\n");
+    uint8_t *buf = malloc(n);
+    if (!buf) return p11_fail(e, 2, "out of memory\n");
+    CK_RV rv = p11.GenerateRandom((CK_SESSION_HANDLE)session, buf, (CK_ULONG)n);
+    if (rv != CKR_OK) { free(buf); return fail_rv(e, "C_GenerateRandom", rv); }
+    *out = buf;
     return 0;
 }
