@@ -13,6 +13,7 @@
 
 #include "pkiops.h"
 #include "p11_util.h"
+#include "p11_names.h"
 
 #include <openssl/evp.h>
 #include <time.h>
@@ -73,6 +74,9 @@ static const char *mech_name(CK_ULONG m, char buf[32]) {
     case 0x2109UL: return "CKM_AES_KEY_WRAP";
     default: break;
     }
+    /* Everything else the standard names, for expert mode's calls. */
+    const char *nm = p11_ckm_name((unsigned long)m);
+    if (nm) return nm;
     snprintf(buf, 32, "mechanism 0x%lx", (unsigned long)m);
     return buf;
 }
@@ -109,7 +113,8 @@ static void attr_types(char *out, size_t cap, const CK_ATTRIBUTE *t, CK_ULONG n)
                        : t[i].type == 0x180UL   ? "CKA_EC_PARAMS"
                        : t[i].type == 0x181UL   ? "CKA_EC_POINT"
                        : t[i].type == 0x61DUL   ? "CKA_PARAMETER_SET"
-                       : t[i].type == 0x40000600UL ? "CKA_ALLOWED_MECHANISMS" : NULL;
+                       : t[i].type == 0x40000600UL ? "CKA_ALLOWED_MECHANISMS"
+                       : p11_cka_name((unsigned long)t[i].type);
         int w = nm ? snprintf(out + used, cap - used, "%s%s", i ? ", " : "", nm)
                    : snprintf(out + used, cap - used, "%s0x%lx", i ? ", " : "",
                               (unsigned long)t[i].type);
@@ -152,6 +157,35 @@ static struct {
     CK_RV (*Encrypt)(CK_SESSION_HANDLE,CK_BYTE*,CK_ULONG,CK_BYTE*,CK_ULONG*);
     CK_RV (*DecryptInit)(CK_SESSION_HANDLE,CK_MECHANISM*,CK_OBJECT_HANDLE);
     CK_RV (*Decrypt)(CK_SESSION_HANDLE,CK_BYTE*,CK_ULONG,CK_BYTE*,CK_ULONG*);
+    CK_RV (*GetInfo)(void*);
+    CK_RV (*GetSlotInfo)(CK_SLOT_ID,void*);
+    CK_RV (*SetPIN)(CK_SESSION_HANDLE,CK_BYTE*,CK_ULONG,CK_BYTE*,CK_ULONG);
+    CK_RV (*CloseAllSessions)(CK_SLOT_ID);
+    CK_RV (*GetSessionInfo)(CK_SESSION_HANDLE,void*);
+    CK_RV (*Logout)(CK_SESSION_HANDLE);
+    CK_RV (*CreateObject)(CK_SESSION_HANDLE,CK_ATTRIBUTE*,CK_ULONG,CK_OBJECT_HANDLE*);
+    CK_RV (*CopyObject)(CK_SESSION_HANDLE,CK_OBJECT_HANDLE,CK_ATTRIBUTE*,CK_ULONG,
+                        CK_OBJECT_HANDLE*);
+    CK_RV (*GetObjectSize)(CK_SESSION_HANDLE,CK_OBJECT_HANDLE,CK_ULONG*);
+    CK_RV (*SetAttributeValue)(CK_SESSION_HANDLE,CK_OBJECT_HANDLE,CK_ATTRIBUTE*,CK_ULONG);
+    CK_RV (*Digest)(CK_SESSION_HANDLE,CK_BYTE*,CK_ULONG,CK_BYTE*,CK_ULONG*);
+    CK_RV (*DigestUpdate)(CK_SESSION_HANDLE,CK_BYTE*,CK_ULONG);
+    CK_RV (*DigestFinal)(CK_SESSION_HANDLE,CK_BYTE*,CK_ULONG*);
+    CK_RV (*EncryptUpdate)(CK_SESSION_HANDLE,CK_BYTE*,CK_ULONG,CK_BYTE*,CK_ULONG*);
+    CK_RV (*EncryptFinal)(CK_SESSION_HANDLE,CK_BYTE*,CK_ULONG*);
+    CK_RV (*DecryptUpdate)(CK_SESSION_HANDLE,CK_BYTE*,CK_ULONG,CK_BYTE*,CK_ULONG*);
+    CK_RV (*DecryptFinal)(CK_SESSION_HANDLE,CK_BYTE*,CK_ULONG*);
+    CK_RV (*Verify)(CK_SESSION_HANDLE,CK_BYTE*,CK_ULONG,CK_BYTE*,CK_ULONG);
+    CK_RV (*SignRecoverInit)(CK_SESSION_HANDLE,CK_MECHANISM*,CK_OBJECT_HANDLE);
+    CK_RV (*SignRecover)(CK_SESSION_HANDLE,CK_BYTE*,CK_ULONG,CK_BYTE*,CK_ULONG*);
+    CK_RV (*VerifyRecoverInit)(CK_SESSION_HANDLE,CK_MECHANISM*,CK_OBJECT_HANDLE);
+    CK_RV (*VerifyRecover)(CK_SESSION_HANDLE,CK_BYTE*,CK_ULONG,CK_BYTE*,CK_ULONG*);
+    CK_RV (*WrapKey)(CK_SESSION_HANDLE,CK_MECHANISM*,CK_OBJECT_HANDLE,CK_OBJECT_HANDLE,
+                     CK_BYTE*,CK_ULONG*);
+    CK_RV (*UnwrapKey)(CK_SESSION_HANDLE,CK_MECHANISM*,CK_OBJECT_HANDLE,CK_BYTE*,CK_ULONG,
+                       CK_ATTRIBUTE*,CK_ULONG,CK_OBJECT_HANDLE*);
+    CK_RV (*DeriveKey)(CK_SESSION_HANDLE,CK_MECHANISM*,CK_OBJECT_HANDLE,CK_ATTRIBUTE*,
+                       CK_ULONG,CK_OBJECT_HANDLE*);
 } real;
 
 static CK_RV w_Initialize(void *a) {
@@ -344,6 +378,172 @@ static CK_RV w_GetMechanismInfo(CK_SLOT_ID sl, CK_ULONG m, void *info) {
     return rv;
 }
 
+/* Expert mode's (docs/fhsm-gui-expert-plan.md, stage 1). */
+static CK_RV w_GetInfo(void *i) {
+    double t = now_ms(); CK_RV rv = real.GetInfo(i);
+    logcall("C_GetInfo", rv, t, "%s", "");
+    return rv;
+}
+static CK_RV w_GetSlotInfo(CK_SLOT_ID sl, void *i) {
+    double t = now_ms(); CK_RV rv = real.GetSlotInfo(sl, i);
+    logcall("C_GetSlotInfo", rv, t, "slot %lu", (unsigned long)sl);
+    return rv;
+}
+static CK_RV w_SetPIN(CK_SESSION_HANDLE s, CK_BYTE *o, CK_ULONG on, CK_BYTE *n, CK_ULONG nn) {
+    double t = now_ms(); CK_RV rv = real.SetPIN(s, o, on, n, nn);
+    logcall("C_SetPIN", rv, t, "session %lu, PINs not shown", (unsigned long)s);
+    return rv;
+}
+static CK_RV w_CloseAllSessions(CK_SLOT_ID sl) {
+    double t = now_ms(); CK_RV rv = real.CloseAllSessions(sl);
+    logcall("C_CloseAllSessions", rv, t, "slot %lu", (unsigned long)sl);
+    return rv;
+}
+static CK_RV w_GetSessionInfo(CK_SESSION_HANDLE s, void *i) {
+    double t = now_ms(); CK_RV rv = real.GetSessionInfo(s, i);
+    logcall("C_GetSessionInfo", rv, t, "session %lu", (unsigned long)s);
+    return rv;
+}
+static CK_RV w_Logout(CK_SESSION_HANDLE s) {
+    double t = now_ms(); CK_RV rv = real.Logout(s);
+    logcall("C_Logout", rv, t, "session %lu", (unsigned long)s);
+    return rv;
+}
+
+/* Stage 2: objects. The types go to the log, never a value. */
+static CK_RV w_CreateObject(CK_SESSION_HANDLE s, CK_ATTRIBUTE *tp, CK_ULONG n, CK_OBJECT_HANDLE *o) {
+    double t = now_ms(); CK_RV rv = real.CreateObject(s, tp, n, o);
+    char ty[200]; attr_types(ty, sizeof ty, tp, n);
+    logcall("C_CreateObject", rv, t, "session %lu, %s, values not shown -> object %lu",
+            (unsigned long)s, n ? ty : "no attributes",
+            rv == CKR_OK && o ? (unsigned long)*o : 0UL);
+    return rv;
+}
+static CK_RV w_CopyObject(CK_SESSION_HANDLE s, CK_OBJECT_HANDLE src, CK_ATTRIBUTE *tp, CK_ULONG n,
+                          CK_OBJECT_HANDLE *o) {
+    double t = now_ms(); CK_RV rv = real.CopyObject(s, src, tp, n, o);
+    char ty[200]; attr_types(ty, sizeof ty, tp, n);
+    logcall("C_CopyObject", rv, t, "session %lu, object %lu, %s, values not shown -> object %lu",
+            (unsigned long)s, (unsigned long)src, n ? ty : "no attributes",
+            rv == CKR_OK && o ? (unsigned long)*o : 0UL);
+    return rv;
+}
+static CK_RV w_GetObjectSize(CK_SESSION_HANDLE s, CK_OBJECT_HANDLE o, CK_ULONG *sz) {
+    double t = now_ms(); CK_RV rv = real.GetObjectSize(s, o, sz);
+    logcall("C_GetObjectSize", rv, t, "session %lu, object %lu", (unsigned long)s, (unsigned long)o);
+    return rv;
+}
+static CK_RV w_SetAttributeValue(CK_SESSION_HANDLE s, CK_OBJECT_HANDLE o, CK_ATTRIBUTE *tp, CK_ULONG n) {
+    double t = now_ms(); CK_RV rv = real.SetAttributeValue(s, o, tp, n);
+    char ty[200]; attr_types(ty, sizeof ty, tp, n);
+    logcall("C_SetAttributeValue", rv, t, "session %lu, object %lu, %s, values not shown",
+            (unsigned long)s, (unsigned long)o, ty);
+    return rv;
+}
+
+/* Stage 3: operations. Mechanism, key, byte counts -- never a byte of data,
+ * which here is anything: a plaintext, a key being wrapped, a secret. */
+#define OUT_N(rv, on) ((rv) == CKR_OK && (on) ? (unsigned long)*(on) : 0UL)
+static CK_RV w_Digest(CK_SESSION_HANDLE s, CK_BYTE *in, CK_ULONG n, CK_BYTE *out, CK_ULONG *on) {
+    double t = now_ms(); CK_RV rv = real.Digest(s, in, n, out, on);
+    logcall("C_Digest", rv, t, "session %lu, %lu bytes in -> %lu out%s", (unsigned long)s,
+            (unsigned long)n, OUT_N(rv, on), out ? "" : " (size)");
+    return rv;
+}
+static CK_RV w_DigestUpdate(CK_SESSION_HANDLE s, CK_BYTE *in, CK_ULONG n) {
+    double t = now_ms(); CK_RV rv = real.DigestUpdate(s, in, n);
+    logcall("C_DigestUpdate", rv, t, "session %lu, %lu bytes", (unsigned long)s, (unsigned long)n);
+    return rv;
+}
+static CK_RV w_DigestFinal(CK_SESSION_HANDLE s, CK_BYTE *out, CK_ULONG *on) {
+    double t = now_ms(); CK_RV rv = real.DigestFinal(s, out, on);
+    logcall("C_DigestFinal", rv, t, "session %lu -> %lu bytes%s", (unsigned long)s, OUT_N(rv, on),
+            out ? "" : " (size)");
+    return rv;
+}
+static CK_RV w_EncryptUpdate(CK_SESSION_HANDLE s, CK_BYTE *in, CK_ULONG n, CK_BYTE *out, CK_ULONG *on) {
+    double t = now_ms(); CK_RV rv = real.EncryptUpdate(s, in, n, out, on);
+    logcall("C_EncryptUpdate", rv, t, "session %lu, %lu bytes in -> %lu out, not shown", (unsigned long)s,
+            (unsigned long)n, OUT_N(rv, on));
+    return rv;
+}
+static CK_RV w_EncryptFinal(CK_SESSION_HANDLE s, CK_BYTE *out, CK_ULONG *on) {
+    double t = now_ms(); CK_RV rv = real.EncryptFinal(s, out, on);
+    logcall("C_EncryptFinal", rv, t, "session %lu -> %lu bytes, not shown", (unsigned long)s, OUT_N(rv, on));
+    return rv;
+}
+static CK_RV w_DecryptUpdate(CK_SESSION_HANDLE s, CK_BYTE *in, CK_ULONG n, CK_BYTE *out, CK_ULONG *on) {
+    double t = now_ms(); CK_RV rv = real.DecryptUpdate(s, in, n, out, on);
+    logcall("C_DecryptUpdate", rv, t, "session %lu, %lu bytes in -> %lu out, not shown", (unsigned long)s,
+            (unsigned long)n, OUT_N(rv, on));
+    return rv;
+}
+static CK_RV w_DecryptFinal(CK_SESSION_HANDLE s, CK_BYTE *out, CK_ULONG *on) {
+    double t = now_ms(); CK_RV rv = real.DecryptFinal(s, out, on);
+    logcall("C_DecryptFinal", rv, t, "session %lu -> %lu bytes, not shown", (unsigned long)s, OUT_N(rv, on));
+    return rv;
+}
+static CK_RV w_Verify(CK_SESSION_HANDLE s, CK_BYTE *d, CK_ULONG dn, CK_BYTE *sig, CK_ULONG sn) {
+    double t = now_ms(); CK_RV rv = real.Verify(s, d, dn, sig, sn);
+    logcall("C_Verify", rv, t, "session %lu, %lu bytes, signature of %lu", (unsigned long)s,
+            (unsigned long)dn, (unsigned long)sn);
+    return rv;
+}
+static CK_RV w_SignRecoverInit(CK_SESSION_HANDLE s, CK_MECHANISM *m, CK_OBJECT_HANDLE k) {
+    double t = now_ms(); CK_RV rv = real.SignRecoverInit(s, m, k);
+    char mb[32];
+    logcall("C_SignRecoverInit", rv, t, "session %lu, %s, key %lu", (unsigned long)s,
+            m ? mech_name(m->mechanism, mb) : "no mechanism", (unsigned long)k);
+    return rv;
+}
+static CK_RV w_SignRecover(CK_SESSION_HANDLE s, CK_BYTE *d, CK_ULONG dn, CK_BYTE *sig, CK_ULONG *sn) {
+    double t = now_ms(); CK_RV rv = real.SignRecover(s, d, dn, sig, sn);
+    logcall("C_SignRecover", rv, t, "session %lu, %lu bytes -> %lu%s", (unsigned long)s,
+            (unsigned long)dn, OUT_N(rv, sn), sig ? "" : " (size)");
+    return rv;
+}
+static CK_RV w_VerifyRecoverInit(CK_SESSION_HANDLE s, CK_MECHANISM *m, CK_OBJECT_HANDLE k) {
+    double t = now_ms(); CK_RV rv = real.VerifyRecoverInit(s, m, k);
+    char mb[32];
+    logcall("C_VerifyRecoverInit", rv, t, "session %lu, %s, key %lu", (unsigned long)s,
+            m ? mech_name(m->mechanism, mb) : "no mechanism", (unsigned long)k);
+    return rv;
+}
+static CK_RV w_VerifyRecover(CK_SESSION_HANDLE s, CK_BYTE *sig, CK_ULONG sn, CK_BYTE *d, CK_ULONG *dn) {
+    double t = now_ms(); CK_RV rv = real.VerifyRecover(s, sig, sn, d, dn);
+    logcall("C_VerifyRecover", rv, t, "session %lu, signature of %lu -> %lu bytes, not shown%s",
+            (unsigned long)s, (unsigned long)sn, OUT_N(rv, dn), d ? "" : " (size)");
+    return rv;
+}
+static CK_RV w_WrapKey(CK_SESSION_HANDLE s, CK_MECHANISM *m, CK_OBJECT_HANDLE wk, CK_OBJECT_HANDLE k,
+                       CK_BYTE *out, CK_ULONG *on) {
+    double t = now_ms(); CK_RV rv = real.WrapKey(s, m, wk, k, out, on);
+    char mb[32];
+    logcall("C_WrapKey", rv, t, "session %lu, %s, wrapping key %lu, key %lu -> %lu bytes, not shown%s",
+            (unsigned long)s, m ? mech_name(m->mechanism, mb) : "no mechanism", (unsigned long)wk,
+            (unsigned long)k, OUT_N(rv, on), out ? "" : " (size)");
+    return rv;
+}
+static CK_RV w_UnwrapKey(CK_SESSION_HANDLE s, CK_MECHANISM *m, CK_OBJECT_HANDLE uk, CK_BYTE *w,
+                         CK_ULONG wn, CK_ATTRIBUTE *tp, CK_ULONG n, CK_OBJECT_HANDLE *k) {
+    double t = now_ms(); CK_RV rv = real.UnwrapKey(s, m, uk, w, wn, tp, n, k);
+    char mb[32], ty[200]; attr_types(ty, sizeof ty, tp, n);
+    logcall("C_UnwrapKey", rv, t, "session %lu, %s, unwrapping key %lu, %lu bytes, %s -> key %lu",
+            (unsigned long)s, m ? mech_name(m->mechanism, mb) : "no mechanism", (unsigned long)uk,
+            (unsigned long)wn, n ? ty : "no attributes", OUT_N(rv, k));
+    return rv;
+}
+static CK_RV w_DeriveKey(CK_SESSION_HANDLE s, CK_MECHANISM *m, CK_OBJECT_HANDLE base, CK_ATTRIBUTE *tp,
+                         CK_ULONG n, CK_OBJECT_HANDLE *k) {
+    double t = now_ms(); CK_RV rv = real.DeriveKey(s, m, base, tp, n, k);
+    char mb[32], ty[200]; attr_types(ty, sizeof ty, tp, n);
+    logcall("C_DeriveKey", rv, t, "session %lu, %s, base key %lu, %s -> key %lu", (unsigned long)s,
+            m ? mech_name(m->mechanism, mb) : "no mechanism", (unsigned long)base,
+            n ? ty : "no attributes", OUT_N(rv, k));
+    return rv;
+}
+#undef OUT_N
+
 /* Swap every function the module gave for its wrapper. A function the module
  * left unset (the non-conforming load path does not fetch the mechanism
  * queries) stays unset rather than becoming a wrapper around NULL. */
@@ -356,6 +556,12 @@ static void install_wrappers(void) {
     W(InitPIN); W(GetTokenInfo); W(GenerateRandom); W(GetSlotList);
     W(GetMechanismList); W(GetMechanismInfo); W(DestroyObject); W(GenerateKey);
     W(EncryptInit); W(Encrypt); W(DecryptInit); W(Decrypt);
+    W(GetInfo); W(GetSlotInfo); W(SetPIN); W(CloseAllSessions);
+    W(GetSessionInfo); W(Logout);
+    W(CreateObject); W(CopyObject); W(GetObjectSize); W(SetAttributeValue);
+    W(Digest); W(DigestUpdate); W(DigestFinal); W(EncryptUpdate); W(EncryptFinal);
+    W(DecryptUpdate); W(DecryptFinal); W(Verify); W(SignRecoverInit); W(SignRecover);
+    W(VerifyRecoverInit); W(VerifyRecover); W(WrapKey); W(UnwrapKey); W(DeriveKey);
     #undef W
 }
 
@@ -2462,4 +2668,1273 @@ done:
         if (temp_finish(out, tmp, out_path, ok, &fe) && !rc) { *e = fe; rc = fe.code; }
     }
     return rc;
+}
+
+/* --- expert mode (docs/fhsm-gui-expert-plan.md, stage 1) -------------------
+ *
+ * The module, its slots, tokens and mechanisms as the module describes them,
+ * and the session calls, each a thin and literal wrapper: expert mode is for
+ * seeing what a module answers, so nothing here interprets, retries or
+ * refuses on the module's behalf. A function the module does not implement
+ * is said to be missing rather than called through NULL.
+ * ------------------------------------------------------------------------- */
+
+/* "C_GetSessionInfo failed: CKR_SESSION_HANDLE_INVALID (0xb3)". */
+static int fail_rv(struct p11_err *e, const char *fn, CK_RV rv) {
+    const char *nm = p11_ckr_name((unsigned long)rv);
+    if (nm) return p11_fail(e, 2, "%s failed: %s (0x%lx)\n", fn, nm, (unsigned long)rv);
+    return p11_fail(e, 2, "%s failed (0x%lx)\n", fn, (unsigned long)rv);
+}
+
+static int missing(struct p11_err *e, const char *fn) {
+    return p11_fail(e, 2, "the module does not implement %s\n", fn);
+}
+
+/* CK_VERSION, CK_INFO, CK_SLOT_INFO, CK_SESSION_INFO, CK_MECHANISM_INFO:
+ * PKCS#11 v3.2 §C.6. Declared, as CK_TOKEN_INFO above, so that the
+ * operations stay usable against any module. Same ABI, same layout. */
+struct ck_version { unsigned char major, minor; };
+struct ck_info {
+    struct ck_version cryptokiVersion;
+    unsigned char     manufacturerID[32];
+    CK_FLAGS          flags;
+    unsigned char     libraryDescription[32];
+    struct ck_version libraryVersion;
+};
+struct ck_slot_info {
+    unsigned char     slotDescription[64];
+    unsigned char     manufacturerID[32];
+    CK_FLAGS          flags;
+    struct ck_version hardwareVersion, firmwareVersion;
+};
+struct ck_session_info {
+    CK_SLOT_ID slotID;
+    CK_ULONG   state;
+    CK_FLAGS   flags;
+    CK_ULONG   ulDeviceError;
+};
+struct ck_mechanism_info {
+    CK_ULONG ulMinKeySize, ulMaxKeySize;
+    CK_FLAGS flags;
+};
+
+int pkiops_module_info(struct pkiops_module_info *out, struct p11_err *e) {
+    if (!p11.GetInfo) return missing(e, "C_GetInfo");
+    struct ck_info ci;
+    memset(&ci, 0, sizeof ci);
+    CK_RV rv = p11.GetInfo(&ci);
+    if (rv != CKR_OK) return fail_rv(e, "C_GetInfo", rv);
+    memset(out, 0, sizeof *out);
+    out->cryptoki_major = ci.cryptokiVersion.major;
+    out->cryptoki_minor = ci.cryptokiVersion.minor;
+    field(out->manufacturer, ci.manufacturerID, sizeof ci.manufacturerID);
+    out->flags = (unsigned long)ci.flags;
+    field(out->description, ci.libraryDescription, sizeof ci.libraryDescription);
+    out->library_major = ci.libraryVersion.major;
+    out->library_minor = ci.libraryVersion.minor;
+    return 0;
+}
+
+int pkiops_slot_info(pkiops_handle slot, struct pkiops_slot_info *out, struct p11_err *e) {
+    if (!p11.GetSlotInfo) return missing(e, "C_GetSlotInfo");
+    struct ck_slot_info si;
+    memset(&si, 0, sizeof si);
+    CK_RV rv = p11.GetSlotInfo((CK_SLOT_ID)slot, &si);
+    if (rv != CKR_OK) return fail_rv(e, "C_GetSlotInfo", rv);
+    memset(out, 0, sizeof *out);
+    field(out->description, si.slotDescription, sizeof si.slotDescription);
+    field(out->manufacturer, si.manufacturerID, sizeof si.manufacturerID);
+    out->flags = (unsigned long)si.flags;
+    out->hw_major = si.hardwareVersion.major; out->hw_minor = si.hardwareVersion.minor;
+    out->fw_major = si.firmwareVersion.major; out->fw_minor = si.firmwareVersion.minor;
+    return 0;
+}
+
+int pkiops_token_details(pkiops_handle slot, struct pkiops_token_details *out,
+                         struct p11_err *e) {
+    struct tok_info ti;
+    memset(&ti, 0, sizeof ti);
+    CK_RV rv = p11.GetTokenInfo((CK_SLOT_ID)slot, &ti);
+    if (rv != CKR_OK) return fail_rv(e, "C_GetTokenInfo", rv);
+    memset(out, 0, sizeof *out);
+    field(out->label,        ti.label,          sizeof ti.label);
+    field(out->manufacturer, ti.manufacturerID, sizeof ti.manufacturerID);
+    field(out->model,        ti.model,          sizeof ti.model);
+    field(out->serial,       ti.serialNumber,   sizeof ti.serialNumber);
+    field(out->utc_time,     ti.utcTime,        sizeof ti.utcTime);
+    out->flags           = (unsigned long)ti.flags;
+    out->max_sessions    = (unsigned long)ti.ulMaxSessionCount;
+    out->sessions        = (unsigned long)ti.ulSessionCount;
+    out->max_rw_sessions = (unsigned long)ti.ulMaxRwSessionCount;
+    out->rw_sessions     = (unsigned long)ti.ulRwSessionCount;
+    out->max_pin         = (unsigned long)ti.ulMaxPinLen;
+    out->min_pin         = (unsigned long)ti.ulMinPinLen;
+    out->total_public    = (unsigned long)ti.ulTotalPublicMemory;
+    out->free_public     = (unsigned long)ti.ulFreePublicMemory;
+    out->total_private   = (unsigned long)ti.ulTotalPrivateMemory;
+    out->free_private    = (unsigned long)ti.ulFreePrivateMemory;
+    out->hw_major = ti.hardwareVersion[0]; out->hw_minor = ti.hardwareVersion[1];
+    out->fw_major = ti.firmwareVersion[0]; out->fw_minor = ti.firmwareVersion[1];
+    return 0;
+}
+
+int pkiops_mechanisms(pkiops_handle slot, struct pkiops_mechanism **out, size_t *n,
+                      struct p11_err *e) {
+    *out = NULL; *n = 0;
+    CK_ULONG count = 0;
+    CK_RV rv = p11.GetMechanismList((CK_SLOT_ID)slot, NULL, &count);
+    if (rv != CKR_OK) return fail_rv(e, "C_GetMechanismList", rv);
+    if (!count) return 0;
+    CK_ULONG *types = calloc(count, sizeof *types);
+    if (!types) return p11_fail(e, 2, "out of memory\n");
+    rv = p11.GetMechanismList((CK_SLOT_ID)slot, types, &count);
+    if (rv != CKR_OK) { free(types); return fail_rv(e, "C_GetMechanismList", rv); }
+    struct pkiops_mechanism *m = calloc(count ? count : 1, sizeof *m);
+    if (!m) { free(types); return p11_fail(e, 2, "out of memory\n"); }
+    for (CK_ULONG i = 0; i < count; i++) {
+        struct ck_mechanism_info mi;
+        memset(&mi, 0, sizeof mi);
+        m[i].type = (unsigned long)types[i];
+        /* One mechanism the module cannot describe is a fact about that
+         * mechanism, not a reason to show none: its row says so. */
+        CK_RV r = p11.GetMechanismInfo((CK_SLOT_ID)slot, types[i], &mi);
+        m[i].info_rv = (unsigned long)r;
+        if (r == CKR_OK) {
+            m[i].min_key = (unsigned long)mi.ulMinKeySize;
+            m[i].max_key = (unsigned long)mi.ulMaxKeySize;
+            m[i].flags   = (unsigned long)mi.flags;
+        }
+    }
+    free(types);
+    *out = m; *n = (size_t)count;
+    return 0;
+}
+
+int pkiops_session_open(pkiops_handle slot, int read_write, pkiops_handle *session,
+                        struct p11_err *e) {
+    /* CKF_SERIAL_SESSION always, as v2.40 requires; CKF_RW_SESSION on request.
+     * CKF_RW above is the two together. */
+    CK_FLAGS f = read_write ? CKF_RW : 4UL;
+    CK_SESSION_HANDLE s = 0;
+    CK_RV rv = p11.OpenSession((CK_SLOT_ID)slot, f, NULL, NULL, &s);
+    if (rv != CKR_OK) return fail_rv(e, "C_OpenSession", rv);
+    *session = (pkiops_handle)s;
+    return 0;
+}
+
+int pkiops_session_info(pkiops_handle session, struct pkiops_session_info *out,
+                        struct p11_err *e) {
+    if (!p11.GetSessionInfo) return missing(e, "C_GetSessionInfo");
+    struct ck_session_info si;
+    memset(&si, 0, sizeof si);
+    CK_RV rv = p11.GetSessionInfo((CK_SESSION_HANDLE)session, &si);
+    if (rv != CKR_OK) return fail_rv(e, "C_GetSessionInfo", rv);
+    out->slot         = (pkiops_handle)si.slotID;
+    out->state        = (unsigned long)si.state;
+    out->flags        = (unsigned long)si.flags;
+    out->device_error = (unsigned long)si.ulDeviceError;
+    return 0;
+}
+
+int pkiops_session_close_e(pkiops_handle session, struct p11_err *e) {
+    CK_RV rv = p11.CloseSession((CK_SESSION_HANDLE)session);
+    return rv == CKR_OK ? 0 : fail_rv(e, "C_CloseSession", rv);
+}
+
+int pkiops_session_close_all(pkiops_handle slot, struct p11_err *e) {
+    if (!p11.CloseAllSessions) return missing(e, "C_CloseAllSessions");
+    CK_RV rv = p11.CloseAllSessions((CK_SLOT_ID)slot);
+    return rv == CKR_OK ? 0 : fail_rv(e, "C_CloseAllSessions", rv);
+}
+
+int pkiops_login(pkiops_handle session, unsigned long user_type,
+                 const uint8_t *pin, size_t pin_len, struct p11_err *e) {
+    CK_RV rv = p11.Login((CK_SESSION_HANDLE)session, (CK_ULONG)user_type,
+                         (CK_BYTE*)(uintptr_t)pin, (CK_ULONG)pin_len);
+    return rv == CKR_OK ? 0 : fail_rv(e, "C_Login", rv);
+}
+
+int pkiops_logout(pkiops_handle session, struct p11_err *e) {
+    if (!p11.Logout) return missing(e, "C_Logout");
+    CK_RV rv = p11.Logout((CK_SESSION_HANDLE)session);
+    return rv == CKR_OK ? 0 : fail_rv(e, "C_Logout", rv);
+}
+
+int pkiops_set_pin(pkiops_handle session,
+                   const uint8_t *old_pin, size_t old_len,
+                   const uint8_t *new_pin, size_t new_len, struct p11_err *e) {
+    if (!p11.SetPIN) return missing(e, "C_SetPIN");
+    CK_RV rv = p11.SetPIN((CK_SESSION_HANDLE)session,
+                          (CK_BYTE*)(uintptr_t)old_pin, (CK_ULONG)old_len,
+                          (CK_BYTE*)(uintptr_t)new_pin, (CK_ULONG)new_len);
+    return rv == CKR_OK ? 0 : fail_rv(e, "C_SetPIN", rv);
+}
+
+int pkiops_init_pin(pkiops_handle session, const uint8_t *pin, size_t pin_len,
+                    struct p11_err *e) {
+    CK_RV rv = p11.InitPIN((CK_SESSION_HANDLE)session, (CK_BYTE*)(uintptr_t)pin,
+                           (CK_ULONG)pin_len);
+    return rv == CKR_OK ? 0 : fail_rv(e, "C_InitPIN", rv);
+}
+
+/* --- expert mode, stage 2: objects (docs/fhsm-gui-expert-plan.md) ---------
+ *
+ * Templates come from tools/p11_template, as a person typed them. Every
+ * attribute is read on its own, so that one the module refuses is a fact
+ * about that attribute -- CKR_ATTRIBUTE_SENSITIVE, CKR_ATTRIBUTE_TYPE_INVALID
+ * -- and not a reason to show nothing.
+ * ------------------------------------------------------------------------- */
+#include "p11_template.h"
+
+#define CKR_ATTRIBUTE_SENSITIVE_    0x011UL
+#define CKR_ATTRIBUTE_TYPE_INVALID_ 0x012UL
+#define CKR_OBJECT_HANDLE_INVALID_  0x082UL
+#define CKR_SESSION_HANDLE_INVALID_ 0x0B3UL
+#define CKR_SESSION_CLOSED_         0x0B0UL
+
+/* A template as the module takes it. The values are the template's own:
+ * nothing is copied, and nothing outlives the call. */
+static CK_ATTRIBUTE *ck_template(const struct p11_tmpl *t, struct p11_err *e) {
+    CK_ATTRIBUTE *a = calloc(t && t->n ? t->n : 1, sizeof *a);
+    if (!a) { p11_fail(e, 2, "out of memory\n"); return NULL; }
+    for (size_t i = 0; t && i < t->n; i++) {
+        a[i].type = (CK_ULONG)t->a[i].type;
+        a[i].pValue = t->a[i].value;
+        a[i].ulValueLen = (CK_ULONG)t->a[i].len;
+    }
+    return a;
+}
+
+int pkiops_find(pkiops_handle session, const struct p11_tmpl *t, size_t max,
+                pkiops_handle **out, size_t *n, struct p11_err *e) {
+    *out = NULL; *n = 0;
+    CK_ATTRIBUTE *a = ck_template(t, e);
+    if (!a) return e->code;
+    CK_RV rv = p11.FindObjectsInit((CK_SESSION_HANDLE)session, a, t ? (CK_ULONG)t->n : 0);
+    free(a);
+    if (rv != CKR_OK) return fail_rv(e, "C_FindObjectsInit", rv);
+    pkiops_handle *h = NULL;
+    size_t have = 0, room = 0;
+    for (;;) {
+        CK_OBJECT_HANDLE batch[64];
+        CK_ULONG got = 0;
+        rv = p11.FindObjects((CK_SESSION_HANDLE)session, batch, 64, &got);
+        if (rv != CKR_OK) break;
+        if (got == 0) break;
+        if (have + got > room) {
+            size_t nr = room ? room * 2 : 64;
+            while (nr < have + got) nr *= 2;
+            pkiops_handle *nh = realloc(h, nr * sizeof *nh);
+            if (!nh) { rv = 0x002UL; break; }   /* CKR_HOST_MEMORY */
+            h = nh; room = nr;
+        }
+        for (CK_ULONG i = 0; i < got; i++) h[have++] = (pkiops_handle)batch[i];
+        if (max && have >= max) { have = max; break; }
+    }
+    /* Ended whatever happened: a search left open blocks the session. */
+    p11.FindObjectsFinal((CK_SESSION_HANDLE)session);
+    if (rv != CKR_OK) { free(h); return fail_rv(e, "C_FindObjects", rv); }
+    *out = h; *n = have;
+    return 0;
+}
+
+void pkiops_attrvals_free(struct pkiops_attrval *v, size_t n) {
+    for (size_t i = 0; v && i < n; i++) {
+        if (v[i].value) { OPENSSL_cleanse(v[i].value, v[i].len); free(v[i].value); }
+        free(v[i].text);
+    }
+    free(v);
+}
+
+/* A nested template (CKA_WRAP_TEMPLATE and the others): its attributes'
+ * types and lengths, read with the standard's second call, and never their
+ * values. */
+static char *nested_text(CK_SESSION_HANDLE s, CK_OBJECT_HANDLE o, CK_ULONG type, CK_ULONG len) {
+    size_t count = (size_t)len / sizeof(CK_ATTRIBUTE);
+    char *txt = malloc(1024);
+    if (!txt) return NULL;
+    if (count == 0) { snprintf(txt, 1024, "an empty template"); return txt; }
+    CK_ATTRIBUTE *in = calloc(count, sizeof *in);
+    if (!in) { free(txt); return NULL; }
+    CK_ATTRIBUTE outer = { type, in, (CK_ULONG)(count * sizeof *in) };
+    CK_RV rv = p11.GetAttributeValue(s, o, &outer, 1);
+    size_t used = 0;
+    if (rv != CKR_OK) {
+        const char *nm = p11_ckr_name((unsigned long)rv);
+        snprintf(txt, 1024, "a template of %zu attributes; reading them: %s", count, nm ? nm : "?");
+    } else {
+        int w = snprintf(txt, 1024, "a template of %zu: ", count);
+        used = w > 0 ? (size_t)w : 0;
+        for (size_t i = 0; i < count && used < 1000; i++) {
+            const char *nm = p11_cka_name((unsigned long)in[i].type);
+            w = nm ? snprintf(txt + used, 1024 - used, "%s%s (%lu bytes)", i ? ", " : "", nm,
+                              (unsigned long)in[i].ulValueLen)
+                   : snprintf(txt + used, 1024 - used, "%s0x%lx (%lu bytes)", i ? ", " : "",
+                              (unsigned long)in[i].type, (unsigned long)in[i].ulValueLen);
+            if (w < 0) break;
+            used += (size_t)w;
+        }
+    }
+    free(in);
+    return txt;
+}
+
+/* One attribute: its length, then its value. */
+static int read_one(CK_SESSION_HANDLE s, CK_OBJECT_HANDLE o, struct pkiops_attrval *v,
+                    struct p11_err *e) {
+    CK_ATTRIBUTE a = { (CK_ULONG)v->type, NULL, 0 };
+    CK_RV rv = p11.GetAttributeValue(s, o, &a, 1);
+    if (rv == CKR_OBJECT_HANDLE_INVALID_ || rv == CKR_SESSION_HANDLE_INVALID_
+        || rv == CKR_SESSION_CLOSED_)
+        return fail_rv(e, "C_GetAttributeValue", rv);
+    v->rv = (unsigned long)rv;
+    if (rv != CKR_OK) return 0;
+    if (a.ulValueLen == ~(CK_ULONG)0) { v->rv = CKR_ATTRIBUTE_SENSITIVE_; return 0; }
+    if (p11_attr_kind_of(v->type) == P11_KIND_TEMPLATE) {
+        v->text = nested_text(s, o, a.type, a.ulValueLen);
+        return 0;
+    }
+    if (a.ulValueLen == 0) return 0;
+    v->value = malloc((size_t)a.ulValueLen);
+    if (!v->value) return p11_fail(e, 2, "out of memory\n");
+    a.pValue = v->value;
+    rv = p11.GetAttributeValue(s, o, &a, 1);
+    v->rv = (unsigned long)rv;
+    if (rv != CKR_OK) {
+        OPENSSL_cleanse(v->value, (size_t)a.ulValueLen);
+        free(v->value); v->value = NULL;
+        return 0;
+    }
+    v->len = (size_t)a.ulValueLen;
+    return 0;
+}
+
+int pkiops_attr_read(pkiops_handle session, pkiops_handle object,
+                     const unsigned long *types, size_t n_types,
+                     struct pkiops_attrval **out, struct p11_err *e) {
+    *out = NULL;
+    struct pkiops_attrval *v = calloc(n_types ? n_types : 1, sizeof *v);
+    if (!v) return p11_fail(e, 2, "out of memory\n");
+    for (size_t i = 0; i < n_types; i++) {
+        v[i].type = types[i];
+        if (read_one((CK_SESSION_HANDLE)session, (CK_OBJECT_HANDLE)object, &v[i], e)) {
+            pkiops_attrvals_free(v, n_types);
+            return e->code;
+        }
+    }
+    *out = v;
+    return 0;
+}
+
+int pkiops_attr_read_all(pkiops_handle session, pkiops_handle object, int secrets,
+                         struct pkiops_attrval **out, size_t *n, struct p11_err *e) {
+    *out = NULL; *n = 0;
+    /* The class first: whether a value is a key's secret depends on it. */
+    struct pkiops_attrval cls = { 0 };          /* type 0: CKA_CLASS */
+    if (read_one((CK_SESSION_HANDLE)session, (CK_OBJECT_HANDLE)object, &cls, e)) return e->code;
+    unsigned long cls_v = ~0UL;
+    if (cls.rv == CKR_OK && cls.len == sizeof cls_v && cls.value)
+        memcpy(&cls_v, cls.value, sizeof cls_v);
+    free(cls.value);
+    free(cls.text);
+    int is_key = cls_v == CKO_PRIVATE_KEY || cls_v == CKO_SECRET_KEY;
+
+    size_t total = 0;
+    while (p11_cka_at(total, NULL)) total++;
+    struct pkiops_attrval *v = calloc(total ? total : 1, sizeof *v);
+    if (!v) return p11_fail(e, 2, "out of memory\n");
+    for (size_t i = 0; i < total; i++) {
+        p11_cka_at(i, &v[i].type);
+        if (is_key && !secrets && p11_attr_is_secret(v[i].type)) {
+            v[i].rv = PKIOPS_ATTR_NOT_READ;
+            continue;
+        }
+        if (read_one((CK_SESSION_HANDLE)session, (CK_OBJECT_HANDLE)object, &v[i], e)) {
+            pkiops_attrvals_free(v, total);
+            return e->code;
+        }
+    }
+    *out = v; *n = total;
+    return 0;
+}
+
+int pkiops_attr_set(pkiops_handle session, pkiops_handle object, const struct p11_tmpl *t,
+                    struct p11_err *e) {
+    if (!p11.SetAttributeValue) return missing(e, "C_SetAttributeValue");
+    if (!t || !t->n) return p11_fail(e, 1, "the template is empty: nothing to set\n");
+    CK_ATTRIBUTE *a = ck_template(t, e);
+    if (!a) return e->code;
+    CK_RV rv = p11.SetAttributeValue((CK_SESSION_HANDLE)session, (CK_OBJECT_HANDLE)object,
+                                     a, (CK_ULONG)t->n);
+    free(a);
+    return rv == CKR_OK ? 0 : fail_rv(e, "C_SetAttributeValue", rv);
+}
+
+int pkiops_create(pkiops_handle session, const struct p11_tmpl *t, pkiops_handle *object,
+                  struct p11_err *e) {
+    if (!p11.CreateObject) return missing(e, "C_CreateObject");
+    CK_ATTRIBUTE *a = ck_template(t, e);
+    if (!a) return e->code;
+    CK_OBJECT_HANDLE h = 0;
+    CK_RV rv = p11.CreateObject((CK_SESSION_HANDLE)session, a, t ? (CK_ULONG)t->n : 0, &h);
+    free(a);
+    if (rv != CKR_OK) return fail_rv(e, "C_CreateObject", rv);
+    *object = (pkiops_handle)h;
+    return 0;
+}
+
+int pkiops_copy(pkiops_handle session, pkiops_handle object, const struct p11_tmpl *t,
+                pkiops_handle *copy, struct p11_err *e) {
+    if (!p11.CopyObject) return missing(e, "C_CopyObject");
+    CK_ATTRIBUTE *a = ck_template(t, e);
+    if (!a) return e->code;
+    CK_OBJECT_HANDLE h = 0;
+    CK_RV rv = p11.CopyObject((CK_SESSION_HANDLE)session, (CK_OBJECT_HANDLE)object,
+                              a, t ? (CK_ULONG)t->n : 0, &h);
+    free(a);
+    if (rv != CKR_OK) return fail_rv(e, "C_CopyObject", rv);
+    *copy = (pkiops_handle)h;
+    return 0;
+}
+
+int pkiops_object_size(pkiops_handle session, pkiops_handle object, unsigned long *size,
+                       struct p11_err *e) {
+    if (!p11.GetObjectSize) return missing(e, "C_GetObjectSize");
+    CK_ULONG sz = 0;
+    CK_RV rv = p11.GetObjectSize((CK_SESSION_HANDLE)session, (CK_OBJECT_HANDLE)object, &sz);
+    if (rv != CKR_OK) return fail_rv(e, "C_GetObjectSize", rv);
+    *size = (unsigned long)sz;
+    return 0;
+}
+
+/* --- expert mode, stage 3: operations (docs/fhsm-gui-expert-plan.md) ------
+ *
+ * The mechanism and its parameter come from tools/p11_mech, as a person typed
+ * them; templates from tools/p11_template. Each call is the standard's own:
+ * the size first where the standard offers it, then the call. Nothing is
+ * retried or interpreted, beyond growing a buffer the module says is short.
+ * ------------------------------------------------------------------------- */
+#include "p11_mech.h"
+
+#define CKR_BUFFER_TOO_SMALL_ 0x150UL
+
+static CK_MECHANISM ck_mech(const struct p11_mech *m) {
+    CK_MECHANISM c = { (CK_ULONG)m->type, m->param, (CK_ULONG)m->param_len };
+    return c;
+}
+
+/* Output gathered across calls, wiped when dropped. */
+struct acc { uint8_t *p; size_t n, cap; };
+
+static int acc_room(struct acc *a, size_t more, struct p11_err *e) {
+    if (a->n + more <= a->cap) return 0;
+    size_t c = a->cap ? a->cap : 256;
+    while (c < a->n + more) c *= 2;
+    uint8_t *q = malloc(c);
+    if (!q) return p11_fail(e, 2, "out of memory\n");
+    if (a->p) { memcpy(q, a->p, a->n); OPENSSL_cleanse(a->p, a->cap); free(a->p); }
+    a->p = q; a->cap = c;
+    return 0;
+}
+
+static void acc_drop(struct acc *a) {
+    if (a->p) { OPENSSL_cleanse(a->p, a->cap); free(a->p); }
+    memset(a, 0, sizeof *a);
+}
+
+/* One call that writes output, CK_BYTE_PTR + CK_ULONG_PTR, with or without
+ * input. `query`: ask for the size first (NULL output), as single-part calls
+ * and finals do; otherwise offer room for the input and some, and grow on
+ * CKR_BUFFER_TOO_SMALL. */
+enum out_fn { OF_DIGEST, OF_ENCRYPT, OF_DECRYPT, OF_SIGN, OF_SIGN_RECOVER, OF_VERIFY_RECOVER,
+              OF_ENCRYPT_UPDATE, OF_DECRYPT_UPDATE, OF_DIGEST_FINAL, OF_ENCRYPT_FINAL,
+              OF_DECRYPT_FINAL, OF_SIGN_FINAL };
+
+static const char *of_name(enum out_fn f) {
+    static const char *const n[] = { "C_Digest", "C_Encrypt", "C_Decrypt", "C_Sign", "C_SignRecover",
+        "C_VerifyRecover", "C_EncryptUpdate", "C_DecryptUpdate", "C_DigestFinal", "C_EncryptFinal",
+        "C_DecryptFinal", "C_SignFinal" };
+    return n[f];
+}
+
+static CK_RV of_call(enum out_fn f, CK_SESSION_HANDLE s, CK_BYTE *in, CK_ULONG n, CK_BYTE *out,
+                     CK_ULONG *on) {
+    switch (f) {
+    case OF_DIGEST:         return p11.Digest(s, in, n, out, on);
+    case OF_ENCRYPT:        return p11.Encrypt(s, in, n, out, on);
+    case OF_DECRYPT:        return p11.Decrypt(s, in, n, out, on);
+    case OF_SIGN:           return p11.Sign(s, in, n, out, on);
+    case OF_SIGN_RECOVER:   return p11.SignRecover(s, in, n, out, on);
+    case OF_VERIFY_RECOVER: return p11.VerifyRecover(s, in, n, out, on);
+    case OF_ENCRYPT_UPDATE: return p11.EncryptUpdate(s, in, n, out, on);
+    case OF_DECRYPT_UPDATE: return p11.DecryptUpdate(s, in, n, out, on);
+    case OF_DIGEST_FINAL:   return p11.DigestFinal(s, out, on);
+    case OF_ENCRYPT_FINAL:  return p11.EncryptFinal(s, out, on);
+    case OF_DECRYPT_FINAL:  return p11.DecryptFinal(s, out, on);
+    case OF_SIGN_FINAL:     return p11.SignFinal(s, out, on);
+    }
+    return 0x5UL;   /* CKR_GENERAL_ERROR */
+}
+
+static int out_call(enum out_fn f, CK_SESSION_HANDLE s, const uint8_t *in, size_t n, int query,
+                    struct acc *a, struct p11_err *e) {
+    CK_ULONG room = (CK_ULONG)(n + 256);
+    CK_RV rv;
+    if (query) {
+        room = 0;
+        rv = of_call(f, s, (CK_BYTE *)(uintptr_t)in, (CK_ULONG)n, NULL, &room);
+        if (rv != CKR_OK) return fail_rv(e, of_name(f), rv);
+    }
+    for (int tries = 0; ; tries++) {
+        if (acc_room(a, (size_t)room + 1, e)) return e->code;
+        CK_ULONG got = room;
+        rv = of_call(f, s, (CK_BYTE *)(uintptr_t)in, (CK_ULONG)n, a->p + a->n, &got);
+        if (rv == CKR_BUFFER_TOO_SMALL_ && tries < 2 && got > room) { room = got; continue; }
+        if (rv != CKR_OK) return fail_rv(e, of_name(f), rv);
+        a->n += (size_t)got;
+        return 0;
+    }
+}
+
+int pkiops_x_crypt(pkiops_handle session, enum pkiops_xop op, struct p11_mech *m, pkiops_handle key,
+                   const uint8_t *in, size_t in_len, const uint8_t *sig, size_t sig_len,
+                   size_t chunk, uint8_t **out, size_t *out_len, struct p11_err *e) {
+    *out = NULL; *out_len = 0;
+    CK_SESSION_HANDLE s = (CK_SESSION_HANDLE)session;
+    CK_OBJECT_HANDLE k = (CK_OBJECT_HANDLE)key;
+    p11_mech_set_data_len(m, in_len);
+    CK_MECHANISM cm = ck_mech(m);
+    const int multi = chunk > 0;
+    if (multi && (op == PKIOPS_XOP_SIGN_RECOVER || op == PKIOPS_XOP_VERIFY_RECOVER))
+        return p11_fail(e, 1, "recovery has no multi-part form: leave the part size at 0\n");
+
+    /* Init. */
+    CK_RV rv;
+    const char *init_name;
+    switch (op) {
+    case PKIOPS_XOP_DIGEST:  init_name = "C_DigestInit";  rv = p11.DigestInit(s, &cm); break;
+    case PKIOPS_XOP_ENCRYPT:
+        if (!p11.EncryptInit) return missing(e, "C_EncryptInit");
+        init_name = "C_EncryptInit"; rv = p11.EncryptInit(s, &cm, k); break;
+    case PKIOPS_XOP_DECRYPT:
+        if (!p11.DecryptInit) return missing(e, "C_DecryptInit");
+        init_name = "C_DecryptInit"; rv = p11.DecryptInit(s, &cm, k); break;
+    case PKIOPS_XOP_SIGN:    init_name = "C_SignInit";    rv = p11.SignInit(s, &cm, k); break;
+    case PKIOPS_XOP_VERIFY:  init_name = "C_VerifyInit";  rv = p11.VerifyInit(s, &cm, k); break;
+    case PKIOPS_XOP_SIGN_RECOVER:
+        if (!p11.SignRecoverInit || !p11.SignRecover) return missing(e, "C_SignRecover");
+        init_name = "C_SignRecoverInit"; rv = p11.SignRecoverInit(s, &cm, k); break;
+    case PKIOPS_XOP_VERIFY_RECOVER:
+        if (!p11.VerifyRecoverInit || !p11.VerifyRecover) return missing(e, "C_VerifyRecover");
+        init_name = "C_VerifyRecoverInit"; rv = p11.VerifyRecoverInit(s, &cm, k); break;
+    default:
+        return p11_fail(e, 1, "no such operation\n");
+    }
+    if (rv != CKR_OK) return fail_rv(e, init_name, rv);
+
+    struct acc a = { 0 };
+    int rc = 0;
+    if (!multi) {
+        switch (op) {
+        case PKIOPS_XOP_DIGEST:
+            rc = p11.Digest ? out_call(OF_DIGEST, s, in, in_len, 1, &a, e) : missing(e, "C_Digest");
+            break;
+        case PKIOPS_XOP_ENCRYPT: rc = out_call(OF_ENCRYPT, s, in, in_len, 1, &a, e); break;
+        case PKIOPS_XOP_DECRYPT: rc = out_call(OF_DECRYPT, s, in, in_len, 1, &a, e); break;
+        case PKIOPS_XOP_SIGN:    rc = out_call(OF_SIGN, s, in, in_len, 1, &a, e); break;
+        case PKIOPS_XOP_SIGN_RECOVER: rc = out_call(OF_SIGN_RECOVER, s, in, in_len, 1, &a, e); break;
+        case PKIOPS_XOP_VERIFY_RECOVER: rc = out_call(OF_VERIFY_RECOVER, s, sig, sig_len, 1, &a, e); break;
+        case PKIOPS_XOP_VERIFY:
+            if (!p11.Verify) { rc = missing(e, "C_Verify"); break; }
+            rv = p11.Verify(s, (CK_BYTE *)(uintptr_t)in, (CK_ULONG)in_len,
+                            (CK_BYTE *)(uintptr_t)sig, (CK_ULONG)sig_len);
+            if (rv != CKR_OK) rc = fail_rv(e, "C_Verify", rv);
+            break;
+        }
+    } else {
+        /* Every part through ..Update, then ..Final. An empty input is one
+         * empty part, so that the Update is still called. */
+        size_t off = 0;
+        do {
+            size_t part = in_len - off < chunk ? in_len - off : chunk;
+            const uint8_t *pp = in ? in + off : NULL;
+            switch (op) {
+            case PKIOPS_XOP_DIGEST:
+                if (!p11.DigestUpdate) { rc = missing(e, "C_DigestUpdate"); break; }
+                rv = p11.DigestUpdate(s, (CK_BYTE *)(uintptr_t)pp, (CK_ULONG)part);
+                if (rv != CKR_OK) rc = fail_rv(e, "C_DigestUpdate", rv);
+                break;
+            case PKIOPS_XOP_SIGN:
+                rv = p11.SignUpdate(s, (CK_BYTE *)(uintptr_t)pp, (CK_ULONG)part);
+                if (rv != CKR_OK) rc = fail_rv(e, "C_SignUpdate", rv);
+                break;
+            case PKIOPS_XOP_VERIFY:
+                rv = p11.VerifyUpdate(s, (CK_BYTE *)(uintptr_t)pp, (CK_ULONG)part);
+                if (rv != CKR_OK) rc = fail_rv(e, "C_VerifyUpdate", rv);
+                break;
+            case PKIOPS_XOP_ENCRYPT:
+                rc = p11.EncryptUpdate ? out_call(OF_ENCRYPT_UPDATE, s, pp, part, 0, &a, e)
+                                       : missing(e, "C_EncryptUpdate");
+                break;
+            case PKIOPS_XOP_DECRYPT:
+                rc = p11.DecryptUpdate ? out_call(OF_DECRYPT_UPDATE, s, pp, part, 0, &a, e)
+                                       : missing(e, "C_DecryptUpdate");
+                break;
+            default:
+                break;
+            }
+            off += part;
+        } while (!rc && off < in_len);
+        if (!rc) switch (op) {
+            case PKIOPS_XOP_DIGEST:
+                rc = p11.DigestFinal ? out_call(OF_DIGEST_FINAL, s, NULL, 0, 1, &a, e) : missing(e, "C_DigestFinal");
+                break;
+            case PKIOPS_XOP_SIGN:    rc = out_call(OF_SIGN_FINAL, s, NULL, 0, 1, &a, e); break;
+            case PKIOPS_XOP_ENCRYPT:
+                rc = p11.EncryptFinal ? out_call(OF_ENCRYPT_FINAL, s, NULL, 0, 1, &a, e) : missing(e, "C_EncryptFinal");
+                break;
+            case PKIOPS_XOP_DECRYPT:
+                rc = p11.DecryptFinal ? out_call(OF_DECRYPT_FINAL, s, NULL, 0, 1, &a, e) : missing(e, "C_DecryptFinal");
+                break;
+            case PKIOPS_XOP_VERIFY:
+                rv = p11.VerifyFinal(s, (CK_BYTE *)(uintptr_t)sig, (CK_ULONG)sig_len);
+                if (rv != CKR_OK) rc = fail_rv(e, "C_VerifyFinal", rv);
+                break;
+            default:
+                break;
+        }
+    }
+    if (rc) { acc_drop(&a); return rc; }
+    if (a.n) {
+        *out = malloc(a.n);
+        if (!*out) { acc_drop(&a); return p11_fail(e, 2, "out of memory\n"); }
+        memcpy(*out, a.p, a.n);
+        *out_len = a.n;
+    }
+    acc_drop(&a);
+    return 0;
+}
+
+int pkiops_x_wrap(pkiops_handle session, struct p11_mech *m, pkiops_handle wrapping,
+                  pkiops_handle key, uint8_t **out, size_t *out_len, struct p11_err *e) {
+    *out = NULL; *out_len = 0;
+    if (!p11.WrapKey) return missing(e, "C_WrapKey");
+    CK_MECHANISM cm = ck_mech(m);
+    CK_ULONG n = 0;
+    CK_RV rv = p11.WrapKey((CK_SESSION_HANDLE)session, &cm, (CK_OBJECT_HANDLE)wrapping,
+                           (CK_OBJECT_HANDLE)key, NULL, &n);
+    if (rv != CKR_OK) return fail_rv(e, "C_WrapKey", rv);
+    uint8_t *buf = malloc(n ? n : 1);
+    if (!buf) return p11_fail(e, 2, "out of memory\n");
+    rv = p11.WrapKey((CK_SESSION_HANDLE)session, &cm, (CK_OBJECT_HANDLE)wrapping,
+                     (CK_OBJECT_HANDLE)key, buf, &n);
+    if (rv != CKR_OK) { free(buf); return fail_rv(e, "C_WrapKey", rv); }
+    *out = buf; *out_len = (size_t)n;
+    return 0;
+}
+
+int pkiops_x_unwrap(pkiops_handle session, struct p11_mech *m, pkiops_handle unwrapping,
+                    const uint8_t *wrapped, size_t len, const struct p11_tmpl *t,
+                    pkiops_handle *key, struct p11_err *e) {
+    if (!p11.UnwrapKey) return missing(e, "C_UnwrapKey");
+    CK_ATTRIBUTE *a = ck_template(t, e);
+    if (!a) return e->code;
+    CK_MECHANISM cm = ck_mech(m);
+    CK_OBJECT_HANDLE h = 0;
+    CK_RV rv = p11.UnwrapKey((CK_SESSION_HANDLE)session, &cm, (CK_OBJECT_HANDLE)unwrapping,
+                             (CK_BYTE *)(uintptr_t)wrapped, (CK_ULONG)len, a,
+                             t ? (CK_ULONG)t->n : 0, &h);
+    free(a);
+    if (rv != CKR_OK) return fail_rv(e, "C_UnwrapKey", rv);
+    *key = (pkiops_handle)h;
+    return 0;
+}
+
+int pkiops_x_derive(pkiops_handle session, struct p11_mech *m, pkiops_handle base,
+                    const struct p11_tmpl *t, pkiops_handle *key, struct p11_err *e) {
+    if (!p11.DeriveKey) return missing(e, "C_DeriveKey");
+    CK_ATTRIBUTE *a = ck_template(t, e);
+    if (!a) return e->code;
+    CK_MECHANISM cm = ck_mech(m);
+    CK_OBJECT_HANDLE h = 0;
+    CK_RV rv = p11.DeriveKey((CK_SESSION_HANDLE)session, &cm, (CK_OBJECT_HANDLE)base, a,
+                             t ? (CK_ULONG)t->n : 0, &h);
+    free(a);
+    if (rv != CKR_OK) return fail_rv(e, "C_DeriveKey", rv);
+    *key = (pkiops_handle)h;
+    return 0;
+}
+
+int pkiops_x_generate_key(pkiops_handle session, struct p11_mech *m, const struct p11_tmpl *t,
+                          pkiops_handle *key, struct p11_err *e) {
+    if (!p11.GenerateKey) return missing(e, "C_GenerateKey");
+    CK_ATTRIBUTE *a = ck_template(t, e);
+    if (!a) return e->code;
+    CK_MECHANISM cm = ck_mech(m);
+    CK_OBJECT_HANDLE h = 0;
+    CK_RV rv = p11.GenerateKey((CK_SESSION_HANDLE)session, &cm, a, t ? (CK_ULONG)t->n : 0, &h);
+    free(a);
+    if (rv != CKR_OK) return fail_rv(e, "C_GenerateKey", rv);
+    *key = (pkiops_handle)h;
+    return 0;
+}
+
+int pkiops_x_generate_pair(pkiops_handle session, struct p11_mech *m,
+                           const struct p11_tmpl *pub_t, const struct p11_tmpl *priv_t,
+                           pkiops_handle *pub, pkiops_handle *priv, struct p11_err *e) {
+    CK_ATTRIBUTE *pa = ck_template(pub_t, e);
+    if (!pa) return e->code;
+    CK_ATTRIBUTE *va = ck_template(priv_t, e);
+    if (!va) { free(pa); return e->code; }
+    CK_MECHANISM cm = ck_mech(m);
+    CK_OBJECT_HANDLE hp = 0, hv = 0;
+    CK_RV rv = p11.GenerateKeyPair((CK_SESSION_HANDLE)session, &cm, pa, pub_t ? (CK_ULONG)pub_t->n : 0,
+                                   va, priv_t ? (CK_ULONG)priv_t->n : 0, &hp, &hv);
+    free(pa);
+    free(va);
+    if (rv != CKR_OK) return fail_rv(e, "C_GenerateKeyPair", rv);
+    *pub = (pkiops_handle)hp;
+    *priv = (pkiops_handle)hv;
+    return 0;
+}
+
+int pkiops_x_random(pkiops_handle session, size_t n, uint8_t **out, struct p11_err *e) {
+    *out = NULL;
+    if (n == 0 || n > 1024UL * 1024UL) return p11_fail(e, 1, "from 1 byte to 1 MiB of random\n");
+    uint8_t *buf = malloc(n);
+    if (!buf) return p11_fail(e, 2, "out of memory\n");
+    CK_RV rv = p11.GenerateRandom((CK_SESSION_HANDLE)session, buf, (CK_ULONG)n);
+    if (rv != CKR_OK) { free(buf); return fail_rv(e, "C_GenerateRandom", rv); }
+    *out = buf;
+    return 0;
+}
+
+/* --- expert mode, stage 4: import and export (docs/fhsm-gui-expert-plan.md) --
+ *
+ * A key is imported as the standard writes it -- PKCS#11 v3.2 §6 -- not in a
+ * module's own form: an RSA key by its eight components, an EC key by
+ * CKA_EC_PARAMS and its scalar, an Edwards key by its RFC 8032 bytes, an
+ * ML-DSA key by its FIPS 204 encoding and CKA_PARAMETER_SET. Any module that
+ * takes C_CreateObject for keys takes these. */
+#include <openssl/objects.h>
+#include <openssl/pkcs12.h>
+
+#define XI_CKA_PRIVATE          0x00000002UL
+#define XI_CKA_CERTIFICATE_TYPE 0x00000080UL
+#define XI_CKA_ISSUER           0x00000081UL
+#define XI_CKA_SERIAL_NUMBER    0x00000082UL
+#define XI_CKA_SUBJECT          0x00000101UL
+#define XI_CKA_ID               0x00000102UL
+#define XI_CKA_SENSITIVE        0x00000103UL
+#define XI_CKA_ENCRYPT          0x00000104UL
+#define XI_CKA_DECRYPT          0x00000105UL
+#define XI_CKA_SIGN             0x00000108UL
+#define XI_CKA_VERIFY           0x0000010AUL
+#define XI_CKA_DERIVE           0x0000010CUL
+#define XI_CKA_PUBLIC_KEY_INFO  0x00000129UL
+#define XI_CKA_EXTRACTABLE      0x00000162UL
+#define XI_CKC_X_509            0x00000000UL
+
+static const uint8_t XI_OID_ED25519[] = { 0x06, 0x03, 0x2B, 0x65, 0x70 };
+static const uint8_t XI_OID_ED448[]   = { 0x06, 0x03, 0x2B, 0x65, 0x71 };
+
+/* One key, as the standard's attributes. Every buffer is malloc'd; the
+ * private ones are wiped when freed. */
+struct xi_key {
+    CK_ULONG ckk;
+    char what[48];
+    uint8_t *params; size_t params_len;     /* CKA_EC_PARAMS */
+    uint8_t *point; size_t point_len;       /* CKA_EC_POINT, a DER OCTET STRING */
+    uint8_t *pubval; size_t pubval_len;     /* ML-DSA: the public CKA_VALUE */
+    CK_ULONG pset;                          /* ML-DSA: CKA_PARAMETER_SET */
+    uint8_t *rsa[8]; size_t rsa_len[8];     /* n, e, then d p q dp dq qinv */
+    uint8_t *priv; size_t priv_len;         /* EC scalar, Edwards or ML-DSA bytes */
+    uint8_t ski[20];                        /* the SHA-1 of the public key */
+};
+
+static void xi_key_free(struct xi_key *k) {
+    free(k->params); free(k->point); free(k->pubval);
+    for (int i = 0; i < 8; i++) {
+        if (k->rsa[i]) { OPENSSL_cleanse(k->rsa[i], k->rsa_len[i]); free(k->rsa[i]); }
+    }
+    if (k->priv) { OPENSSL_cleanse(k->priv, k->priv_len); free(k->priv); }
+    memset(k, 0, sizeof *k);
+}
+
+static uint8_t *xi_dup(const void *p, size_t n) {
+    uint8_t *b = malloc(n ? n : 1);
+    if (b && n) memcpy(b, p, n);
+    return b;
+}
+
+/* A DER OCTET STRING around `p`: CKA_EC_POINT as the standard writes it. */
+static uint8_t *xi_octets(const uint8_t *p, size_t n, size_t *out_len) {
+    ASN1_OCTET_STRING *o = ASN1_OCTET_STRING_new();
+    uint8_t *der = NULL, *b = NULL;
+    int l = 0;
+    if (o && ASN1_OCTET_STRING_set(o, p, (int)n) == 1) l = i2d_ASN1_OCTET_STRING(o, &der);
+    if (l > 0) { b = xi_dup(der, (size_t)l); *out_len = (size_t)l; }
+    OPENSSL_free(der);
+    ASN1_OCTET_STRING_free(o);
+    return b;
+}
+
+static int xi_bn(const EVP_PKEY *k, const char *name, uint8_t **out, size_t *len, size_t pad) {
+    BIGNUM *bn = NULL;
+    if (EVP_PKEY_get_bn_param(k, name, &bn) != 1 || !bn) return 0;
+    size_t n = pad ? pad : (size_t)BN_num_bytes(bn);
+    uint8_t *b = malloc(n ? n : 1);
+    int ok = b && (pad ? BN_bn2binpad(bn, b, (int)n) == (int)n : BN_bn2bin(bn, b) == (int)n);
+    BN_clear_free(bn);
+    if (!ok) { free(b); return 0; }
+    *out = b; *len = n;
+    return 1;
+}
+
+static int xi_raw(const EVP_PKEY *k, int priv, uint8_t **out, size_t *len) {
+    size_t n = 0;
+    int ok = priv ? EVP_PKEY_get_raw_private_key(k, NULL, &n) : EVP_PKEY_get_raw_public_key(k, NULL, &n);
+    if (ok != 1 || n == 0) return 0;
+    uint8_t *b = malloc(n);
+    if (!b) return 0;
+    ok = priv ? EVP_PKEY_get_raw_private_key(k, b, &n) : EVP_PKEY_get_raw_public_key(k, b, &n);
+    if (ok != 1) { OPENSSL_cleanse(b, n); free(b); return 0; }
+    *out = b; *len = n;
+    return 1;
+}
+
+/* The key's attributes; its private ones with `with_priv`. */
+static int xi_key_of(EVP_PKEY *k, int with_priv, struct xi_key *x, struct p11_err *e) {
+    memset(x, 0, sizeof *x);
+    if (!ski_of(k, x->ski)) return p11_fail(e, 1, "the key's public half does not encode\n");
+    if (EVP_PKEY_is_a(k, "RSA")) {
+        static const char *const nm[8] = {
+            OSSL_PKEY_PARAM_RSA_N, OSSL_PKEY_PARAM_RSA_E, OSSL_PKEY_PARAM_RSA_D,
+            OSSL_PKEY_PARAM_RSA_FACTOR1, OSSL_PKEY_PARAM_RSA_FACTOR2,
+            OSSL_PKEY_PARAM_RSA_EXPONENT1, OSSL_PKEY_PARAM_RSA_EXPONENT2,
+            OSSL_PKEY_PARAM_RSA_COEFFICIENT1 };
+        x->ckk = CKK_RSA_;
+        snprintf(x->what, sizeof x->what, "RSA %d bits", EVP_PKEY_get_bits(k));
+        for (int i = 0; i < (with_priv ? 8 : 2); i++) {
+            /* d is needed; the five CRT values the module can derive. */
+            if (!xi_bn(k, nm[i], &x->rsa[i], &x->rsa_len[i], 0) && i < 3) {
+                xi_key_free(x);
+                return p11_fail(e, 1, "the RSA key has no %s\n", nm[i]);
+            }
+        }
+        return 0;
+    }
+    if (EVP_PKEY_is_a(k, "EC")) {
+        char group[80] = "";
+        if (EVP_PKEY_get_utf8_string_param(k, OSSL_PKEY_PARAM_GROUP_NAME, group, sizeof group, NULL) != 1)
+            return p11_fail(e, 1, "the EC key names no curve: an explicit curve is not imported\n");
+        int nid = OBJ_txt2nid(group);
+        if (nid == NID_undef) nid = EC_curve_nist2nid(group);
+        ASN1_OBJECT *obj = nid == NID_undef ? NULL : OBJ_nid2obj(nid);
+        uint8_t *der = NULL;
+        int l = obj ? i2d_ASN1_OBJECT(obj, &der) : 0;
+        if (l <= 0) return p11_fail(e, 1, "the curve %s has no object identifier here\n", group);
+        x->params = xi_dup(der, (size_t)l);
+        x->params_len = (size_t)l;
+        OPENSSL_free(der);
+        x->ckk = CKK_EC_;
+        snprintf(x->what, sizeof x->what, "EC %.40s", group);
+        uint8_t pt[200]; size_t pl = 0;
+        EVP_PKEY_set_utf8_string_param(k, OSSL_PKEY_PARAM_EC_POINT_CONVERSION_FORMAT,
+                                       OSSL_PKEY_EC_POINT_CONVERSION_FORMAT_UNCOMPRESSED);
+        if (!x->params
+            || EVP_PKEY_get_octet_string_param(k, OSSL_PKEY_PARAM_PUB_KEY, pt, sizeof pt, &pl) != 1
+            || !(x->point = xi_octets(pt, pl, &x->point_len))) {
+            xi_key_free(x);
+            return p11_fail(e, 1, "the EC public point does not encode\n");
+        }
+        if (with_priv && !xi_bn(k, OSSL_PKEY_PARAM_PRIV_KEY, &x->priv, &x->priv_len,
+                                (size_t)(EVP_PKEY_get_bits(k) + 7) / 8)) {
+            xi_key_free(x);
+            return p11_fail(e, 1, "the EC key has no private scalar\n");
+        }
+        return 0;
+    }
+    int ed25519 = EVP_PKEY_is_a(k, "ED25519"), ed448 = EVP_PKEY_is_a(k, "ED448");
+    if (ed25519 || ed448) {
+        x->ckk = CKK_EC_EDWARDS_;
+        snprintf(x->what, sizeof x->what, "%s", ed25519 ? "Ed25519" : "Ed448");
+        const uint8_t *oid = ed25519 ? XI_OID_ED25519 : XI_OID_ED448;
+        x->params = xi_dup(oid, sizeof XI_OID_ED25519);
+        x->params_len = sizeof XI_OID_ED25519;
+        uint8_t *pub = NULL; size_t pl = 0;
+        if (!x->params || !xi_raw(k, 0, &pub, &pl)
+            || !(x->point = xi_octets(pub, pl, &x->point_len))) {
+            free(pub);
+            xi_key_free(x);
+            return p11_fail(e, 1, "the Edwards public key does not encode\n");
+        }
+        free(pub);
+        if (with_priv && !xi_raw(k, 1, &x->priv, &x->priv_len)) {
+            xi_key_free(x);
+            return p11_fail(e, 1, "the Edwards key has no private bytes\n");
+        }
+        return 0;
+    }
+    static const char *const mldsa[3] = { "ML-DSA-44", "ML-DSA-65", "ML-DSA-87" };
+    for (int i = 0; i < 3; i++) {
+        if (!EVP_PKEY_is_a(k, mldsa[i])) continue;
+        x->ckk = CKK_ML_DSA_;
+        x->pset = (CK_ULONG)(i + 1);            /* CKP_ML_DSA_44, _65, _87 */
+        snprintf(x->what, sizeof x->what, "%s", mldsa[i]);
+        if (!xi_raw(k, 0, &x->pubval, &x->pubval_len)
+            || (with_priv && !xi_raw(k, 1, &x->priv, &x->priv_len))) {
+            xi_key_free(x);
+            return p11_fail(e, 1, "the %s key does not encode: its private half may be a seed only\n",
+                            mldsa[i]);
+        }
+        return 0;
+    }
+    return p11_fail(e, 1, "a %s key: this window imports RSA, EC, Ed25519, Ed448 and ML-DSA keys\n",
+                    EVP_PKEY_get0_type_name(k) ? EVP_PKEY_get0_type_name(k) : "an unnamed");
+}
+
+#define XI_MAX 24
+struct xi_t { CK_ATTRIBUTE a[XI_MAX]; CK_ULONG n; };
+
+static void xi_add(struct xi_t *t, CK_ULONG type, const void *v, size_t len) {
+    if (t->n < XI_MAX) t->a[t->n++] = (CK_ATTRIBUTE){ type, (void *)(uintptr_t)v, (CK_ULONG)len };
+}
+
+static const unsigned char XI_TRUE = 1, XI_FALSE = 0;
+static const CK_ULONG XI_CLS_CERT = CKO_CERTIFICATE, XI_CLS_PUB = CKO_PUBLIC_KEY,
+                      XI_CLS_PRIV = CKO_PRIVATE_KEY, XI_CERT_X509 = XI_CKC_X_509;
+
+static void xi_head(struct xi_t *t, const CK_ULONG *cls, const struct pkiops_import_opts *o,
+                    const uint8_t *id, size_t id_len) {
+    xi_add(t, CKA_CLASS, cls, sizeof *cls);
+    xi_add(t, CKA_TOKEN, o->token ? &XI_TRUE : &XI_FALSE, 1);
+    if (o->label && *o->label) xi_add(t, CKA_LABEL, o->label, strlen(o->label));
+    if (id_len) xi_add(t, XI_CKA_ID, id, id_len);
+}
+
+static void xi_pub_attrs(struct xi_t *t, const struct xi_key *x) {
+    xi_add(t, CKA_KEY_TYPE_, &x->ckk, sizeof x->ckk);
+    xi_add(t, XI_CKA_VERIFY, &XI_TRUE, 1);
+    if (x->ckk == CKK_RSA_) {
+        xi_add(t, XI_CKA_ENCRYPT, &XI_TRUE, 1);
+        xi_add(t, CKA_MODULUS_, x->rsa[0], x->rsa_len[0]);
+        xi_add(t, CKA_PUBLIC_EXPONENT_, x->rsa[1], x->rsa_len[1]);
+    } else if (x->ckk == CKK_ML_DSA_) {
+        xi_add(t, CKA_PARAMETER_SET_, &x->pset, sizeof x->pset);
+        xi_add(t, CKA_VALUE, x->pubval, x->pubval_len);
+    } else {
+        xi_add(t, CKA_EC_PARAMS_, x->params, x->params_len);
+        xi_add(t, CKA_EC_POINT_, x->point, x->point_len);
+    }
+}
+
+static void xi_priv_attrs(struct xi_t *t, const struct xi_key *x, const struct pkiops_import_opts *o) {
+    static const CK_ULONG rsa_type[8] = { CKA_MODULUS_, CKA_PUBLIC_EXPONENT_, 0x123, 0x124, 0x125,
+                                          0x126, 0x127, 0x128 };   /* CKA_PRIVATE_EXPONENT .. COEFFICIENT */
+    xi_add(t, CKA_KEY_TYPE_, &x->ckk, sizeof x->ckk);
+    xi_add(t, XI_CKA_PRIVATE, &XI_TRUE, 1);
+    xi_add(t, XI_CKA_SENSITIVE, o->sensitive ? &XI_TRUE : &XI_FALSE, 1);
+    xi_add(t, XI_CKA_EXTRACTABLE, o->extractable ? &XI_TRUE : &XI_FALSE, 1);
+    xi_add(t, XI_CKA_SIGN, &XI_TRUE, 1);
+    if (x->ckk == CKK_RSA_) {
+        xi_add(t, XI_CKA_DECRYPT, &XI_TRUE, 1);
+        for (int i = 0; i < 8; i++)
+            if (x->rsa[i]) xi_add(t, rsa_type[i], x->rsa[i], x->rsa_len[i]);
+    } else if (x->ckk == CKK_ML_DSA_) {
+        xi_add(t, CKA_PARAMETER_SET_, &x->pset, sizeof x->pset);
+        xi_add(t, CKA_VALUE, x->priv, x->priv_len);
+    } else {
+        if (x->ckk == CKK_EC_) xi_add(t, XI_CKA_DERIVE, &XI_TRUE, 1);
+        xi_add(t, CKA_EC_PARAMS_, x->params, x->params_len);
+        xi_add(t, CKA_VALUE, x->priv, x->priv_len);
+    }
+}
+
+static int xi_create(CK_SESSION_HANDLE s, struct xi_t *t, const char *what, CK_OBJECT_HANDLE *h,
+                     struct p11_err *e) {
+    CK_RV rv = p11.CreateObject(s, t->a, t->n, h);
+    if (rv == CKR_OK) return 0;
+    char fn[80];
+    snprintf(fn, sizeof fn, "C_CreateObject, the %s", what);
+    return fail_rv(e, fn, rv);
+}
+
+/* The key (its two halves) and the certificate, either of which may be
+ * missing; all of them, or none: what was created is destroyed again when a
+ * later object is refused. */
+static int xi_import(CK_SESSION_HANDLE s, EVP_PKEY *k, X509 *c, const struct pkiops_import_opts *o,
+                     struct pkiops_import_result *r, struct p11_err *e) {
+    struct xi_key x;
+    uint8_t ski[20];
+    const uint8_t *id = o->id;
+    size_t id_len = o->id_len;
+    int have_key = 0, rc = 0;
+    if (!p11.CreateObject) return missing(e, "C_CreateObject");
+    if (k) {
+        if (xi_key_of(k, 1, &x, e)) return e->code;
+        have_key = 1;
+        snprintf(r->what, sizeof r->what, "%s", x.what);
+        if (!id_len) { id = x.ski; id_len = sizeof x.ski; }
+    } else if (c) {
+        EVP_PKEY *ck = X509_get0_pubkey(c);
+        if (!id_len && ck && ski_of(ck, ski)) { id = ski; id_len = sizeof ski; }
+    }
+    CK_OBJECT_HANDLE hv = 0, hp = 0, hc = 0;
+    uint8_t *subj = NULL, *iss = NULL, *ser = NULL, *der = NULL;
+    if (have_key) {
+        struct xi_t t = { .n = 0 };
+        xi_head(&t, &XI_CLS_PRIV, o, id, id_len);
+        xi_priv_attrs(&t, &x, o);
+        if ((rc = xi_create(s, &t, "private key", &hv, e))) goto out;
+        struct xi_t u = { .n = 0 };
+        xi_head(&u, &XI_CLS_PUB, o, id, id_len);
+        xi_pub_attrs(&u, &x);
+        if ((rc = xi_create(s, &u, "public key", &hp, e))) goto out;
+    }
+    if (c) {
+        int ls = i2d_X509_NAME(X509_get_subject_name(c), &subj);
+        int li = i2d_X509_NAME(X509_get_issuer_name(c), &iss);
+        int lr = i2d_ASN1_INTEGER(X509_get0_serialNumber(c), &ser);
+        int ld = i2d_X509(c, &der);
+        if (ls <= 0 || li <= 0 || lr <= 0 || ld <= 0) {
+            rc = p11_fail(e, 1, "the certificate does not encode\n");
+            goto out;
+        }
+        struct xi_t t = { .n = 0 };
+        xi_head(&t, &XI_CLS_CERT, o, id, id_len);
+        xi_add(&t, XI_CKA_CERTIFICATE_TYPE, &XI_CERT_X509, sizeof XI_CERT_X509);
+        xi_add(&t, XI_CKA_SUBJECT, subj, (size_t)ls);
+        xi_add(&t, XI_CKA_ISSUER, iss, (size_t)li);
+        xi_add(&t, XI_CKA_SERIAL_NUMBER, ser, (size_t)lr);
+        xi_add(&t, CKA_VALUE, der, (size_t)ld);
+        if ((rc = xi_create(s, &t, "certificate", &hc, e))) goto out;
+    }
+    r->priv = (pkiops_handle)hv;
+    r->pub = (pkiops_handle)hp;
+    r->cert = (pkiops_handle)hc;
+    r->id_len = id_len < sizeof r->id ? id_len : sizeof r->id;
+    if (id_len) memcpy(r->id, id, r->id_len);
+out:
+    if (rc) {
+        if (hp && p11.DestroyObject) p11.DestroyObject(s, hp);
+        if (hv && p11.DestroyObject) p11.DestroyObject(s, hv);
+    }
+    OPENSSL_free(subj); OPENSSL_free(iss); OPENSSL_free(ser); OPENSSL_free(der);
+    if (have_key) xi_key_free(&x);
+    return rc;
+}
+
+int pkiops_x_import_p12(pkiops_handle session, const uint8_t *in, size_t len, const char *password,
+                        const struct pkiops_import_opts *o, struct pkiops_import_result *r,
+                        struct p11_err *e) {
+    memset(r, 0, sizeof *r);
+    const unsigned char *p = in;
+    PKCS12 *p12 = len ? d2i_PKCS12(NULL, &p, (long)len) : NULL;
+    if (!p12) return p11_fail(e, 1, "this is not a PKCS#12 file\n");
+    EVP_PKEY *k = NULL;
+    X509 *c = NULL;
+    STACK_OF(X509) *ca = NULL;
+    int ok = PKCS12_parse(p12, password ? password : "", &k, &c, &ca);
+    PKCS12_free(p12);
+    if (!ok)
+        return p11_fail(e, 1, "the PKCS#12 file does not open: the password is wrong, or it is "
+                              "encrypted with RC2 or 3DES, which OpenSSL 3 keeps in its legacy "
+                              "provider\n");
+    r->others = ca ? (size_t)sk_X509_num(ca) : 0;
+    sk_X509_pop_free(ca, X509_free);
+    int rc = (k || c) ? xi_import((CK_SESSION_HANDLE)session, k, c, o, r, e)
+                      : p11_fail(e, 1, "the PKCS#12 file holds neither a key nor a certificate\n");
+    EVP_PKEY_free(k);
+    X509_free(c);
+    return rc;
+}
+
+/* DER, or the first PEM block of the kind. */
+static int xi_is_pem(const uint8_t *in, size_t len) {
+    for (size_t i = 0; i + 5 <= len && i < 4096; i++)
+        if (!memcmp(in + i, "-----", 5)) return 1;
+    return 0;
+}
+
+int pkiops_x_import_cert(pkiops_handle session, const uint8_t *in, size_t len,
+                         const struct pkiops_import_opts *o, pkiops_handle *cert, struct p11_err *e) {
+    X509 *c = NULL;
+    if (xi_is_pem(in, len)) {
+        BIO *b = BIO_new_mem_buf(in, (int)len);
+        c = b ? PEM_read_bio_X509(b, NULL, NULL, NULL) : NULL;
+        BIO_free(b);
+    } else {
+        const unsigned char *p = in;
+        c = d2i_X509(NULL, &p, (long)len);
+    }
+    if (!c) return p11_fail(e, 1, "this is not an X.509 certificate, DER or PEM\n");
+    struct pkiops_import_result r = { 0 };
+    int rc = xi_import((CK_SESSION_HANDLE)session, NULL, c, o, &r, e);
+    X509_free(c);
+    if (!rc) *cert = r.cert;
+    return rc;
+}
+
+int pkiops_x_import_pubkey(pkiops_handle session, const uint8_t *in, size_t len,
+                           const struct pkiops_import_opts *o, pkiops_handle *pub,
+                           char *what, size_t what_cap, struct p11_err *e) {
+    EVP_PKEY *k = NULL;
+    if (xi_is_pem(in, len)) {
+        BIO *b = BIO_new_mem_buf(in, (int)len);
+        k = b ? PEM_read_bio_PUBKEY(b, NULL, NULL, NULL) : NULL;
+        BIO_free(b);
+    } else {
+        const unsigned char *p = in;
+        k = d2i_PUBKEY(NULL, &p, (long)len);
+    }
+    if (!k) return p11_fail(e, 1, "this is not a public key (SubjectPublicKeyInfo), DER or PEM\n");
+    if (!p11.CreateObject) { EVP_PKEY_free(k); return missing(e, "C_CreateObject"); }
+    struct xi_key x;
+    int rc = xi_key_of(k, 0, &x, e);
+    EVP_PKEY_free(k);
+    if (rc) return rc;
+    if (what && what_cap) snprintf(what, what_cap, "%s", x.what);
+    const uint8_t *id = o->id_len ? o->id : x.ski;
+    size_t id_len = o->id_len ? o->id_len : sizeof x.ski;
+    struct xi_t t = { .n = 0 };
+    xi_head(&t, &XI_CLS_PUB, o, id, id_len);
+    xi_pub_attrs(&t, &x);
+    CK_OBJECT_HANDLE h = 0;
+    rc = xi_create((CK_SESSION_HANDLE)session, &t, "public key", &h, e);
+    xi_key_free(&x);
+    if (!rc) *pub = (pkiops_handle)h;
+    return rc;
+}
+
+/* One attribute, or nothing when the module has none: no error. */
+static int xi_try_attr(CK_SESSION_HANDLE s, CK_OBJECT_HANDLE h, CK_ULONG type,
+                       uint8_t **val, size_t *len) {
+    struct p11_err ignored;
+    *val = NULL; *len = 0;
+    if (get_attr(s, h, type, val, len, &ignored)) return 0;
+    if (*len == 0) { free(*val); *val = NULL; return 0; }
+    return 1;
+}
+
+static EVP_PKEY *xi_from_params(const char *type, OSSL_PARAM_BLD *b) {
+    EVP_PKEY *k = NULL;
+    OSSL_PARAM *pa = OSSL_PARAM_BLD_to_param(b);
+    EVP_PKEY_CTX *c = EVP_PKEY_CTX_new_from_name(NULL, type, NULL);
+    if (!pa || !c || EVP_PKEY_fromdata_init(c) != 1
+        || EVP_PKEY_fromdata(c, &k, EVP_PKEY_PUBLIC_KEY, pa) != 1) k = NULL;
+    OSSL_PARAM_free(pa);
+    EVP_PKEY_CTX_free(c);
+    return k;
+}
+
+/* A public key's SubjectPublicKeyInfo, from the standard's attributes. */
+static int xi_spki(CK_SESSION_HANDLE s, CK_OBJECT_HANDLE h, uint8_t **der, size_t *der_len,
+                   struct p11_err *e) {
+    CK_ULONG kt = 0;
+    if (get_ulong(s, h, CKA_KEY_TYPE_, &kt, e)) return e->code;
+    uint8_t *v1 = NULL, *v2 = NULL; size_t n1 = 0, n2 = 0;
+    EVP_PKEY *k = NULL;
+    int rc = 0;
+    if (kt == CKK_RSA_) {
+        if (get_attr(s, h, CKA_MODULUS_, &v1, &n1, e) || get_attr(s, h, CKA_PUBLIC_EXPONENT_, &v2, &n2, e)) {
+            rc = e->code; goto out;
+        }
+        BIGNUM *bn_n = BN_bin2bn(v1, (int)n1, NULL), *bn_e = BN_bin2bn(v2, (int)n2, NULL);
+        OSSL_PARAM_BLD *b = OSSL_PARAM_BLD_new();
+        if (bn_n && bn_e && b && OSSL_PARAM_BLD_push_BN(b, OSSL_PKEY_PARAM_RSA_N, bn_n)
+            && OSSL_PARAM_BLD_push_BN(b, OSSL_PKEY_PARAM_RSA_E, bn_e))
+            k = xi_from_params("RSA", b);
+        OSSL_PARAM_BLD_free(b); BN_free(bn_n); BN_free(bn_e);
+    } else if (kt == CKK_EC_ || kt == CKK_EC_EDWARDS_) {
+        if (get_attr(s, h, CKA_EC_PARAMS_, &v1, &n1, e) || get_attr(s, h, CKA_EC_POINT_, &v2, &n2, e)) {
+            rc = e->code; goto out;
+        }
+        const uint8_t *pt = NULL;
+        if (kt == CKK_EC_EDWARDS_) {
+            /* The OID, or the PrintableString "edwards448" v3.0 also allows. */
+            int is448 = (n1 == sizeof XI_OID_ED448 && !memcmp(v1, XI_OID_ED448, n1))
+                     || (n1 == 12 && v1[0] == 0x13 && !memcmp(v1 + 2, "edwards448", 10));
+            size_t raw = is448 ? 57 : 32;
+            if (point_of(v2, n2, raw, &pt))
+                k = EVP_PKEY_new_raw_public_key_ex(NULL, is448 ? "ED448" : "ED25519", NULL, pt, raw);
+        } else {
+            const unsigned char *p = v1;
+            ASN1_OBJECT *obj = d2i_ASN1_OBJECT(NULL, &p, (long)n1);
+            int nid = obj ? OBJ_obj2nid(obj) : NID_undef;
+            ASN1_OBJECT_free(obj);
+            EC_GROUP *g = nid != NID_undef ? EC_GROUP_new_by_curve_name(nid) : NULL;
+            size_t raw = g ? 1 + 2 * (((size_t)EC_GROUP_get_degree(g) + 7) / 8) : 0;
+            EC_GROUP_free(g);
+            if (!raw) { rc = p11_fail(e, 1, "CKA_EC_PARAMS names no curve OpenSSL knows\n"); goto out; }
+            OSSL_PARAM_BLD *b = OSSL_PARAM_BLD_new();
+            if (point_of(v2, n2, raw, &pt) && b
+                && OSSL_PARAM_BLD_push_utf8_string(b, OSSL_PKEY_PARAM_GROUP_NAME, OBJ_nid2sn(nid), 0)
+                && OSSL_PARAM_BLD_push_octet_string(b, OSSL_PKEY_PARAM_PUB_KEY, pt, raw))
+                k = xi_from_params("EC", b);
+            OSSL_PARAM_BLD_free(b);
+        }
+    } else if (kt == CKK_ML_DSA_) {
+        CK_ULONG ps = 0;
+        if (get_ulong(s, h, CKA_PARAMETER_SET_, &ps, e) || get_attr(s, h, CKA_VALUE, &v1, &n1, e)) {
+            rc = e->code; goto out;
+        }
+        const char *nm = ps == 1 ? "ML-DSA-44" : ps == 2 ? "ML-DSA-65" : ps == 3 ? "ML-DSA-87" : NULL;
+        if (nm) k = EVP_PKEY_new_raw_public_key_ex(NULL, nm, NULL, v1, n1);
+    } else {
+        const char *nm = p11_ckk_name((unsigned long)kt);
+        rc = p11_fail(e, 1, "a %s key: export builds RSA, EC, Edwards and ML-DSA public keys\n",
+                      nm ? nm : "vendor");
+        goto out;
+    }
+    if (!k) { rc = p11_fail(e, 1, "the public key's attributes do not make a key\n"); goto out; }
+    {
+        uint8_t *d = NULL;
+        int dl = i2d_PUBKEY(k, &d);
+        if (dl <= 0 || !(*der = xi_dup(d, (size_t)dl))) {
+            OPENSSL_free(d);
+            rc = p11_fail(e, 2, "the public key does not encode\n");
+            goto out;
+        }
+        *der_len = (size_t)dl;
+        OPENSSL_free(d);
+    }
+out:
+    EVP_PKEY_free(k); free(v1); free(v2);
+    return rc;
+}
+
+int pkiops_x_export(pkiops_handle session, pkiops_handle object, uint8_t **out, size_t *len,
+                    const char **pem_label, struct p11_err *e) {
+    CK_SESSION_HANDLE s = (CK_SESSION_HANDLE)session;
+    CK_OBJECT_HANDLE h = (CK_OBJECT_HANDLE)object;
+    *out = NULL; *len = 0; *pem_label = NULL;
+    CK_ULONG cls = 0;
+    if (get_ulong(s, h, CKA_CLASS, &cls, e)) return e->code;
+    if (cls == CKO_CERTIFICATE) {
+        if (get_attr(s, h, CKA_VALUE, out, len, e)) return e->code;
+        *pem_label = "CERTIFICATE";
+        return 0;
+    }
+    if (cls == CKO_PUBLIC_KEY || cls == CKO_PRIVATE_KEY) {
+        /* CKA_PUBLIC_KEY_INFO, when the module keeps it: on a private key,
+         * the one way to its public half. */
+        uint8_t *v = NULL; size_t n = 0;
+        if (xi_try_attr(s, h, XI_CKA_PUBLIC_KEY_INFO, &v, &n)) {
+            const unsigned char *p = v;
+            EVP_PKEY *k = d2i_PUBKEY(NULL, &p, (long)n);
+            EVP_PKEY_free(k);
+            if (k) { *out = v; *len = n; *pem_label = "PUBLIC KEY"; return 0; }
+            free(v);
+        }
+        if (cls == CKO_PRIVATE_KEY)
+            return p11_fail(e, 1, "a private key leaves a module wrapped, not exported; and this "
+                                  "one has no CKA_PUBLIC_KEY_INFO: export its public key object\n");
+        int rc = xi_spki(s, h, out, len, e);
+        if (!rc) *pem_label = "PUBLIC KEY";
+        return rc;
+    }
+    const char *nm = p11_cko_name((unsigned long)cls);
+    return p11_fail(e, 1, "a %s: export takes a certificate or a public key; a secret key leaves "
+                          "the module wrapped (Operations tab)\n", nm ? nm : "vendor object");
 }

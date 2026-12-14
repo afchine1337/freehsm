@@ -78,7 +78,22 @@ int main(int argc, char **argv)
     SAME(GetSlotList);
     SAME(DestroyObject);    SAME(GenerateKey);
     SAME(EncryptInit);      SAME(Encrypt);
+    /* Expert mode's optional functions (docs/fhsm-gui-expert-plan.md). */
+    SAME(GetInfo);          SAME(GetSlotInfo);
+    SAME(SetPIN);           SAME(CloseAllSessions);
+    SAME(GetSessionInfo);   SAME(Logout);
+    SAME(CreateObject);     SAME(CopyObject);
+    SAME(GetObjectSize);    SAME(SetAttributeValue);
     SAME(DecryptInit);      SAME(Decrypt);
+    /* Stage 3: operations. */
+    SAME(Digest);     SAME(DigestUpdate);
+    SAME(DigestFinal); SAME(EncryptUpdate);
+    SAME(EncryptFinal); SAME(DecryptUpdate);
+    SAME(DecryptFinal); SAME(Verify);
+    SAME(SignRecoverInit); SAME(SignRecover);
+    SAME(VerifyRecoverInit); SAME(VerifyRecover);
+    SAME(WrapKey);    SAME(UnwrapKey);
+    SAME(DeriveKey);
     #undef SAME
 
     printf("\n  %d slots compared against dlsym", checked);

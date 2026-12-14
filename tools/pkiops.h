@@ -409,4 +409,209 @@ int pkiops_ocsp(pkiops_handle session, const char *label,
                 uint8_t **resp, size_t *resp_len, fhsm_ocsp_stats_t *stats,
                 struct p11_err *e);
 
+/* --- expert mode (docs/fhsm-gui-expert-plan.md, stage 1) -------------------
+ *
+ * What the module says about itself, its slots, tokens and mechanisms, and
+ * the session calls one at a time. Literal: nothing here interprets, retries
+ * or refuses on the module's behalf. A function the module does not
+ * implement (C_GetInfo, C_GetSlotInfo, C_GetSessionInfo, C_SetPIN,
+ * C_CloseAllSessions, C_Logout are optional to the loader) is refused with
+ * "the module does not implement C_x". A refusal by the module names the
+ * CKR_* it returned. Flags are kept as the module gave them; p11_names.h
+ * turns them into text. */
+
+struct pkiops_module_info {                             /* CK_INFO */
+    unsigned      cryptoki_major, cryptoki_minor;
+    char          manufacturer[33], description[33];    /* trimmed */
+    unsigned long flags;
+    unsigned      library_major, library_minor;
+};
+int pkiops_module_info(struct pkiops_module_info *out, struct p11_err *e);
+
+struct pkiops_slot_info {                               /* CK_SLOT_INFO */
+    char          description[65], manufacturer[33];
+    unsigned long flags;
+    unsigned      hw_major, hw_minor, fw_major, fw_minor;
+};
+int pkiops_slot_info(pkiops_handle slot, struct pkiops_slot_info *out, struct p11_err *e);
+
+struct pkiops_token_details {                           /* all of CK_TOKEN_INFO */
+    char          label[33], manufacturer[33], model[17], serial[17], utc_time[17];
+    unsigned long flags;
+    unsigned long max_sessions, sessions, max_rw_sessions, rw_sessions;
+    unsigned long max_pin, min_pin;
+    unsigned long total_public, free_public, total_private, free_private;
+    unsigned      hw_major, hw_minor, fw_major, fw_minor;
+};
+int pkiops_token_details(pkiops_handle slot, struct pkiops_token_details *out,
+                         struct p11_err *e);
+
+/* Every mechanism C_GetMechanismList gives, in its order, each with its
+ * C_GetMechanismInfo. A mechanism the module cannot describe keeps its row,
+ * with info_rv set and the rest 0. A malloc'd array the caller frees. */
+struct pkiops_mechanism {
+    unsigned long type;
+    unsigned long min_key, max_key, flags;
+    unsigned long info_rv;          /* CKR_OK, or what C_GetMechanismInfo said */
+};
+int pkiops_mechanisms(pkiops_handle slot, struct pkiops_mechanism **out, size_t *n,
+                      struct p11_err *e);
+
+/* A session, read-only or read-write, logged in as nobody. */
+int pkiops_session_open(pkiops_handle slot, int read_write, pkiops_handle *session,
+                        struct p11_err *e);
+struct pkiops_session_info {                            /* CK_SESSION_INFO */
+    pkiops_handle slot;
+    unsigned long state, flags, device_error;
+};
+int pkiops_session_info(pkiops_handle session, struct pkiops_session_info *out,
+                        struct p11_err *e);
+/* pkiops_session_close, saying what the module answered. */
+int pkiops_session_close_e(pkiops_handle session, struct p11_err *e);
+int pkiops_session_close_all(pkiops_handle slot, struct p11_err *e);
+
+/* `user_type` is CKU_SO (0), CKU_USER (1) or CKU_CONTEXT_SPECIFIC (2). */
+int pkiops_login(pkiops_handle session, unsigned long user_type,
+                 const uint8_t *pin, size_t pin_len, struct p11_err *e);
+int pkiops_logout(pkiops_handle session, struct p11_err *e);
+/* C_SetPIN: the PIN of whoever is logged in on `session`, or the user's in a
+ * public session. */
+int pkiops_set_pin(pkiops_handle session,
+                   const uint8_t *old_pin, size_t old_len,
+                   const uint8_t *new_pin, size_t new_len, struct p11_err *e);
+/* C_InitPIN: the Security Officer, logged in on `session`, sets the user PIN. */
+int pkiops_init_pin(pkiops_handle session, const uint8_t *pin, size_t pin_len,
+                    struct p11_err *e);
+
+/* --- expert mode, stage 2: objects ----------------------------------------
+ *
+ * Templates are tools/p11_template's, as a person typed them. The values read
+ * here are shown in expert mode's own pane, on request; the call log still
+ * names attribute types only. */
+#include "p11_template.h"
+
+/* C_FindObjectsInit with the template (none: every object the session can
+ * see), C_FindObjects until it is done or `max` are found (0: no limit),
+ * C_FindObjectsFinal whatever happens. A malloc'd array the caller frees. */
+int pkiops_find(pkiops_handle session, const struct p11_tmpl *t, size_t max,
+                pkiops_handle **out, size_t *n, struct p11_err *e);
+
+/* One attribute as the module answered it. `rv` is CKR_OK with the value
+ * (len 0 for an empty one), CKR_ATTRIBUTE_SENSITIVE, CKR_ATTRIBUTE_TYPE_INVALID
+ * for one the object does not have, another CKR_* -- or PKIOPS_ATTR_NOT_READ
+ * for a key's secret not asked for. A nested template (CKA_WRAP_TEMPLATE...)
+ * comes as `text`: its attributes' types and lengths, not their values. */
+#define PKIOPS_ATTR_NOT_READ (~0UL)
+struct pkiops_attrval {
+    unsigned long  type;
+    unsigned long  rv;
+    unsigned char *value;
+    size_t         len;
+    char          *text;
+};
+void pkiops_attrvals_free(struct pkiops_attrval *v, size_t n);
+
+/* The attributes named, each read on its own. Fails only when the object or
+ * the session is gone; an attribute the module refuses is its row's rv. */
+int pkiops_attr_read(pkiops_handle session, pkiops_handle object,
+                     const unsigned long *types, size_t n_types,
+                     struct pkiops_attrval **out, struct p11_err *e);
+/* Every attribute tools/p11_names knows, in its order. On a private or secret
+ * key, the secret ones (p11_attr_is_secret) are read only when `secrets` is
+ * set -- and then only if the module gives them, which a sensitive key's it
+ * does not. */
+int pkiops_attr_read_all(pkiops_handle session, pkiops_handle object, int secrets,
+                         struct pkiops_attrval **out, size_t *n, struct p11_err *e);
+
+int pkiops_attr_set(pkiops_handle session, pkiops_handle object, const struct p11_tmpl *t,
+                    struct p11_err *e);
+int pkiops_create(pkiops_handle session, const struct p11_tmpl *t, pkiops_handle *object,
+                  struct p11_err *e);
+int pkiops_copy(pkiops_handle session, pkiops_handle object, const struct p11_tmpl *t,
+                pkiops_handle *copy, struct p11_err *e);
+int pkiops_object_size(pkiops_handle session, pkiops_handle object, unsigned long *size,
+                       struct p11_err *e);
+
+/* --- expert mode, stage 3: operations ---------------------------------------
+ *
+ * The mechanism and its parameter are tools/p11_mech's, as a person typed
+ * them; it is not const, because CK_CCM_PARAMS takes the data's length. Every
+ * output is malloc'd, NULL when empty; the caller frees it, and wipes it when
+ * it may be a secret (a decryption, an unwrapped key's bytes). The call log
+ * gives byte counts only. */
+#include "p11_mech.h"
+
+enum pkiops_xop {
+    PKIOPS_XOP_DIGEST,
+    PKIOPS_XOP_ENCRYPT,
+    PKIOPS_XOP_DECRYPT,
+    PKIOPS_XOP_SIGN,
+    PKIOPS_XOP_VERIFY,          /* `sig` is the signature; no output */
+    PKIOPS_XOP_SIGN_RECOVER,
+    PKIOPS_XOP_VERIFY_RECOVER   /* `sig` is the signature; the data comes out */
+};
+
+/* ..Init, then the single-part call (chunk 0) or ..Update with parts of
+ * `chunk` bytes and ..Final. The digest takes no key. A refusal fails with
+ * the call's name and its CKR_* -- C_Verify's CKR_SIGNATURE_INVALID among
+ * them. */
+int pkiops_x_crypt(pkiops_handle session, enum pkiops_xop op, struct p11_mech *m,
+                   pkiops_handle key, const uint8_t *in, size_t in_len,
+                   const uint8_t *sig, size_t sig_len, size_t chunk,
+                   uint8_t **out, size_t *out_len, struct p11_err *e);
+
+int pkiops_x_wrap(pkiops_handle session, struct p11_mech *m, pkiops_handle wrapping,
+                  pkiops_handle key, uint8_t **out, size_t *out_len, struct p11_err *e);
+int pkiops_x_unwrap(pkiops_handle session, struct p11_mech *m, pkiops_handle unwrapping,
+                    const uint8_t *wrapped, size_t len, const struct p11_tmpl *t,
+                    pkiops_handle *key, struct p11_err *e);
+int pkiops_x_derive(pkiops_handle session, struct p11_mech *m, pkiops_handle base,
+                    const struct p11_tmpl *t, pkiops_handle *key, struct p11_err *e);
+int pkiops_x_generate_key(pkiops_handle session, struct p11_mech *m, const struct p11_tmpl *t,
+                          pkiops_handle *key, struct p11_err *e);
+int pkiops_x_generate_pair(pkiops_handle session, struct p11_mech *m,
+                           const struct p11_tmpl *pub_t, const struct p11_tmpl *priv_t,
+                           pkiops_handle *pub, pkiops_handle *priv, struct p11_err *e);
+/* 1 byte to 1 MiB. */
+int pkiops_x_random(pkiops_handle session, size_t n, uint8_t **out, struct p11_err *e);
+
+/* --- expert mode, stage 4: import and export ----------------------------------
+ *
+ * Keys go in as the standard's attributes -- RSA by its components, EC by its
+ * curve and scalar, Edwards and ML-DSA by their bytes -- with C_CreateObject.
+ * No password, key byte or certificate byte reaches the call log. */
+struct pkiops_import_opts {
+    const char *label;              /* CKA_LABEL; NULL or "" for none */
+    const uint8_t *id; size_t id_len;   /* CKA_ID; none: the SHA-1 of the public key */
+    int token;                      /* CKA_TOKEN */
+    int sensitive, extractable;     /* the private key's */
+};
+
+struct pkiops_import_result {
+    pkiops_handle priv, pub, cert;  /* 0: not in the file */
+    size_t others;                  /* the chain's certificates, not imported */
+    char what[48];                  /* "RSA 2048 bits", "EC prime256v1", "Ed25519" */
+    uint8_t id[64]; size_t id_len;  /* the CKA_ID the objects were given */
+};
+
+/* A PKCS#12 file, DER: its key, as a private and a public key object, and its
+ * certificate, under one label and one CKA_ID. All of them or none: an object
+ * the module refuses takes the ones before it away again. */
+int pkiops_x_import_p12(pkiops_handle session, const uint8_t *in, size_t len, const char *password,
+                        const struct pkiops_import_opts *o, struct pkiops_import_result *r,
+                        struct p11_err *e);
+/* A certificate, DER or PEM. */
+int pkiops_x_import_cert(pkiops_handle session, const uint8_t *in, size_t len,
+                         const struct pkiops_import_opts *o, pkiops_handle *cert, struct p11_err *e);
+/* A public key, a SubjectPublicKeyInfo, DER or PEM. `what` names it. */
+int pkiops_x_import_pubkey(pkiops_handle session, const uint8_t *in, size_t len,
+                           const struct pkiops_import_opts *o, pkiops_handle *pub,
+                           char *what, size_t what_cap, struct p11_err *e);
+/* A certificate's DER, or a public key's SubjectPublicKeyInfo built from its
+ * attributes (or its CKA_PUBLIC_KEY_INFO, which a private key may carry).
+ * `pem_label` is "CERTIFICATE" or "PUBLIC KEY". A secret key, or a private
+ * key without CKA_PUBLIC_KEY_INFO, is refused: those leave a module wrapped. */
+int pkiops_x_export(pkiops_handle session, pkiops_handle object, uint8_t **out, size_t *len,
+                    const char **pem_label, struct p11_err *e);
+
 #endif /* FHSM_TOOLS_PKIOPS_H */

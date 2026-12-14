@@ -104,6 +104,40 @@ static struct {
     CK_RV (*Encrypt)(CK_SESSION_HANDLE,CK_BYTE*,CK_ULONG,CK_BYTE*,CK_ULONG*);
     CK_RV (*DecryptInit)(CK_SESSION_HANDLE,CK_MECHANISM*,CK_OBJECT_HANDLE);
     CK_RV (*Decrypt)(CK_SESSION_HANDLE,CK_BYTE*,CK_ULONG,CK_BYTE*,CK_ULONG*);
+    /* Optional, for fhsm-gui's expert mode (docs/fhsm-gui-expert-plan.md):
+     * a module without them still loads, and the one view that needs a
+     * missing one says so. */
+    CK_RV (*GetInfo)(void*);
+    CK_RV (*GetSlotInfo)(CK_SLOT_ID,void*);
+    CK_RV (*SetPIN)(CK_SESSION_HANDLE,CK_BYTE*,CK_ULONG,CK_BYTE*,CK_ULONG);
+    CK_RV (*CloseAllSessions)(CK_SLOT_ID);
+    CK_RV (*GetSessionInfo)(CK_SESSION_HANDLE,void*);
+    CK_RV (*Logout)(CK_SESSION_HANDLE);
+    /* Expert mode, stage 2: objects. */
+    CK_RV (*CreateObject)(CK_SESSION_HANDLE,CK_ATTRIBUTE*,CK_ULONG,CK_OBJECT_HANDLE*);
+    CK_RV (*CopyObject)(CK_SESSION_HANDLE,CK_OBJECT_HANDLE,CK_ATTRIBUTE*,CK_ULONG,
+                        CK_OBJECT_HANDLE*);
+    CK_RV (*GetObjectSize)(CK_SESSION_HANDLE,CK_OBJECT_HANDLE,CK_ULONG*);
+    CK_RV (*SetAttributeValue)(CK_SESSION_HANDLE,CK_OBJECT_HANDLE,CK_ATTRIBUTE*,CK_ULONG);
+    /* Expert mode, stage 3: operations. */
+    CK_RV (*Digest)(CK_SESSION_HANDLE,CK_BYTE*,CK_ULONG,CK_BYTE*,CK_ULONG*);
+    CK_RV (*DigestUpdate)(CK_SESSION_HANDLE,CK_BYTE*,CK_ULONG);
+    CK_RV (*DigestFinal)(CK_SESSION_HANDLE,CK_BYTE*,CK_ULONG*);
+    CK_RV (*EncryptUpdate)(CK_SESSION_HANDLE,CK_BYTE*,CK_ULONG,CK_BYTE*,CK_ULONG*);
+    CK_RV (*EncryptFinal)(CK_SESSION_HANDLE,CK_BYTE*,CK_ULONG*);
+    CK_RV (*DecryptUpdate)(CK_SESSION_HANDLE,CK_BYTE*,CK_ULONG,CK_BYTE*,CK_ULONG*);
+    CK_RV (*DecryptFinal)(CK_SESSION_HANDLE,CK_BYTE*,CK_ULONG*);
+    CK_RV (*Verify)(CK_SESSION_HANDLE,CK_BYTE*,CK_ULONG,CK_BYTE*,CK_ULONG);
+    CK_RV (*SignRecoverInit)(CK_SESSION_HANDLE,CK_MECHANISM*,CK_OBJECT_HANDLE);
+    CK_RV (*SignRecover)(CK_SESSION_HANDLE,CK_BYTE*,CK_ULONG,CK_BYTE*,CK_ULONG*);
+    CK_RV (*VerifyRecoverInit)(CK_SESSION_HANDLE,CK_MECHANISM*,CK_OBJECT_HANDLE);
+    CK_RV (*VerifyRecover)(CK_SESSION_HANDLE,CK_BYTE*,CK_ULONG,CK_BYTE*,CK_ULONG*);
+    CK_RV (*WrapKey)(CK_SESSION_HANDLE,CK_MECHANISM*,CK_OBJECT_HANDLE,CK_OBJECT_HANDLE,
+                     CK_BYTE*,CK_ULONG*);
+    CK_RV (*UnwrapKey)(CK_SESSION_HANDLE,CK_MECHANISM*,CK_OBJECT_HANDLE,CK_BYTE*,CK_ULONG,
+                       CK_ATTRIBUTE*,CK_ULONG,CK_OBJECT_HANDLE*);
+    CK_RV (*DeriveKey)(CK_SESSION_HANDLE,CK_MECHANISM*,CK_OBJECT_HANDLE,CK_ATTRIBUTE*,
+                       CK_ULONG,CK_OBJECT_HANDLE*);
 } p11;
 
 /* Set by each tool before anything can fail. Extracting this header from
@@ -191,22 +225,32 @@ P11_MAYBE_UNUSED static void p11_exit_on(const struct p11_err *e) {
 enum {                          /* PKCS#11 v2.40 §C.6 slot numbers */
     P11_SLOT_Initialize        = 0,
     P11_SLOT_Finalize          = 1,
+    P11_SLOT_GetInfo           = 2,
     P11_SLOT_GetSlotList       = 4,
+    P11_SLOT_GetSlotInfo       = 5,
     P11_SLOT_GetMechanismList  = 7,
     P11_SLOT_GetMechanismInfo  = 8,
     P11_SLOT_InitToken         = 9,
     P11_SLOT_InitPIN           = 10,
+    P11_SLOT_SetPIN            = 11,
     P11_SLOT_OpenSession       = 12,
     P11_SLOT_CloseSession      = 13,
+    P11_SLOT_CloseAllSessions  = 14,
+    P11_SLOT_GetSessionInfo    = 15,
     P11_SLOT_GetTokenInfo      = 6,
     P11_SLOT_Login             = 18,
+    P11_SLOT_Logout            = 19,
+    P11_SLOT_CreateObject      = 20,
+    P11_SLOT_CopyObject        = 21,
     P11_SLOT_DestroyObject     = 22,
+    P11_SLOT_GetObjectSize     = 23,
     P11_SLOT_GenerateKey       = 58,
     P11_SLOT_EncryptInit       = 29,
     P11_SLOT_Encrypt           = 30,
     P11_SLOT_DecryptInit       = 33,
     P11_SLOT_Decrypt           = 34,
     P11_SLOT_GetAttributeValue = 24,
+    P11_SLOT_SetAttributeValue = 25,
     P11_SLOT_FindObjectsInit   = 26,
     P11_SLOT_FindObjects       = 27,
     P11_SLOT_FindObjectsFinal  = 28,
@@ -221,6 +265,20 @@ enum {                          /* PKCS#11 v2.40 §C.6 slot numbers */
     P11_SLOT_VerifyFinal       = 51,
     P11_SLOT_GenerateKeyPair   = 59,
     P11_SLOT_GenerateRandom    = 64,
+    P11_SLOT_Digest            = 38,
+    P11_SLOT_DigestUpdate      = 39,
+    P11_SLOT_DigestFinal       = 41,
+    P11_SLOT_EncryptUpdate     = 31,
+    P11_SLOT_EncryptFinal      = 32,
+    P11_SLOT_DecryptUpdate     = 35,
+    P11_SLOT_DecryptFinal      = 36,
+    P11_SLOT_SignRecoverInit   = 46,
+    P11_SLOT_SignRecover       = 47,
+    P11_SLOT_VerifyRecoverInit = 52,
+    P11_SLOT_VerifyRecover     = 53,
+    P11_SLOT_WrapKey           = 60,
+    P11_SLOT_UnwrapKey         = 61,
+    P11_SLOT_DeriveKey         = 62,
     P11_SLOT_COUNT             = 68      /* C_Initialize .. C_WaitForSlotEvent */
 };
 
@@ -272,6 +330,31 @@ P11_MAYBE_UNUSED static int p11_load_module_e(const char *path, struct p11_err *
         *(void**)&p11.Encrypt       = fl->pfn[P11_SLOT_Encrypt];
         *(void**)&p11.DecryptInit   = fl->pfn[P11_SLOT_DecryptInit];
         *(void**)&p11.Decrypt       = fl->pfn[P11_SLOT_Decrypt];
+        *(void**)&p11.GetInfo          = fl->pfn[P11_SLOT_GetInfo];
+        *(void**)&p11.GetSlotInfo      = fl->pfn[P11_SLOT_GetSlotInfo];
+        *(void**)&p11.SetPIN           = fl->pfn[P11_SLOT_SetPIN];
+        *(void**)&p11.CloseAllSessions = fl->pfn[P11_SLOT_CloseAllSessions];
+        *(void**)&p11.GetSessionInfo   = fl->pfn[P11_SLOT_GetSessionInfo];
+        *(void**)&p11.Logout           = fl->pfn[P11_SLOT_Logout];
+        *(void**)&p11.CreateObject      = fl->pfn[P11_SLOT_CreateObject];
+        *(void**)&p11.CopyObject        = fl->pfn[P11_SLOT_CopyObject];
+        *(void**)&p11.GetObjectSize     = fl->pfn[P11_SLOT_GetObjectSize];
+        *(void**)&p11.SetAttributeValue = fl->pfn[P11_SLOT_SetAttributeValue];
+        *(void**)&p11.Digest            = fl->pfn[P11_SLOT_Digest];
+        *(void**)&p11.DigestUpdate      = fl->pfn[P11_SLOT_DigestUpdate];
+        *(void**)&p11.DigestFinal       = fl->pfn[P11_SLOT_DigestFinal];
+        *(void**)&p11.EncryptUpdate     = fl->pfn[P11_SLOT_EncryptUpdate];
+        *(void**)&p11.EncryptFinal      = fl->pfn[P11_SLOT_EncryptFinal];
+        *(void**)&p11.DecryptUpdate     = fl->pfn[P11_SLOT_DecryptUpdate];
+        *(void**)&p11.DecryptFinal      = fl->pfn[P11_SLOT_DecryptFinal];
+        *(void**)&p11.Verify            = fl->pfn[P11_SLOT_Verify];
+        *(void**)&p11.SignRecoverInit   = fl->pfn[P11_SLOT_SignRecoverInit];
+        *(void**)&p11.SignRecover       = fl->pfn[P11_SLOT_SignRecover];
+        *(void**)&p11.VerifyRecoverInit = fl->pfn[P11_SLOT_VerifyRecoverInit];
+        *(void**)&p11.VerifyRecover     = fl->pfn[P11_SLOT_VerifyRecover];
+        *(void**)&p11.WrapKey           = fl->pfn[P11_SLOT_WrapKey];
+        *(void**)&p11.UnwrapKey         = fl->pfn[P11_SLOT_UnwrapKey];
+        *(void**)&p11.DeriveKey         = fl->pfn[P11_SLOT_DeriveKey];
         return 0;
     }
 
@@ -302,6 +385,31 @@ P11_MAYBE_UNUSED static int p11_load_module_e(const char *path, struct p11_err *
     *(void**)&p11.Encrypt       = dlsym(p11.h, "C_Encrypt");
     *(void**)&p11.DecryptInit   = dlsym(p11.h, "C_DecryptInit");
     *(void**)&p11.Decrypt       = dlsym(p11.h, "C_Decrypt");
+    *(void**)&p11.GetInfo          = dlsym(p11.h, "C_GetInfo");
+    *(void**)&p11.GetSlotInfo      = dlsym(p11.h, "C_GetSlotInfo");
+    *(void**)&p11.SetPIN           = dlsym(p11.h, "C_SetPIN");
+    *(void**)&p11.CloseAllSessions = dlsym(p11.h, "C_CloseAllSessions");
+    *(void**)&p11.GetSessionInfo   = dlsym(p11.h, "C_GetSessionInfo");
+    *(void**)&p11.Logout           = dlsym(p11.h, "C_Logout");
+    *(void**)&p11.CreateObject      = dlsym(p11.h, "C_CreateObject");
+    *(void**)&p11.CopyObject        = dlsym(p11.h, "C_CopyObject");
+    *(void**)&p11.GetObjectSize     = dlsym(p11.h, "C_GetObjectSize");
+    *(void**)&p11.SetAttributeValue = dlsym(p11.h, "C_SetAttributeValue");
+    *(void**)&p11.Digest            = dlsym(p11.h, "C_Digest");
+    *(void**)&p11.DigestUpdate      = dlsym(p11.h, "C_DigestUpdate");
+    *(void**)&p11.DigestFinal       = dlsym(p11.h, "C_DigestFinal");
+    *(void**)&p11.EncryptUpdate     = dlsym(p11.h, "C_EncryptUpdate");
+    *(void**)&p11.EncryptFinal      = dlsym(p11.h, "C_EncryptFinal");
+    *(void**)&p11.DecryptUpdate     = dlsym(p11.h, "C_DecryptUpdate");
+    *(void**)&p11.DecryptFinal      = dlsym(p11.h, "C_DecryptFinal");
+    *(void**)&p11.Verify            = dlsym(p11.h, "C_Verify");
+    *(void**)&p11.SignRecoverInit   = dlsym(p11.h, "C_SignRecoverInit");
+    *(void**)&p11.SignRecover       = dlsym(p11.h, "C_SignRecover");
+    *(void**)&p11.VerifyRecoverInit = dlsym(p11.h, "C_VerifyRecoverInit");
+    *(void**)&p11.VerifyRecover     = dlsym(p11.h, "C_VerifyRecover");
+    *(void**)&p11.WrapKey           = dlsym(p11.h, "C_WrapKey");
+    *(void**)&p11.UnwrapKey         = dlsym(p11.h, "C_UnwrapKey");
+    *(void**)&p11.DeriveKey         = dlsym(p11.h, "C_DeriveKey");
     return 0;
 }
 

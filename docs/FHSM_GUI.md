@@ -38,9 +38,9 @@ says which of its three reasons applies.
 
 ---
 
-## Two modes
+## Three modes
 
-A switch at the top chooses between them. Both keep the **Token** and
+A selector at the top chooses between them. All three keep the **Token** and
 **Signing** tabs.
 
 **Exploration** (the default) offers every operation with the command line's
@@ -50,6 +50,11 @@ learning the module and the PKI, and for the exception operator mode refuses.
 **Operator** mode replaces those two tabs with three guided ones, **CA**,
 **Issue** and **Revoke**, that work for one CA set once, and refuses what the
 command line leaves to its user (see below).
+
+**Expert** mode keeps exploration's tabs and puts two more in front,
+**Module** and **Sessions**, which call the module's `C_*` functions one at a
+time and show what it answers (see below). It is for whoever develops,
+integrates or validates a PKCS#11 module, FreeHSM or another.
 
 ---
 
@@ -142,6 +147,177 @@ list is published. Nothing about this is stored in the revocation database,
 whose format `fhsm-ca` and `fhsm-service` share.
 
 The CA set on the CA tab is not remembered between runs.
+
+---
+
+## Expert mode
+
+The plan and its stages are in
+[`fhsm-gui-expert-plan.md`](fhsm-gui-expert-plan.md); its four stages are built.
+
+**Module.** *Read the module* calls `C_GetInfo`, then `C_GetSlotInfo` and
+`C_GetTokenInfo` for every slot, and shows every field: versions,
+manufacturer, model and serial, session counts against their maximum, PIN
+lengths, memory, the token's clock when it has one, and every flag by name
+(`CKF_TOKEN_INITIALIZED`, `CKF_USER_PIN_COUNT_LOW`, ...). A bit the standard
+does not name is shown as a number; `CK_UNAVAILABLE_INFORMATION` as
+*unavailable*. *List mechanisms* calls `C_GetMechanismList` for the slot
+chosen, then `C_GetMechanismInfo` for each: name, number, key sizes and
+flags. A mechanism the module cannot describe keeps its row, with the
+`CKR_*` it returned.
+
+**Sessions.** The tab's sessions are its own, apart from the Token tab's.
+`C_OpenSession` opens one, read-only or read-write, on the slot chosen; the
+list shows each session's `C_GetSessionInfo` — slot, state (`CKS_*`), flags,
+device error — and is read again after every call. A session the module no
+longer knows leaves the list. On the selected session: `C_Login` as
+`CKU_USER`, `CKU_SO` or `CKU_CONTEXT_SPECIFIC`, `C_Logout`,
+`C_CloseSession`; `C_SetPIN` (the PIN of whoever is logged in there, or the
+user's in a public session) and `C_InitPIN` (the Security Officer, logged in
+there, sets the user PIN). `C_CloseAllSessions` acts on the slot chosen.
+
+**Objects.** The tab acts on the session selected in the Sessions tab, and
+says which. *C_FindObjects* searches with the template typed above it — none
+finds every object the session can see — and lists each object's handle,
+class, key type and label. Selecting one reads every attribute the standard
+names, each on its own: what the object has is shown decoded, what the module
+refuses is shown by its `CKR_*`, what the object does not have is left out and
+counted. *C_GetObjectSize* gives the module's answer for the selected object.
+Below, a second template is what *C_SetAttributeValue*, *C_CopyObject* and
+*C_CreateObject* send; *C_DestroyObject* needs none.
+
+A template is one attribute per line, `NAME = value`; the `CKA_` prefix may
+be left out, `#` starts a comment, and an attribute the standard does not
+name is written as its number (`0x80000001 = hex:01`). The value is read as
+the attribute's type wants it:
+
+| Attribute | Value |
+|---|---|
+| a `CK_BBOOL` (`CKA_TOKEN`, `CKA_SENSITIVE`...) | `true` or `false` (also `yes`/`no`, `1`/`0`) |
+| a `CK_ULONG` (`CKA_CLASS`, `CKA_KEY_TYPE`, `CKA_VALUE_LEN`...) | a name, `CKO_SECRET_KEY`, or a number, `32` or `0x20` |
+| text (`CKA_LABEL`, `CKA_APPLICATION`, `CKA_URL`...) | the text, or `"quoted"` with `\"`, `\\`, `\n`, `\xNN` |
+| a date (`CKA_START_DATE`, `CKA_END_DATE`) | `2026-12-14`, or nothing for an empty date |
+| `CKA_ALLOWED_MECHANISMS` | `CKM_AES_GCM, CKM_AES_KEY_WRAP`, brackets optional |
+| `CKA_EC_PARAMS` | a curve, `P-256` or `secp384r1`, or its OID |
+| `CKA_SUBJECT`, `CKA_ISSUER` | `/CN=name/O=organisation`, or the DER in hex |
+| anything else | hex: `a1b2c3`, `a1:b2:c3` |
+
+Any attribute also takes `hex:...` and `file:/path` (the file's bytes, up to
+1 MiB). The attribute pane writes values the same way, so a line of it can be
+pasted into a template. A mistake is refused before anything is sent, with its
+line number.
+
+A key's secret values — `CKA_VALUE`, the private exponent, the primes and the
+CRT coefficients — are read only when *Read secret values* is ticked, and
+then only if the module gives them: a key marked sensitive answers
+`CKR_ATTRIBUTE_SENSITIVE`, shown as such.
+
+**Operations.** On the same session: an operation, a mechanism, its
+parameter, and what the operation takes — a key by its handle (*Use the
+selected object* takes the Objects tab's), data, a signature, templates. The
+tab shows only the fields the operation uses.
+
+| Operation | Calls | Takes |
+|---|---|---|
+| Digest | `C_DigestInit`, `C_Digest` | data |
+| Encrypt, Decrypt | `C_EncryptInit`, `C_Encrypt` ... | key, data |
+| Sign, Verify | `C_SignInit`, `C_Sign` ... | key, data (and the signature) |
+| Sign, Verify with recovery | `C_SignRecoverInit`, `C_SignRecover` ... | key, data or signature |
+| Wrap a key | `C_WrapKey` | wrapping key, key to wrap |
+| Unwrap a key | `C_UnwrapKey` | unwrapping key, wrapped key, template |
+| Derive a key | `C_DeriveKey` | base key, template |
+| Generate a key, a key pair | `C_GenerateKey`, `C_GenerateKeyPair` | one template, or two |
+| Random bytes | `C_GenerateRandom` | a length |
+
+With a *part size* above 0, digest, encrypt, decrypt, sign and verify go
+through `..Update` with parts of that size, then `..Final`. Data and
+signatures are bytes typed as an attribute's: hex, `hex:...`, `"text"`,
+`file:/path`.
+
+The mechanism is a name — `CKM_AES_GCM`, or `AES_GCM` — or a number, and
+the line under it says which fields its parameter takes. The parameter is
+typed as a template is, one field per line:
+
+| Mechanisms | Parameter | Fields |
+|---|---|---|
+| `*_CBC`, `*_CBC_PAD`, `*_CTS`, `*_OFB`, `*_CFB*`, `CKM_AES_XTS` | the IV | `iv` |
+| `CKM_AES_KEY_WRAP`, `_PAD`, `_KWP` | the IV, or none | `iv` |
+| `CKM_AES_GCM`, `CKM_AES_GMAC` | `CK_GCM_PARAMS` | `iv`, `aad`, `tag_bits` (128), `iv_bits` |
+| `*_CCM` | `CK_CCM_PARAMS` | `nonce`, `aad`, `mac_len` (16), `data_len` (the data's) |
+| `*_CTR` | `CK_AES_CTR_PARAMS` | `cb`, `counter_bits` (128) |
+| `CKM_CHACHA20_POLY1305` | `CK_SALSA20_CHACHA20_POLY1305_PARAMS` | `nonce`, `aad` |
+| `*_PSS` | `CK_RSA_PKCS_PSS_PARAMS` | `hash`, `mgf`, `salt_len` |
+| `CKM_RSA_PKCS_OAEP` | `CK_RSA_PKCS_OAEP_PARAMS` | `hash`, `mgf`, `label` |
+| `CKM_ECDH1_DERIVE`, `_COFACTOR_DERIVE` | `CK_ECDH1_DERIVE_PARAMS` | `public`, `kdf` (`CKD_NULL`), `shared` |
+| `CKM_EDDSA` | `CK_EDDSA_PARAMS`, or none | `ph`, `context` |
+| ML-DSA, SLH-DSA | `CK_SIGN_ADDITIONAL_CONTEXT`, or none | `hedge`, `context` |
+| `CKM_HKDF_DERIVE`, `CKM_HKDF_DATA` | `CK_HKDF_PARAMS` | `prf`, `extract`, `expand`, `salt` or `salt_key`, `info` |
+| `*_GENERAL` | `CK_MAC_GENERAL_PARAMS` | `length` |
+
+For PSS and OAEP the hash is the mechanism's own (SHA-256 for the bare ones),
+the MGF is MGF1 with it, and PSS's salt is the hash's length; each can be
+typed. Constants go by name: `hash = CKM_SHA384`, `mgf = CKG_MGF1_SHA384`,
+`kdf = CKD_SHA256_KDF`, `hedge = CKH_DETERMINISTIC_REQUIRED`. ECDH's `public`
+is the peer's `CKA_EC_POINT`, which the Objects tab shows as `hex:...` ready
+to paste. EdDSA, ML-DSA and SLH-DSA send no parameter when no field is
+typed. And for any mechanism, `raw = ...` sends those bytes as the whole
+parameter: for a family the table does not list, or to see what the module
+does with a parameter that is wrong on purpose.
+
+What comes out is shown in hex — a decryption's too: expert mode shows what
+the module gives — with the parameter as it was sent, by lengths and
+constants; *Save output...* writes the bytes to a file. A verification says
+*valid*, or the module's `CKR_SIGNATURE_INVALID`. The call log gives byte
+counts, never the bytes.
+
+**Import / export.** On the same session, import:
+
+- **a PKCS#12 file** — its key as a private and a public key object, and
+  its certificate, under one label and one `CKA_ID`; the password is asked
+  in the tab and never shown or logged;
+- **a certificate**, DER or PEM;
+- **a public key**, a SubjectPublicKeyInfo, DER or PEM.
+
+Keys go in as the standard writes them — RSA by its eight components, EC by
+`CKA_EC_PARAMS` and its scalar, Ed25519 and Ed448 by their RFC 8032 bytes,
+ML-DSA by its bytes and `CKA_PARAMETER_SET` — through `C_CreateObject`. An
+empty *ID* gives the objects the SHA-1 of the public key, the usual
+Subject Key Identifier, so a key and its certificate find each other.
+*On the token*, *Sensitive* (ticked) and *Extractable* (not ticked) set
+`CKA_TOKEN` and the private key's `CKA_SENSITIVE` and `CKA_EXTRACTABLE`.
+All the objects or none: when the module refuses one, those made before it
+are destroyed again. A file's other certificates, of the chain, are counted
+and not imported.
+
+Export writes a certificate (its `CKA_VALUE`) or a public key (a
+SubjectPublicKeyInfo built from its attributes, or a private key's
+`CKA_PUBLIC_KEY_INFO` when the module keeps one), DER or PEM. A private or
+a secret key is not exported: it leaves a module wrapped, with the
+Operations tab's *Wrap a key*.
+
+What expert mode does not do on the module's behalf: interpret, retry, or
+refuse. It asks once before every call that changes the token — `C_SetPIN`,
+`C_InitPIN`, `C_SetAttributeValue`, `C_CopyObject`, `C_CreateObject`,
+`C_DestroyObject`, and the operations that make a key — and before
+`C_CloseAllSessions`, naming the call; the module's answer, refusal
+included, is the result.
+
+Two things a person meets, and which are the standard's, not the window's:
+
+- **A login belongs to the token.** Logging in or out on an expert session
+  does it for every session on the token, the Token tab's included.
+- **`C_CloseAllSessions` closes every session on the slot**, the Token tab's
+  included. The window notices that one, logs the Token tab out and says so.
+
+The PINs are handled as the Token tab's are: copied out of the field, the
+field cleared at once, the copy wiped as soon as the module has answered, and
+never in the call log. An empty PIN field passes no PIN, for a token with a
+protected authentication path.
+
+The call log follows the same rule in every mode. Expert mode shows more of
+what a module answers — in its own panes, and on request — never more of what
+went in. A template's attribute types are logged; its values, the labels and
+IDs among them, are not.
 
 ---
 

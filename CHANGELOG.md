@@ -8,6 +8,59 @@ project adheres to [Semantic Versioning](https://semver.org/).
 ## [Unreleased]
 
 ### Added
+* **`fhsm-gui` expert mode, stage 1** (`docs/fhsm-gui-expert-plan.md`): a
+  third position of the mode selector, for whoever develops, integrates or
+  validates a PKCS#11 module, FreeHSM or another. The **Module** tab shows
+  `C_GetInfo`, then `C_GetSlotInfo` and the whole of `C_GetTokenInfo` for
+  every slot, every flag by name, and every mechanism of a slot with its
+  `C_GetMechanismInfo`. The **Sessions** tab opens several sessions at once,
+  read-only or read-write, shows each one's `C_GetSessionInfo`, and calls
+  `C_Login` as any user type, `C_Logout`, `C_CloseSession`,
+  `C_CloseAllSessions`, `C_SetPIN` and `C_InitPIN`. A refusal is shown by its
+  `CKR_*` name. Each new call is optional to the tools' loader, so a module
+  without it still loads; `tests/test_p11_loader.c` compares its table slot
+  with `dlsym`. `tools/p11_names.{c,h}` names the PKCS#11 constants for the
+  window and the call log, which now shows every standard mechanism by name;
+  `tests/test_p11_names.c` checks it against the generated mechanism header.
+  `tests/test_pkiops_expert.c`.
+* **`fhsm-gui` expert mode, stage 2: objects.** An **Objects** tab, on the
+  session selected in the Sessions tab: `C_FindObjects` with a template typed
+  as text, every standard attribute of an object read on its own and shown
+  decoded (class, key type, mechanism lists, dates, X.509 names, curves), a
+  refusal by its `CKR_*`; `C_GetObjectSize`, and, each asked once,
+  `C_SetAttributeValue`, `C_CopyObject`, `C_CreateObject` and
+  `C_DestroyObject`. A key's secret values are read only on request.
+  `tools/p11_template.{c,h}` reads templates and writes values in one syntax,
+  so that a value shown can be typed back (`tests/test_p11_template.c`);
+  `C_CreateObject`, `C_CopyObject`, `C_GetObjectSize` and
+  `C_SetAttributeValue` are optional to the loader. The call log names a
+  template's attribute types, never its values.
+  `tests/test_pkiops_objects_x.c`.
+* **`fhsm-gui` expert mode, stage 3: operations.** An **Operations** tab:
+  digest, encrypt, decrypt, sign and verify, single-part or through
+  `..Update` and `..Final`; sign and verify with recovery; wrap, unwrap and
+  derive a key; generate a key or a key pair from templates; random bytes.
+  The mechanism's parameter is typed as text, one field per line, and built
+  in the standard's structure: `CK_GCM_PARAMS`, `CK_CCM_PARAMS`,
+  `CK_AES_CTR_PARAMS`, ChaCha20-Poly1305, `CK_RSA_PKCS_PSS_PARAMS`,
+  `CK_RSA_PKCS_OAEP_PARAMS`, `CK_ECDH1_DERIVE_PARAMS`, `CK_EDDSA_PARAMS`,
+  `CK_SIGN_ADDITIONAL_CONTEXT`, `CK_HKDF_PARAMS`, the MAC length, an IV; or
+  `raw = ...`, any bytes. What comes out is shown in hex and can be saved.
+  `tools/p11_mech.{c,h}` (`tests/test_p11_mech.c`, layouts field by field,
+  no module); fifteen more optional functions in the tools' loader, compared
+  with `dlsym` by `tests/test_p11_loader.c`; `tests/test_pkiops_ops_x.c`,
+  against SHA-256, SP 800-38A, the GCM specification's test case 4, RFC 4231
+  and RFC 3394. The call log gives byte counts, never the bytes.
+* **`fhsm-gui` expert mode, stage 4: import and export.** An **Import /
+  export** tab: a PKCS#12 file (its key pair and certificate under one label
+  and one `CKA_ID`, by default the SHA-1 of the public key), a certificate or
+  a public key, DER or PEM, in; a certificate or a public key, DER or PEM,
+  out. Keys go in as the standard's attributes -- RSA components, EC curve
+  and scalar, Ed25519, Ed448 and ML-DSA bytes -- through `C_CreateObject`,
+  all of a file's objects or none. `pkiops_x_import_p12`, `_import_cert`,
+  `_import_pubkey`, `pkiops_x_export`; `tests/test_pkiops_io_x.c` imports
+  RSA, EC and Ed25519 keys made with OpenSSL, signs with them through the
+  module, verifies with OpenSSL, and exports them byte for byte.
 * **The ANSI X9.63 KDFs in `CKM_ECDH1_DERIVE`** (PKCS#11 v3.2 §6.3.16):
   `CKD_SHA1_KDF`, `CKD_SHA224_KDF` to `CKD_SHA512_KDF` and `CKD_SHA3_224_KDF`
   to `CKD_SHA3_512_KDF`, with or without shared data, for
