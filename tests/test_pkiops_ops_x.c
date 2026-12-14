@@ -229,7 +229,7 @@ int main(void) {
        "  C_UnwrapKey with a template");
     p11_tmpl_free(&ut);
     free(o); o = NULL;
-    char r1[64], r2[64];
+    char r1[256], r2[256];          /* an HMAC-SHA-256 is 64 hex digits and a NUL */
     ok(uk && run_hex(PKIOPS_XOP_ENCRYPT, "CKM_AES_ECB", NULL, kd, buf, 16, 0, r1) == 0
        && run_hex(PKIOPS_XOP_ENCRYPT, "CKM_AES_ECB", NULL, uk, buf, 16, 0, r2) == 0 && !strcmp(r1, r2),
        "  the unwrapped key encrypts as the original");

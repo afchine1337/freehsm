@@ -3426,11 +3426,15 @@ static void on_x_op_saved(GObject *src, GAsyncResult *res, gpointer data) {
     if (f) g_object_unref(f);
     if (!path || A.closing) { g_free(path); return; }
     struct p11_err e;
-    char msg[1200];
-    if (!A.x_op_out_len) snprintf(msg, sizeof msg, "Nothing to save: the last operation gave no bytes.");
-    else if (write_out(path, A.x_op_out, A.x_op_out_len, 0, NULL, &e)) snprintf(msg, sizeof msg, "%s", e.msg);
-    else snprintf(msg, sizeof msg, "%zu bytes written to %s.", A.x_op_out_len, path);
-    status(msg);
+    if (!A.x_op_out_len) {
+        status("Nothing to save: the last operation gave no bytes.");
+    } else if (write_out(path, A.x_op_out, A.x_op_out_len, 0, NULL, &e)) {
+        status_err("Save output", &e);
+    } else {
+        char *msg = g_strdup_printf("%zu bytes written to %s.", A.x_op_out_len, path);
+        status(msg);
+        g_free(msg);
+    }
     g_free(path);
 }
 
