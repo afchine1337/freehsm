@@ -311,6 +311,10 @@ static void clear_list(GtkWidget *box) {
 static void list_add(GtkWidget *box, const char *text) {
     GtkWidget *l = gtk_label_new(text);
     gtk_label_set_xalign(GTK_LABEL(l), 0.0f);
+    /* A long row is cut with an ellipsis, and given whole as its tooltip,
+     * rather than widening the pane. */
+    gtk_label_set_ellipsize(GTK_LABEL(l), PANGO_ELLIPSIZE_END);
+    gtk_widget_set_tooltip_text(l, text);
     gtk_widget_set_margin_start(l, 6);
     gtk_widget_set_margin_end(l, 6);
     gtk_list_box_append(GTK_LIST_BOX(box), l);
@@ -4436,6 +4440,10 @@ static GtkWidget *op_page(void) {
 static GtkWidget *x_text(GtkWidget **label) {
     *label = gtk_label_new("");
     gtk_label_set_selectable(GTK_LABEL(*label), TRUE);
+    /* Wrapped, so a long line -- a module's description, a signature in hex
+     * -- does not set the pane's width. */
+    gtk_label_set_wrap(GTK_LABEL(*label), TRUE);
+    gtk_label_set_wrap_mode(GTK_LABEL(*label), PANGO_WRAP_WORD_CHAR);
     gtk_label_set_xalign(GTK_LABEL(*label), 0.0f);
     gtk_label_set_yalign(GTK_LABEL(*label), 0.0f);
     gtk_widget_add_css_class(*label, "monospace");
@@ -5001,6 +5009,10 @@ static void activate(GtkApplication *app, gpointer ud) {
 
     A.x_slot_names = gtk_string_list_new(NULL);
     GtkWidget *tabs = gtk_notebook_new();
+    /* Up to eleven tabs in expert mode: side by side they were wider than the
+     * pane, which was then as wide as all of them or cut. Scrollable, the row
+     * of tabs takes the pane's width and arrows reach the rest. */
+    gtk_notebook_set_scrollable(GTK_NOTEBOOK(tabs), TRUE);
     /* Scrolled, as the other tabs are, so a low screen scrolls rather than
      * cuts the tab off. */
     GtkWidget *token_page = gtk_scrolled_window_new();
