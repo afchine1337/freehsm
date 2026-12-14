@@ -125,7 +125,8 @@ in the harness. This document records the triage.
   currently GCM-centric) tracked apart from this state-hygiene fix.
 
 ### F5 — Object-store exhaustion under the harness (CKR_DEVICE_MEMORY) — MITIGATED + follow-up
-* **Finding**: ~119 `CKR_DEVICE_MEMORY` (0x131) failures fanned out
+* **Finding**: ~119 `CKR_DEVICE_MEMORY` failures (reported as 0x131,
+  the module's wrong value until 2.11.0; PKCS#11 defines 0x31) fanned out
   across dozens of unrelated classes (TestObjectSearch, TestECDSASignature,
   TestRSAOAEPRoundtrip, TestSessionObjectLifecycle, RO-session suites, ...).
 * **Root cause**: two layers.
