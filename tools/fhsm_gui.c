@@ -1403,7 +1403,13 @@ static void run_job(GTask *task, gpointer src, gpointer data, GCancellable *c) {
     }
 }
 
+static void set_x_slots(const struct pkiops_slot *sl, size_t n);
+
+/* The Token tab's slot list, and the expert drop-downs with it: a token
+ * initialised in the Token tab is in both, not only in the one it was made
+ * in. */
 static void show_slots(struct job *j) {
+    set_x_slots(j->slots, j->n_slots);
     free(A.slots);
     A.slots = j->slots; A.n_slots = j->n_slots;
     j->slots = NULL;
@@ -1936,7 +1942,6 @@ static void job_done(GObject *src, GAsyncResult *res, gpointer ud) {
             break;
         }
         A.loaded = 1;
-        set_x_slots(j->slots, j->n_slots);
         show_slots(j);
         status("Module loaded. Choose a slot holding a token, then log in.");
         break;
