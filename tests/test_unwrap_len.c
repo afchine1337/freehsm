@@ -57,7 +57,7 @@ typedef struct { CK_ULONG mechanism; void *pParameter; CK_ULONG ulParameterLen; 
 #define CKR_WRAPPED_KEY_INVALID       0x110UL
 #define CKR_WRAPPED_KEY_LEN_RANGE     0x112UL
 #define CKR_WRAPPING_KEY_SIZE_RANGE   0x114UL
-#define CKR_DEVICE_MEMORY             0x131UL
+#define CKR_DEVICE_MEMORY             0x31UL
 #define CKF_RW                        6UL
 #define CKM_ML_DSA_KEY_PAIR_GEN       0x1CUL
 #define CKM_ML_DSA                    0x1DUL
