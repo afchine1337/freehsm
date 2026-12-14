@@ -13,6 +13,7 @@
 
 #include "pkiops.h"
 #include "p11_util.h"
+#include "p11_names.h"
 
 #include <openssl/evp.h>
 #include <time.h>
@@ -73,6 +74,9 @@ static const char *mech_name(CK_ULONG m, char buf[32]) {
     case 0x2109UL: return "CKM_AES_KEY_WRAP";
     default: break;
     }
+    /* Everything else the standard names, for expert mode's calls. */
+    const char *nm = p11_ckm_name((unsigned long)m);
+    if (nm) return nm;
     snprintf(buf, 32, "mechanism 0x%lx", (unsigned long)m);
     return buf;
 }
@@ -109,7 +113,8 @@ static void attr_types(char *out, size_t cap, const CK_ATTRIBUTE *t, CK_ULONG n)
                        : t[i].type == 0x180UL   ? "CKA_EC_PARAMS"
                        : t[i].type == 0x181UL   ? "CKA_EC_POINT"
                        : t[i].type == 0x61DUL   ? "CKA_PARAMETER_SET"
-                       : t[i].type == 0x40000600UL ? "CKA_ALLOWED_MECHANISMS" : NULL;
+                       : t[i].type == 0x40000600UL ? "CKA_ALLOWED_MECHANISMS"
+                       : p11_cka_name((unsigned long)t[i].type);
         int w = nm ? snprintf(out + used, cap - used, "%s%s", i ? ", " : "", nm)
                    : snprintf(out + used, cap - used, "%s0x%lx", i ? ", " : "",
                               (unsigned long)t[i].type);
@@ -152,6 +157,12 @@ static struct {
     CK_RV (*Encrypt)(CK_SESSION_HANDLE,CK_BYTE*,CK_ULONG,CK_BYTE*,CK_ULONG*);
     CK_RV (*DecryptInit)(CK_SESSION_HANDLE,CK_MECHANISM*,CK_OBJECT_HANDLE);
     CK_RV (*Decrypt)(CK_SESSION_HANDLE,CK_BYTE*,CK_ULONG,CK_BYTE*,CK_ULONG*);
+    CK_RV (*GetInfo)(void*);
+    CK_RV (*GetSlotInfo)(CK_SLOT_ID,void*);
+    CK_RV (*SetPIN)(CK_SESSION_HANDLE,CK_BYTE*,CK_ULONG,CK_BYTE*,CK_ULONG);
+    CK_RV (*CloseAllSessions)(CK_SLOT_ID);
+    CK_RV (*GetSessionInfo)(CK_SESSION_HANDLE,void*);
+    CK_RV (*Logout)(CK_SESSION_HANDLE);
 } real;
 
 static CK_RV w_Initialize(void *a) {
@@ -344,6 +355,38 @@ static CK_RV w_GetMechanismInfo(CK_SLOT_ID sl, CK_ULONG m, void *info) {
     return rv;
 }
 
+/* Expert mode's (docs/fhsm-gui-expert-plan.md, stage 1). */
+static CK_RV w_GetInfo(void *i) {
+    double t = now_ms(); CK_RV rv = real.GetInfo(i);
+    logcall("C_GetInfo", rv, t, "%s", "");
+    return rv;
+}
+static CK_RV w_GetSlotInfo(CK_SLOT_ID sl, void *i) {
+    double t = now_ms(); CK_RV rv = real.GetSlotInfo(sl, i);
+    logcall("C_GetSlotInfo", rv, t, "slot %lu", (unsigned long)sl);
+    return rv;
+}
+static CK_RV w_SetPIN(CK_SESSION_HANDLE s, CK_BYTE *o, CK_ULONG on, CK_BYTE *n, CK_ULONG nn) {
+    double t = now_ms(); CK_RV rv = real.SetPIN(s, o, on, n, nn);
+    logcall("C_SetPIN", rv, t, "session %lu, PINs not shown", (unsigned long)s);
+    return rv;
+}
+static CK_RV w_CloseAllSessions(CK_SLOT_ID sl) {
+    double t = now_ms(); CK_RV rv = real.CloseAllSessions(sl);
+    logcall("C_CloseAllSessions", rv, t, "slot %lu", (unsigned long)sl);
+    return rv;
+}
+static CK_RV w_GetSessionInfo(CK_SESSION_HANDLE s, void *i) {
+    double t = now_ms(); CK_RV rv = real.GetSessionInfo(s, i);
+    logcall("C_GetSessionInfo", rv, t, "session %lu", (unsigned long)s);
+    return rv;
+}
+static CK_RV w_Logout(CK_SESSION_HANDLE s) {
+    double t = now_ms(); CK_RV rv = real.Logout(s);
+    logcall("C_Logout", rv, t, "session %lu", (unsigned long)s);
+    return rv;
+}
+
 /* Swap every function the module gave for its wrapper. A function the module
  * left unset (the non-conforming load path does not fetch the mechanism
  * queries) stays unset rather than becoming a wrapper around NULL. */
@@ -356,6 +399,8 @@ static void install_wrappers(void) {
     W(InitPIN); W(GetTokenInfo); W(GenerateRandom); W(GetSlotList);
     W(GetMechanismList); W(GetMechanismInfo); W(DestroyObject); W(GenerateKey);
     W(EncryptInit); W(Encrypt); W(DecryptInit); W(Decrypt);
+    W(GetInfo); W(GetSlotInfo); W(SetPIN); W(CloseAllSessions);
+    W(GetSessionInfo); W(Logout);
     #undef W
 }
 
@@ -2462,4 +2507,211 @@ done:
         if (temp_finish(out, tmp, out_path, ok, &fe) && !rc) { *e = fe; rc = fe.code; }
     }
     return rc;
+}
+
+/* --- expert mode (docs/fhsm-gui-expert-plan.md, stage 1) -------------------
+ *
+ * The module, its slots, tokens and mechanisms as the module describes them,
+ * and the session calls, each a thin and literal wrapper: expert mode is for
+ * seeing what a module answers, so nothing here interprets, retries or
+ * refuses on the module's behalf. A function the module does not implement
+ * is said to be missing rather than called through NULL.
+ * ------------------------------------------------------------------------- */
+
+/* "C_GetSessionInfo failed: CKR_SESSION_HANDLE_INVALID (0xb3)". */
+static int fail_rv(struct p11_err *e, const char *fn, CK_RV rv) {
+    const char *nm = p11_ckr_name((unsigned long)rv);
+    if (nm) return p11_fail(e, 2, "%s failed: %s (0x%lx)\n", fn, nm, (unsigned long)rv);
+    return p11_fail(e, 2, "%s failed (0x%lx)\n", fn, (unsigned long)rv);
+}
+
+static int missing(struct p11_err *e, const char *fn) {
+    return p11_fail(e, 2, "the module does not implement %s\n", fn);
+}
+
+/* CK_VERSION, CK_INFO, CK_SLOT_INFO, CK_SESSION_INFO, CK_MECHANISM_INFO:
+ * PKCS#11 v3.2 §C.6. Declared, as CK_TOKEN_INFO above, so that the
+ * operations stay usable against any module. Same ABI, same layout. */
+struct ck_version { unsigned char major, minor; };
+struct ck_info {
+    struct ck_version cryptokiVersion;
+    unsigned char     manufacturerID[32];
+    CK_FLAGS          flags;
+    unsigned char     libraryDescription[32];
+    struct ck_version libraryVersion;
+};
+struct ck_slot_info {
+    unsigned char     slotDescription[64];
+    unsigned char     manufacturerID[32];
+    CK_FLAGS          flags;
+    struct ck_version hardwareVersion, firmwareVersion;
+};
+struct ck_session_info {
+    CK_SLOT_ID slotID;
+    CK_ULONG   state;
+    CK_FLAGS   flags;
+    CK_ULONG   ulDeviceError;
+};
+struct ck_mechanism_info {
+    CK_ULONG ulMinKeySize, ulMaxKeySize;
+    CK_FLAGS flags;
+};
+
+int pkiops_module_info(struct pkiops_module_info *out, struct p11_err *e) {
+    if (!p11.GetInfo) return missing(e, "C_GetInfo");
+    struct ck_info ci;
+    memset(&ci, 0, sizeof ci);
+    CK_RV rv = p11.GetInfo(&ci);
+    if (rv != CKR_OK) return fail_rv(e, "C_GetInfo", rv);
+    memset(out, 0, sizeof *out);
+    out->cryptoki_major = ci.cryptokiVersion.major;
+    out->cryptoki_minor = ci.cryptokiVersion.minor;
+    field(out->manufacturer, ci.manufacturerID, sizeof ci.manufacturerID);
+    out->flags = (unsigned long)ci.flags;
+    field(out->description, ci.libraryDescription, sizeof ci.libraryDescription);
+    out->library_major = ci.libraryVersion.major;
+    out->library_minor = ci.libraryVersion.minor;
+    return 0;
+}
+
+int pkiops_slot_info(pkiops_handle slot, struct pkiops_slot_info *out, struct p11_err *e) {
+    if (!p11.GetSlotInfo) return missing(e, "C_GetSlotInfo");
+    struct ck_slot_info si;
+    memset(&si, 0, sizeof si);
+    CK_RV rv = p11.GetSlotInfo((CK_SLOT_ID)slot, &si);
+    if (rv != CKR_OK) return fail_rv(e, "C_GetSlotInfo", rv);
+    memset(out, 0, sizeof *out);
+    field(out->description, si.slotDescription, sizeof si.slotDescription);
+    field(out->manufacturer, si.manufacturerID, sizeof si.manufacturerID);
+    out->flags = (unsigned long)si.flags;
+    out->hw_major = si.hardwareVersion.major; out->hw_minor = si.hardwareVersion.minor;
+    out->fw_major = si.firmwareVersion.major; out->fw_minor = si.firmwareVersion.minor;
+    return 0;
+}
+
+int pkiops_token_details(pkiops_handle slot, struct pkiops_token_details *out,
+                         struct p11_err *e) {
+    struct tok_info ti;
+    memset(&ti, 0, sizeof ti);
+    CK_RV rv = p11.GetTokenInfo((CK_SLOT_ID)slot, &ti);
+    if (rv != CKR_OK) return fail_rv(e, "C_GetTokenInfo", rv);
+    memset(out, 0, sizeof *out);
+    field(out->label,        ti.label,          sizeof ti.label);
+    field(out->manufacturer, ti.manufacturerID, sizeof ti.manufacturerID);
+    field(out->model,        ti.model,          sizeof ti.model);
+    field(out->serial,       ti.serialNumber,   sizeof ti.serialNumber);
+    field(out->utc_time,     ti.utcTime,        sizeof ti.utcTime);
+    out->flags           = (unsigned long)ti.flags;
+    out->max_sessions    = (unsigned long)ti.ulMaxSessionCount;
+    out->sessions        = (unsigned long)ti.ulSessionCount;
+    out->max_rw_sessions = (unsigned long)ti.ulMaxRwSessionCount;
+    out->rw_sessions     = (unsigned long)ti.ulRwSessionCount;
+    out->max_pin         = (unsigned long)ti.ulMaxPinLen;
+    out->min_pin         = (unsigned long)ti.ulMinPinLen;
+    out->total_public    = (unsigned long)ti.ulTotalPublicMemory;
+    out->free_public     = (unsigned long)ti.ulFreePublicMemory;
+    out->total_private   = (unsigned long)ti.ulTotalPrivateMemory;
+    out->free_private    = (unsigned long)ti.ulFreePrivateMemory;
+    out->hw_major = ti.hardwareVersion[0]; out->hw_minor = ti.hardwareVersion[1];
+    out->fw_major = ti.firmwareVersion[0]; out->fw_minor = ti.firmwareVersion[1];
+    return 0;
+}
+
+int pkiops_mechanisms(pkiops_handle slot, struct pkiops_mechanism **out, size_t *n,
+                      struct p11_err *e) {
+    *out = NULL; *n = 0;
+    CK_ULONG count = 0;
+    CK_RV rv = p11.GetMechanismList((CK_SLOT_ID)slot, NULL, &count);
+    if (rv != CKR_OK) return fail_rv(e, "C_GetMechanismList", rv);
+    if (!count) return 0;
+    CK_ULONG *types = calloc(count, sizeof *types);
+    if (!types) return p11_fail(e, 2, "out of memory\n");
+    rv = p11.GetMechanismList((CK_SLOT_ID)slot, types, &count);
+    if (rv != CKR_OK) { free(types); return fail_rv(e, "C_GetMechanismList", rv); }
+    struct pkiops_mechanism *m = calloc(count ? count : 1, sizeof *m);
+    if (!m) { free(types); return p11_fail(e, 2, "out of memory\n"); }
+    for (CK_ULONG i = 0; i < count; i++) {
+        struct ck_mechanism_info mi;
+        memset(&mi, 0, sizeof mi);
+        m[i].type = (unsigned long)types[i];
+        /* One mechanism the module cannot describe is a fact about that
+         * mechanism, not a reason to show none: its row says so. */
+        CK_RV r = p11.GetMechanismInfo((CK_SLOT_ID)slot, types[i], &mi);
+        m[i].info_rv = (unsigned long)r;
+        if (r == CKR_OK) {
+            m[i].min_key = (unsigned long)mi.ulMinKeySize;
+            m[i].max_key = (unsigned long)mi.ulMaxKeySize;
+            m[i].flags   = (unsigned long)mi.flags;
+        }
+    }
+    free(types);
+    *out = m; *n = (size_t)count;
+    return 0;
+}
+
+int pkiops_session_open(pkiops_handle slot, int read_write, pkiops_handle *session,
+                        struct p11_err *e) {
+    /* CKF_SERIAL_SESSION always, as v2.40 requires; CKF_RW_SESSION on request.
+     * CKF_RW above is the two together. */
+    CK_FLAGS f = read_write ? CKF_RW : 4UL;
+    CK_SESSION_HANDLE s = 0;
+    CK_RV rv = p11.OpenSession((CK_SLOT_ID)slot, f, NULL, NULL, &s);
+    if (rv != CKR_OK) return fail_rv(e, "C_OpenSession", rv);
+    *session = (pkiops_handle)s;
+    return 0;
+}
+
+int pkiops_session_info(pkiops_handle session, struct pkiops_session_info *out,
+                        struct p11_err *e) {
+    if (!p11.GetSessionInfo) return missing(e, "C_GetSessionInfo");
+    struct ck_session_info si;
+    memset(&si, 0, sizeof si);
+    CK_RV rv = p11.GetSessionInfo((CK_SESSION_HANDLE)session, &si);
+    if (rv != CKR_OK) return fail_rv(e, "C_GetSessionInfo", rv);
+    out->slot         = (pkiops_handle)si.slotID;
+    out->state        = (unsigned long)si.state;
+    out->flags        = (unsigned long)si.flags;
+    out->device_error = (unsigned long)si.ulDeviceError;
+    return 0;
+}
+
+int pkiops_session_close_e(pkiops_handle session, struct p11_err *e) {
+    CK_RV rv = p11.CloseSession((CK_SESSION_HANDLE)session);
+    return rv == CKR_OK ? 0 : fail_rv(e, "C_CloseSession", rv);
+}
+
+int pkiops_session_close_all(pkiops_handle slot, struct p11_err *e) {
+    if (!p11.CloseAllSessions) return missing(e, "C_CloseAllSessions");
+    CK_RV rv = p11.CloseAllSessions((CK_SLOT_ID)slot);
+    return rv == CKR_OK ? 0 : fail_rv(e, "C_CloseAllSessions", rv);
+}
+
+int pkiops_login(pkiops_handle session, unsigned long user_type,
+                 const uint8_t *pin, size_t pin_len, struct p11_err *e) {
+    CK_RV rv = p11.Login((CK_SESSION_HANDLE)session, (CK_ULONG)user_type,
+                         (CK_BYTE*)(uintptr_t)pin, (CK_ULONG)pin_len);
+    return rv == CKR_OK ? 0 : fail_rv(e, "C_Login", rv);
+}
+
+int pkiops_logout(pkiops_handle session, struct p11_err *e) {
+    if (!p11.Logout) return missing(e, "C_Logout");
+    CK_RV rv = p11.Logout((CK_SESSION_HANDLE)session);
+    return rv == CKR_OK ? 0 : fail_rv(e, "C_Logout", rv);
+}
+
+int pkiops_set_pin(pkiops_handle session,
+                   const uint8_t *old_pin, size_t old_len,
+                   const uint8_t *new_pin, size_t new_len, struct p11_err *e) {
+    if (!p11.SetPIN) return missing(e, "C_SetPIN");
+    CK_RV rv = p11.SetPIN((CK_SESSION_HANDLE)session,
+                          (CK_BYTE*)(uintptr_t)old_pin, (CK_ULONG)old_len,
+                          (CK_BYTE*)(uintptr_t)new_pin, (CK_ULONG)new_len);
+    return rv == CKR_OK ? 0 : fail_rv(e, "C_SetPIN", rv);
+}
+
+int pkiops_init_pin(pkiops_handle session, const uint8_t *pin, size_t pin_len,
+                    struct p11_err *e) {
+    CK_RV rv = p11.InitPIN((CK_SESSION_HANDLE)session, (CK_BYTE*)(uintptr_t)pin,
+                           (CK_ULONG)pin_len);
+    return rv == CKR_OK ? 0 : fail_rv(e, "C_InitPIN", rv);
 }

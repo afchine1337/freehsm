@@ -38,9 +38,9 @@ says which of its three reasons applies.
 
 ---
 
-## Two modes
+## Three modes
 
-A switch at the top chooses between them. Both keep the **Token** and
+A selector at the top chooses between them. All three keep the **Token** and
 **Signing** tabs.
 
 **Exploration** (the default) offers every operation with the command line's
@@ -50,6 +50,11 @@ learning the module and the PKI, and for the exception operator mode refuses.
 **Operator** mode replaces those two tabs with three guided ones, **CA**,
 **Issue** and **Revoke**, that work for one CA set once, and refuses what the
 command line leaves to its user (see below).
+
+**Expert** mode keeps exploration's tabs and puts two more in front,
+**Module** and **Sessions**, which call the module's `C_*` functions one at a
+time and show what it answers (see below). It is for whoever develops,
+integrates or validates a PKCS#11 module, FreeHSM or another.
 
 ---
 
@@ -142,6 +147,55 @@ list is published. Nothing about this is stored in the revocation database,
 whose format `fhsm-ca` and `fhsm-service` share.
 
 The CA set on the CA tab is not remembered between runs.
+
+---
+
+## Expert mode
+
+The plan and its stages are in
+[`fhsm-gui-expert-plan.md`](fhsm-gui-expert-plan.md); stage 1 is built.
+
+**Module.** *Read the module* calls `C_GetInfo`, then `C_GetSlotInfo` and
+`C_GetTokenInfo` for every slot, and shows every field: versions,
+manufacturer, model and serial, session counts against their maximum, PIN
+lengths, memory, the token's clock when it has one, and every flag by name
+(`CKF_TOKEN_INITIALIZED`, `CKF_USER_PIN_COUNT_LOW`, ...). A bit the standard
+does not name is shown as a number; `CK_UNAVAILABLE_INFORMATION` as
+*unavailable*. *List mechanisms* calls `C_GetMechanismList` for the slot
+chosen, then `C_GetMechanismInfo` for each: name, number, key sizes and
+flags. A mechanism the module cannot describe keeps its row, with the
+`CKR_*` it returned.
+
+**Sessions.** The tab's sessions are its own, apart from the Token tab's.
+`C_OpenSession` opens one, read-only or read-write, on the slot chosen; the
+list shows each session's `C_GetSessionInfo` — slot, state (`CKS_*`), flags,
+device error — and is read again after every call. A session the module no
+longer knows leaves the list. On the selected session: `C_Login` as
+`CKU_USER`, `CKU_SO` or `CKU_CONTEXT_SPECIFIC`, `C_Logout`,
+`C_CloseSession`; `C_SetPIN` (the PIN of whoever is logged in there, or the
+user's in a public session) and `C_InitPIN` (the Security Officer, logged in
+there, sets the user PIN). `C_CloseAllSessions` acts on the slot chosen.
+
+What expert mode does not do on the module's behalf: interpret, retry, or
+refuse. It asks once before every call that changes the token — `C_SetPIN`,
+`C_InitPIN` — and before `C_CloseAllSessions`, naming the call; the module's
+answer, refusal included, is the result.
+
+Two things a person meets, and which are the standard's, not the window's:
+
+- **A login belongs to the token.** Logging in or out on an expert session
+  does it for every session on the token, the Token tab's included.
+- **`C_CloseAllSessions` closes every session on the slot**, the Token tab's
+  included. The window notices that one, logs the Token tab out and says so.
+
+The PINs are handled as the Token tab's are: copied out of the field, the
+field cleared at once, the copy wiped as soon as the module has answered, and
+never in the call log. An empty PIN field passes no PIN, for a token with a
+protected authentication path.
+
+The call log follows the same rule in every mode. Expert mode shows more of
+what a module answers — in its own panes, and on request — never more of what
+went in.
 
 ---
 

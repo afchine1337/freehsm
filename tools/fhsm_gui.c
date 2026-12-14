@@ -33,6 +33,15 @@
  *  re-read every minute. The refusals block; whoever needs the exception has
  *  exploration mode and the command-line tools, which are unchanged.
  *
+ *  Expert mode, the third position of the selector at the top
+ *  (docs/fhsm-gui-expert-plan.md): the module as a generic PKCS#11 manager
+ *  shows it. Stage 1, the Module tab -- C_GetInfo, every slot and token
+ *  with all their fields and flags by name, every mechanism with
+ *  C_GetMechanismInfo -- and the Sessions tab: several sessions at once,
+ *  read-only or read-write, their C_GetSessionInfo, C_Login as any user
+ *  type, C_Logout, C_CloseSession, C_CloseAllSessions, C_SetPIN, C_InitPIN.
+ *  Literal: what the module answers is shown, refusals included, by name.
+ *
  *  Everything it does goes through tools/pkiops, the same operations the
  *  command-line tools call, so the window adds no second way of talking to
  *  the module. Every pkiops call runs on a worker thread, one at a time, so
@@ -59,6 +68,7 @@
  *  Build: make gui (needs libgtk-4-dev; not part of `make all`).
  * ========================================================================= */
 #include "pkiops.h"
+#include "p11_names.h"
 
 #include <gtk/gtk.h>
 #include <openssl/crypto.h>
@@ -128,6 +138,17 @@ static struct {
     GtkWidget *op_serial, *op_reason, *op_crl_days;
     char *op_ca_path, *op_db_path, *op_crl_path, *op_csr_path;
 
+    /* Expert mode (docs/fhsm-gui-expert-plan.md). Its sessions are its own,
+     * apart from the Token tab's single one. */
+    GtkWidget *page_x_module, *page_x_sessions;
+    GtkWidget *x_module_box, *x_module_view, *x_mech_view, *x_mech_slot;
+    GtkWidget *x_sess_box, *x_sess_slot, *x_sess_rw, *x_sess_list;
+    GtkWidget *x_user_type, *x_pin;
+    GtkWidget *x_old_pin, *x_new_pin, *x_new_pin2, *x_init_pin, *x_init_pin2;
+    GtkStringList *x_slot_names;    /* held here and by both slot drop-downs */
+    pkiops_handle *x_slot_ids; size_t n_x_slots;
+    pkiops_handle x_sess[64]; size_t n_x_sess;
+
     int loaded, logged_in, busy;
     int closing;                    /* the widgets are going: touch none */
     struct pkiops_slot *slots;
@@ -138,24 +159,12 @@ static struct {
 
 /* --- the call log ------------------------------------------------------- */
 
+/* The standard names from tools/p11_names.c; FreeHSM's vendor codes here,
+ * since they mean nothing for another module's. */
 static const char *rv_name(unsigned long rv) {
+    const char *nm = p11_ckr_name(rv);
+    if (nm) return nm;
     switch (rv) {
-    case 0x00000000UL: return "CKR_OK";
-    case 0x00000005UL: return "CKR_GENERAL_ERROR";
-    case 0x00000006UL: return "CKR_FUNCTION_FAILED";
-    case 0x00000007UL: return "CKR_ARGUMENTS_BAD";
-    case 0x00000070UL: return "CKR_MECHANISM_INVALID";
-    case 0x00000082UL: return "CKR_OBJECT_HANDLE_INVALID";
-    case 0x000000A0UL: return "CKR_PIN_INCORRECT";
-    case 0x000000A4UL: return "CKR_PIN_LOCKED";
-    case 0x000000B3UL: return "CKR_SESSION_HANDLE_INVALID";
-    case 0x000000E0UL: return "CKR_TOKEN_NOT_PRESENT";
-    case 0x00000100UL: return "CKR_USER_ALREADY_LOGGED_IN";
-    case 0x00000101UL: return "CKR_USER_NOT_LOGGED_IN";
-    case 0x00000104UL: return "CKR_USER_ANOTHER_ALREADY_LOGGED_IN";
-    case 0x00000150UL: return "CKR_BUFFER_TOO_SMALL";
-    case 0x00000190UL: return "CKR_CRYPTOKI_NOT_INITIALIZED";
-    case 0x00000191UL: return "CKR_CRYPTOKI_ALREADY_INITIALIZED";
     case 0x80000001UL: return "vendor: self-test (KAT) failed";
     case 0x80000002UL: return "vendor: integrity self-test failed";
     case 0x80000003UL: return "vendor: not approved in this mode";
@@ -256,6 +265,8 @@ static void update_sensitivity(void) {
     gtk_widget_set_sensitive(A.op_ca_signing_box, !A.busy && A.logged_in);
     gtk_widget_set_sensitive(A.page_op_issue, !A.busy && A.logged_in);
     gtk_widget_set_sensitive(A.page_op_revoke, !A.busy && A.logged_in);
+    gtk_widget_set_sensitive(A.x_module_box,  !A.busy && A.loaded);
+    gtk_widget_set_sensitive(A.x_sess_box,    !A.busy && A.loaded);
 }
 
 static void clear_list(GtkWidget *box) {
@@ -278,7 +289,10 @@ enum job_kind { J_LOAD, J_UNLOAD, J_SLOTS, J_LOGIN, J_KEYS, J_KEYGEN, J_LOGOUT,
                 J_CSR, J_ROOT, J_ISSUE, J_DB_LOAD, J_REVOKE, J_CRL, J_OCSP,
                 J_SIGN, J_VERIFY, J_CMS_SIGN, J_CMS_VERIFY,
                 J_NEW_CA, J_REVOKE_PUBLISH, J_TOKEN_INIT, J_DELETE, J_ATTRS,
-                J_ENCRYPT, J_ENC_CERT, J_DECRYPT };
+                J_ENCRYPT, J_ENC_CERT, J_DECRYPT,
+                /* expert mode */
+                J_X_MODULE, J_X_MECHS, J_X_REFRESH, J_X_OPEN, J_X_LOGIN, J_X_LOGOUT,
+                J_X_CLOSE, J_X_CLOSE_ALL, J_X_SET_PIN, J_X_INIT_PIN };
 
 struct job {
     enum job_kind kind;
@@ -316,12 +330,25 @@ struct job {
     int already; char already_date[16];
     fhsm_ocsp_stats_t stats;
     int verdict;                    /* 1 matches, 0 does not, -1 unreadable CMS */
+    /* expert mode */
+    char *text;                     /* J_X_MODULE, J_X_MECHS: what to show */
+    int rw;                         /* J_X_OPEN */
+    unsigned long user_type;        /* J_X_LOGIN: CKU_* */
+    uint8_t *new_pin; size_t new_pin_len;   /* J_X_SET_PIN, J_X_INIT_PIN */
+    pkiops_handle target;           /* the session acted on */
+    pkiops_handle *xs; size_t n_xs; /* expert sessions, in and out */
+    char **x_rows; int *x_alive;    /* each one's C_GetSessionInfo, as text */
 };
 
 static void job_free(gpointer p) {
     struct job *j = p;
     if (j->pin) { OPENSSL_cleanse(j->pin, j->pin_len); g_free(j->pin); }
     if (j->so_pin) { OPENSSL_cleanse(j->so_pin, j->so_pin_len); g_free(j->so_pin); }
+    if (j->new_pin) { OPENSSL_cleanse(j->new_pin, j->new_pin_len); g_free(j->new_pin); }
+    g_free(j->text);
+    g_free(j->xs);
+    g_strfreev(j->x_rows);
+    g_free(j->x_alive);
     g_free(j->module);
     g_free(j->label);
     g_free(j->subject);
@@ -721,6 +748,157 @@ static int list_objects(struct job *j, struct p11_err *e) {
     return rc;
 }
 
+/* --- expert mode, on the worker thread (docs/fhsm-gui-expert-plan.md) ----
+ *
+ * What the module answers, turned into text here, where the calls are made:
+ * the main thread only sets it into a label. A call that fails is a line of
+ * the text, saying which CKR_* it returned -- in expert mode a refusal is an
+ * answer like any other.
+ * ------------------------------------------------------------------------- */
+
+G_GNUC_PRINTF(3, 4)
+static void x_line(GString *g, const char *name, const char *fmt, ...) {
+    va_list ap;
+    va_start(ap, fmt);
+    g_string_append_printf(g, "  %-22s ", name);
+    g_string_append_vprintf(g, fmt, ap);
+    g_string_append_c(g, '\n');
+    va_end(ap);
+}
+
+/* A p11_err message on one line of the text. */
+static void x_err(GString *g, const char *what, const struct p11_err *e) {
+    size_t n = strlen(e->msg);
+    while (n && e->msg[n-1] == '\n') n--;
+    g_string_append_printf(g, "  %-22s %.*s\n", what, (int)n, e->msg);
+}
+
+/* CK_UNAVAILABLE_INFORMATION and CK_EFFECTIVELY_INFINITE, by name. */
+static const char *x_count(char buf[32], unsigned long v, int is_max) {
+    if (v == ~0UL) return "unavailable";
+    if (is_max && v == 0) return "no limit";
+    snprintf(buf, 32, "%lu", v);
+    return buf;
+}
+
+static void run_x_module(struct job *j) {
+    GString *g = g_string_new(NULL);
+    struct p11_err le;
+    char fl[512], a[32], b[32], c[32], d[32];
+
+    g_string_append(g, "Module (C_GetInfo)\n");
+    struct pkiops_module_info mi;
+    if (pkiops_module_info(&mi, &le) == 0) {
+        x_line(g, "Cryptoki version", "%u.%u", mi.cryptoki_major, mi.cryptoki_minor);
+        x_line(g, "Manufacturer", "%s", mi.manufacturer);
+        x_line(g, "Library", "%s", mi.description);
+        x_line(g, "Library version", "%u.%u", mi.library_major, mi.library_minor);
+        x_line(g, "Flags", "%s", p11_flags_text(P11_FLAGS_INFO, mi.flags, fl, sizeof fl));
+    } else {
+        x_err(g, "C_GetInfo", &le);
+    }
+
+    j->rc = pkiops_slots(&j->slots, &j->n_slots, &j->e);
+    if (j->rc) x_err(g, "C_GetSlotList", &j->e);
+    for (size_t i = 0; i < j->n_slots; i++) {
+        pkiops_handle id = j->slots[i].id;
+        g_string_append_printf(g, "\nSlot %lu (C_GetSlotInfo)\n", (unsigned long)id);
+        struct pkiops_slot_info si;
+        if (pkiops_slot_info(id, &si, &le) == 0) {
+            x_line(g, "Description", "%s", si.description);
+            x_line(g, "Manufacturer", "%s", si.manufacturer);
+            x_line(g, "Flags", "%s", p11_flags_text(P11_FLAGS_SLOT, si.flags, fl, sizeof fl));
+            x_line(g, "Hardware, firmware", "%u.%u, %u.%u",
+                   si.hw_major, si.hw_minor, si.fw_major, si.fw_minor);
+        } else {
+            x_err(g, "C_GetSlotInfo", &le);
+        }
+        if (!j->slots[i].has_token) { g_string_append(g, "  no token\n"); continue; }
+        g_string_append_printf(g, "  Token (C_GetTokenInfo)\n");
+        struct pkiops_token_details td;
+        if (pkiops_token_details(id, &td, &le) != 0) { x_err(g, "C_GetTokenInfo", &le); continue; }
+        x_line(g, "  Label", "%s", td.label);
+        x_line(g, "  Manufacturer", "%s", td.manufacturer);
+        x_line(g, "  Model, serial", "%s, %s", td.model, td.serial);
+        x_line(g, "  Flags", "%s", p11_flags_text(P11_FLAGS_TOKEN, td.flags, fl, sizeof fl));
+        x_line(g, "  Sessions", "%s open of %s",
+               x_count(a, td.sessions, 0), x_count(b, td.max_sessions, 1));
+        x_line(g, "  Read-write sessions", "%s open of %s",
+               x_count(c, td.rw_sessions, 0), x_count(d, td.max_rw_sessions, 1));
+        x_line(g, "  PIN length", "%lu to %lu", td.min_pin, td.max_pin);
+        x_line(g, "  Public memory", "%s free of %s",
+               x_count(a, td.free_public, 0), x_count(b, td.total_public, 1));
+        x_line(g, "  Private memory", "%s free of %s",
+               x_count(c, td.free_private, 0), x_count(d, td.total_private, 1));
+        x_line(g, "  Hardware, firmware", "%u.%u, %u.%u",
+               td.hw_major, td.hw_minor, td.fw_major, td.fw_minor);
+        if (td.flags & 0x40UL)      /* CKF_CLOCK_ON_TOKEN */
+            x_line(g, "  Clock (UTC)", "%s", td.utc_time);
+    }
+    j->text = g_string_free(g, FALSE);
+}
+
+static void run_x_mechs(struct job *j) {
+    struct pkiops_mechanism *m = NULL;
+    size_t n = 0;
+    j->rc = pkiops_mechanisms(j->slot, &m, &n, &j->e);
+    if (j->rc) return;
+    GString *g = g_string_new(NULL);
+    g_string_append_printf(g, "Slot %lu: %zu mechanisms (C_GetMechanismList, "
+                           "then C_GetMechanismInfo for each)\n"
+                           "Key sizes are in bits or bytes, as the standard counts "
+                           "for each mechanism.\n\n", (unsigned long)j->slot, n);
+    for (size_t i = 0; i < n; i++) {
+        const char *nm = p11_ckm_name(m[i].type);
+        char fl[512];
+        if (m[i].info_rv) {
+            const char *r = p11_ckr_name(m[i].info_rv);
+            g_string_append_printf(g, "%-36s 0x%08lx  C_GetMechanismInfo: %s (0x%lx)\n",
+                                   nm ? nm : "(no standard name)", m[i].type,
+                                   r ? r : "?", m[i].info_rv);
+            continue;
+        }
+        g_string_append_printf(g, "%-36s 0x%08lx  %5lu..%-6lu %s\n",
+                               nm ? nm : "(no standard name)", m[i].type,
+                               m[i].min_key, m[i].max_key,
+                               p11_flags_text(P11_FLAGS_MECHANISM, m[i].flags, fl, sizeof fl));
+    }
+    free(m);
+    j->text = g_string_free(g, FALSE);
+}
+
+/* Each expert session's C_GetSessionInfo, as one line. A session the module
+ * no longer knows -- closed here, by C_CloseAllSessions, or by the module --
+ * leaves the list; one it cannot describe stays, saying why. */
+static void x_refresh(struct job *j) {
+    j->x_rows = g_new0(char *, j->n_xs + 1);
+    j->x_alive = g_new0(int, j->n_xs + 1);
+    for (size_t i = 0; i < j->n_xs; i++) {
+        struct pkiops_session_info si;
+        struct p11_err le;
+        if (pkiops_session_info(j->xs[i], &si, &le) == 0) {
+            char fl[256];
+            const char *st = p11_cks_name(si.state);
+            j->x_alive[i] = 1;
+            if (si.device_error)
+                j->x_rows[i] = g_strdup_printf("session %lu   slot %lu   %s   %s   device error 0x%lx",
+                    (unsigned long)j->xs[i], (unsigned long)si.slot, st ? st : "state ?",
+                    p11_flags_text(P11_FLAGS_SESSION, si.flags, fl, sizeof fl), si.device_error);
+            else
+                j->x_rows[i] = g_strdup_printf("session %lu   slot %lu   %s   %s",
+                    (unsigned long)j->xs[i], (unsigned long)si.slot, st ? st : "state ?",
+                    p11_flags_text(P11_FLAGS_SESSION, si.flags, fl, sizeof fl));
+            continue;
+        }
+        j->x_alive[i] = !strstr(le.msg, "CKR_SESSION_HANDLE_INVALID")
+                     && !strstr(le.msg, "CKR_SESSION_CLOSED");
+        size_t n = strlen(le.msg);
+        while (n && le.msg[n-1] == '\n') n--;
+        j->x_rows[i] = g_strdup_printf("session %lu   %.*s", (unsigned long)j->xs[i],
+                                       (int)n, le.msg);
+    }
+}
+
 static void run_job(GTask *task, gpointer src, gpointer data, GCancellable *c) {
     (void)task; (void)src; (void)c;
     struct job *j = data;
@@ -869,6 +1047,44 @@ static void run_job(GTask *task, gpointer src, gpointer data, GCancellable *c) {
     case J_VERIFY:     run_verify(j);     break;
     case J_CMS_SIGN:   run_cms_sign(j);   break;
     case J_CMS_VERIFY: run_cms_verify(j); break;
+    case J_X_MODULE:   run_x_module(j);   break;
+    case J_X_MECHS:    run_x_mechs(j);    break;
+    case J_X_REFRESH:  x_refresh(j);      break;
+    case J_X_OPEN: {
+        pkiops_handle s = 0;
+        j->rc = pkiops_session_open(j->slot, j->rw, &s, &j->e);
+        if (!j->rc) { j->xs[j->n_xs++] = s; j->target = s; }
+        x_refresh(j);
+        break;
+    }
+    case J_X_LOGIN:
+        j->rc = pkiops_login(j->target, j->user_type, j->pin, j->pin_len, &j->e);
+        if (j->pin) OPENSSL_cleanse(j->pin, j->pin_len);
+        x_refresh(j);
+        break;
+    case J_X_LOGOUT:
+        j->rc = pkiops_logout(j->target, &j->e);
+        x_refresh(j);
+        break;
+    case J_X_CLOSE:
+        j->rc = pkiops_session_close_e(j->target, &j->e);
+        x_refresh(j);
+        break;
+    case J_X_CLOSE_ALL:
+        j->rc = pkiops_session_close_all(j->slot, &j->e);
+        x_refresh(j);
+        break;
+    case J_X_SET_PIN:
+        j->rc = pkiops_set_pin(j->target, j->pin, j->pin_len, j->new_pin, j->new_pin_len, &j->e);
+        if (j->pin) OPENSSL_cleanse(j->pin, j->pin_len);
+        OPENSSL_cleanse(j->new_pin, j->new_pin_len);
+        x_refresh(j);
+        break;
+    case J_X_INIT_PIN:
+        j->rc = pkiops_init_pin(j->target, j->new_pin, j->new_pin_len, &j->e);
+        OPENSSL_cleanse(j->new_pin, j->new_pin_len);
+        x_refresh(j);
+        break;
     }
 }
 
@@ -1073,6 +1289,118 @@ static void show_keys(struct job *j) {
     }
 }
 
+/* --- expert mode, on the main thread ------------------------------------ */
+
+/* The slots both expert drop-downs offer, and their identifiers row for row. */
+static void set_x_slots(const struct pkiops_slot *sl, size_t n) {
+    g_free(A.x_slot_ids);
+    A.x_slot_ids = n ? g_new(pkiops_handle, n) : NULL;
+    A.n_x_slots = n;
+    char **names = g_new0(char *, n + 1);
+    for (size_t i = 0; i < n; i++) {
+        A.x_slot_ids[i] = sl[i].id;
+        names[i] = sl[i].has_token
+            ? g_strdup_printf("slot %lu  \"%s\"", (unsigned long)sl[i].id, sl[i].label)
+            : g_strdup_printf("slot %lu  (no token)", (unsigned long)sl[i].id);
+    }
+    guint old = g_list_model_get_n_items(G_LIST_MODEL(A.x_slot_names));
+    gtk_string_list_splice(A.x_slot_names, 0, old, (const char *const *)names);
+    g_strfreev(names);
+}
+
+/* The slot a drop-down shows, or -1. */
+static int x_slot_of(GtkWidget *drop, pkiops_handle *out) {
+    guint i = gtk_drop_down_get_selected(GTK_DROP_DOWN(drop));
+    if (i == GTK_INVALID_LIST_POSITION || (size_t)i >= A.n_x_slots) return -1;
+    *out = A.x_slot_ids[i];
+    return 0;
+}
+
+static void show_x_sessions(struct job *j) {
+    if (!j->x_rows) return;
+    clear_list(A.x_sess_list);
+    A.n_x_sess = 0;
+    for (size_t i = 0; i < j->n_xs; i++) {
+        if (!j->x_alive[i]) continue;
+        if (A.n_x_sess >= G_N_ELEMENTS(A.x_sess)) break;
+        A.x_sess[A.n_x_sess++] = j->xs[i];
+        list_add(A.x_sess_list, j->x_rows[i]);
+    }
+}
+
+static void clear_x(void) {
+    A.n_x_sess = 0;
+    clear_list(A.x_sess_list);
+    set_x_slots(NULL, 0);
+    gtk_label_set_text(GTK_LABEL(A.x_module_view), "");
+    gtk_label_set_text(GTK_LABEL(A.x_mech_view), "");
+}
+
+static const char *x_what(enum job_kind k) {
+    switch (k) {
+    case J_X_OPEN:      return "C_OpenSession";
+    case J_X_LOGIN:     return "C_Login";
+    case J_X_LOGOUT:    return "C_Logout";
+    case J_X_CLOSE:     return "C_CloseSession";
+    case J_X_CLOSE_ALL: return "C_CloseAllSessions";
+    case J_X_SET_PIN:   return "C_SetPIN";
+    case J_X_INIT_PIN:  return "C_InitPIN";
+    default:            return "Reading the sessions";
+    }
+}
+
+/* What a session call did, once it has answered. */
+static void x_session_done(struct job *j) {
+    show_x_sessions(j);
+    if (j->rc) { status_err(x_what(j->kind), &j->e); return; }
+    char msg[400];
+    switch (j->kind) {
+    case J_X_OPEN:
+        snprintf(msg, sizeof msg, "Session %lu opened on slot %lu, %s.",
+                 (unsigned long)j->target, (unsigned long)j->slot,
+                 j->rw ? "read-write" : "read-only");
+        break;
+    case J_X_LOGIN:
+        snprintf(msg, sizeof msg, "Logged in as %s on session %lu. The login is the "
+                 "token's: every session on it, the Token tab's included, shares it.",
+                 p11_cku_name(j->user_type) ? p11_cku_name(j->user_type) : "?",
+                 (unsigned long)j->target);
+        break;
+    case J_X_LOGOUT:
+        snprintf(msg, sizeof msg, "Logged out on session %lu, and so for every session "
+                 "on the token.", (unsigned long)j->target);
+        break;
+    case J_X_CLOSE:
+        snprintf(msg, sizeof msg, "Session %lu closed.", (unsigned long)j->target);
+        break;
+    case J_X_CLOSE_ALL:
+        snprintf(msg, sizeof msg, "Every session on slot %lu closed.", (unsigned long)j->slot);
+        /* The Token tab's session was one of them if it was on that slot. */
+        if (A.logged_in && A.selected >= 0 && (size_t)A.selected < A.n_slots
+            && A.slots[A.selected].id == j->slot) {
+            A.logged_in = 0;
+            A.session = 0;
+            clear_objects();
+            clear_key_labels();
+            snprintf(msg, sizeof msg, "Every session on slot %lu closed, the Token tab's "
+                     "included: log in there again to use it.", (unsigned long)j->slot);
+        }
+        break;
+    case J_X_SET_PIN:
+        snprintf(msg, sizeof msg, "C_SetPIN: the PIN was changed, on session %lu.",
+                 (unsigned long)j->target);
+        break;
+    case J_X_INIT_PIN:
+        snprintf(msg, sizeof msg, "C_InitPIN: the user PIN was set, on session %lu.",
+                 (unsigned long)j->target);
+        break;
+    default:
+        snprintf(msg, sizeof msg, "%zu session(s).", A.n_x_sess);
+        break;
+    }
+    status(msg);
+}
+
 static void job_done(GObject *src, GAsyncResult *res, gpointer ud) {
     (void)src; (void)ud;
     struct job *j = g_task_get_task_data(G_TASK(res));
@@ -1092,6 +1420,7 @@ static void job_done(GObject *src, GAsyncResult *res, gpointer ud) {
             break;
         }
         A.loaded = 1;
+        set_x_slots(j->slots, j->n_slots);
         show_slots(j);
         status("Module loaded. Choose a slot holding a token, then log in.");
         break;
@@ -1105,6 +1434,7 @@ static void job_done(GObject *src, GAsyncResult *res, gpointer ud) {
         clear_list(A.slots_box);
         clear_objects();
         clear_key_labels();
+        clear_x();
         A.empty_slot = -1;
         status("Module unloaded. Load the same one or another.");
         break;
@@ -1351,6 +1681,23 @@ static void job_done(GObject *src, GAsyncResult *res, gpointer ud) {
         refresh_crl_status();
         break;
     }
+    case J_X_MODULE:
+        if (j->rc) status_err("Listing the slots", &j->e);
+        else {
+            set_x_slots(j->slots, j->n_slots);
+            status("The module, its slots and tokens, as the module describes them.");
+        }
+        gtk_label_set_text(GTK_LABEL(A.x_module_view), j->text ? j->text : "");
+        break;
+    case J_X_MECHS:
+        if (j->rc) { status_err("Listing the mechanisms", &j->e); break; }
+        gtk_label_set_text(GTK_LABEL(A.x_mech_view), j->text ? j->text : "");
+        status(NULL);
+        break;
+    case J_X_REFRESH: case J_X_OPEN: case J_X_LOGIN: case J_X_LOGOUT: case J_X_CLOSE:
+    case J_X_CLOSE_ALL: case J_X_SET_PIN: case J_X_INIT_PIN:
+        x_session_done(j);
+        break;
     }
     if (j->kind == J_CRL) refresh_crl_status();
     update_sensitivity();
@@ -2143,22 +2490,223 @@ static void on_cms_verify(GtkButton *b, gpointer ud) {
     ask_input(j, "The CMS to check");
 }
 
+/* --- expert mode: actions ----------------------------------------------- */
+
+/* A job carrying the expert sessions as they are now, with room for one more. */
+static struct job *x_job(enum job_kind k) {
+    struct job *j = g_new0(struct job, 1);
+    j->kind = k;
+    j->xs = g_new0(pkiops_handle, A.n_x_sess + 1);
+    memcpy(j->xs, A.x_sess, A.n_x_sess * sizeof *j->xs);
+    j->n_xs = A.n_x_sess;
+    return j;
+}
+
+/* The session selected in the list, or -1. */
+static int x_selected(pkiops_handle *out) {
+    GtkListBoxRow *r = gtk_list_box_get_selected_row(GTK_LIST_BOX(A.x_sess_list));
+    int i = r ? gtk_list_box_row_get_index(r) : -1;
+    if (i < 0 || (size_t)i >= A.n_x_sess) return -1;
+    *out = A.x_sess[i];
+    return 0;
+}
+
+/* A PIN field's text, copied into memory this program owns, and the field
+ * cleared at once. NULL for an empty field: a protected authentication path
+ * takes no PIN. */
+static uint8_t *x_take_pin(GtkWidget *entry, size_t *len) {
+    const char *t = gtk_editable_get_text(GTK_EDITABLE(entry));
+    size_t n = t ? strlen(t) : 0;
+    uint8_t *p = n ? g_malloc(n) : NULL;
+    if (n) memcpy(p, t, n);
+    gtk_editable_set_text(GTK_EDITABLE(entry), "");
+    *len = n;
+    return p;
+}
+
+static void x_clear_pins(void) {
+    gtk_editable_set_text(GTK_EDITABLE(A.x_old_pin), "");
+    gtk_editable_set_text(GTK_EDITABLE(A.x_new_pin), "");
+    gtk_editable_set_text(GTK_EDITABLE(A.x_new_pin2), "");
+    gtk_editable_set_text(GTK_EDITABLE(A.x_init_pin), "");
+    gtk_editable_set_text(GTK_EDITABLE(A.x_init_pin2), "");
+}
+
+static void on_x_answered(GObject *src, GAsyncResult *res, gpointer data) {
+    struct job *j = data;
+    int choice = gtk_alert_dialog_choose_finish(GTK_ALERT_DIALOG(src), res, NULL);
+    if (choice != 1 || A.closing || A.busy || !A.loaded) { job_free(j); return; }
+    status("Working...");
+    start(j);
+}
+
+/* Every call that changes the token asks once, naming the call. */
+static void x_confirm(struct job *j, const char *question, const char *detail,
+                      const char *button) {
+    GtkAlertDialog *d = gtk_alert_dialog_new("%s", question);
+    gtk_alert_dialog_set_detail(d, detail);
+    const char *const buttons[] = { "Cancel", button, NULL };
+    gtk_alert_dialog_set_buttons(d, buttons);
+    gtk_alert_dialog_set_cancel_button(d, 0);
+    gtk_alert_dialog_set_default_button(d, 0);
+    gtk_alert_dialog_choose(d, GTK_WINDOW(A.win), NULL, on_x_answered, j);
+    g_object_unref(d);
+}
+
+static void on_x_module(GtkButton *b, gpointer ud) {
+    (void)b; (void)ud;
+    if (A.busy || !A.loaded) return;
+    struct job *j = g_new0(struct job, 1);
+    j->kind = J_X_MODULE;
+    status("Reading the module, its slots and tokens...");
+    start(j);
+}
+
+static void on_x_mechs(GtkButton *b, gpointer ud) {
+    (void)b; (void)ud;
+    if (A.busy || !A.loaded) return;
+    pkiops_handle slot;
+    if (x_slot_of(A.x_mech_slot, &slot)) {
+        status("Choose a slot first; Read the module lists them.");
+        return;
+    }
+    struct job *j = g_new0(struct job, 1);
+    j->kind = J_X_MECHS;
+    j->slot = slot;
+    status("Listing the mechanisms...");
+    start(j);
+}
+
+static void on_x_open(GtkButton *b, gpointer ud) {
+    (void)b; (void)ud;
+    if (A.busy || !A.loaded) return;
+    if (A.n_x_sess >= G_N_ELEMENTS(A.x_sess)) {
+        status("This window keeps at most 64 expert sessions: close some first.");
+        return;
+    }
+    struct job *j = x_job(J_X_OPEN);
+    if (x_slot_of(A.x_sess_slot, &j->slot)) {
+        job_free(j);
+        status("Choose a slot first.");
+        return;
+    }
+    j->rw = gtk_check_button_get_active(GTK_CHECK_BUTTON(A.x_sess_rw));
+    start(j);
+}
+
+static void on_x_refresh(GtkButton *b, gpointer ud) {
+    (void)b; (void)ud;
+    if (A.busy || !A.loaded) return;
+    start(x_job(J_X_REFRESH));
+}
+
+/* Log in, log out, close: on the selected session. */
+static void on_x_session_call(GtkWidget *w, gpointer kind) {
+    (void)w;
+    if (A.busy || !A.loaded) return;
+    pkiops_handle s;
+    if (x_selected(&s)) {
+        if (GPOINTER_TO_INT(kind) == J_X_LOGIN)
+            gtk_editable_set_text(GTK_EDITABLE(A.x_pin), "");
+        status("Select a session in the list first.");
+        return;
+    }
+    struct job *j = x_job((enum job_kind)GPOINTER_TO_INT(kind));
+    j->target = s;
+    if (j->kind == J_X_LOGIN) {
+        static const unsigned long types[] = { 1UL, 0UL, 2UL };   /* user, SO, context */
+        guint t = gtk_drop_down_get_selected(GTK_DROP_DOWN(A.x_user_type));
+        j->user_type = types[t < G_N_ELEMENTS(types) ? t : 0];
+        j->pin = x_take_pin(A.x_pin, &j->pin_len);
+    }
+    start(j);
+}
+
+static void on_x_close_all(GtkButton *b, gpointer ud) {
+    (void)b; (void)ud;
+    if (A.busy || !A.loaded) return;
+    struct job *j = x_job(J_X_CLOSE_ALL);
+    if (x_slot_of(A.x_sess_slot, &j->slot)) {
+        job_free(j);
+        status("Choose a slot first.");
+        return;
+    }
+    char q[96];
+    snprintf(q, sizeof q, "C_CloseAllSessions on slot %lu?", (unsigned long)j->slot);
+    x_confirm(j, q, "Every session on the slot closes, whichever program or tab opened "
+              "it -- the Token tab's included -- and the token is logged out.",
+              "Close them all");
+}
+
+/* C_SetPIN: the PIN of whoever is logged in on the selected session, or the
+ * user's in a public session. The new PIN is typed twice. */
+static void on_x_set_pin(GtkButton *b, gpointer ud) {
+    (void)b; (void)ud;
+    if (A.busy || !A.loaded) return;
+    pkiops_handle s;
+    if (x_selected(&s)) { x_clear_pins(); status("Select a session in the list first."); return; }
+    const char *n1 = gtk_editable_get_text(GTK_EDITABLE(A.x_new_pin));
+    const char *n2 = gtk_editable_get_text(GTK_EDITABLE(A.x_new_pin2));
+    if (!*n1) { x_clear_pins(); status("Type the new PIN, twice."); return; }
+    if (strcmp(n1, n2)) { x_clear_pins(); status("The two entries of the new PIN differ."); return; }
+    struct job *j = x_job(J_X_SET_PIN);
+    j->target = s;
+    j->pin = x_take_pin(A.x_old_pin, &j->pin_len);
+    j->new_pin = x_take_pin(A.x_new_pin, &j->new_pin_len);
+    x_clear_pins();
+    char q[96];
+    snprintf(q, sizeof q, "C_SetPIN on session %lu?", (unsigned long)s);
+    x_confirm(j, q, "Changes the PIN of whoever is logged in on this session -- the "
+              "user's if nobody is. Whoever uses the old PIN is refused from now on.",
+              "Change the PIN");
+}
+
+/* C_InitPIN: the Security Officer, logged in on the selected session, sets
+ * the user PIN. */
+static void on_x_init_pin(GtkButton *b, gpointer ud) {
+    (void)b; (void)ud;
+    if (A.busy || !A.loaded) return;
+    pkiops_handle s;
+    if (x_selected(&s)) { x_clear_pins(); status("Select a session in the list first."); return; }
+    const char *n1 = gtk_editable_get_text(GTK_EDITABLE(A.x_init_pin));
+    const char *n2 = gtk_editable_get_text(GTK_EDITABLE(A.x_init_pin2));
+    if (!*n1) { x_clear_pins(); status("Type the new user PIN, twice."); return; }
+    if (strcmp(n1, n2)) { x_clear_pins(); status("The two entries of the user PIN differ."); return; }
+    struct job *j = x_job(J_X_INIT_PIN);
+    j->target = s;
+    j->new_pin = x_take_pin(A.x_init_pin, &j->new_pin_len);
+    x_clear_pins();
+    char q[96];
+    snprintf(q, sizeof q, "C_InitPIN on session %lu?", (unsigned long)s);
+    x_confirm(j, q, "Sets the user PIN, whatever it was. The Security Officer must be "
+              "logged in on this session; the module refuses otherwise.",
+              "Set the user PIN");
+}
+
 /* --- operator mode ------------------------------------------------------- */
 
+/* Exploration, operator, expert: the selector at the top. Expert mode keeps
+ * exploration's tabs and adds its own; operator mode swaps the middle ones. */
 static void on_mode(GObject *o, GParamSpec *ps, gpointer ud) {
     (void)ps; (void)ud;
-    int op = gtk_switch_get_active(GTK_SWITCH(o));
+    guint m = gtk_drop_down_get_selected(GTK_DROP_DOWN(o));
+    int op = m == 1, ex = m == 2;
     A.operator_mode = op;
     gtk_widget_set_visible(A.page_certs, !op);
     gtk_widget_set_visible(A.page_revocation, !op);
     gtk_widget_set_visible(A.page_op_ca, op);
     gtk_widget_set_visible(A.page_op_issue, op);
     gtk_widget_set_visible(A.page_op_revoke, op);
+    gtk_widget_set_visible(A.page_x_module, ex);
+    gtk_widget_set_visible(A.page_x_sessions, ex);
     gtk_window_set_title(GTK_WINDOW(A.win), op ? "fhsm-gui \xe2\x80\x94 operator"
+                                          : ex ? "fhsm-gui \xe2\x80\x94 expert"
                                                : "fhsm-gui \xe2\x80\x94 exploration");
     refresh_crl_status();
     status(op ? "Operator mode: guided steps for one CA, and refusals where the "
                 "command line trusts its user. The command-line tools are unchanged."
+         : ex ? "Expert mode: the module's own answers, call by call, in the Module "
+                "and Sessions tabs. Nothing is refused on the module's behalf."
               : "Exploration mode: every operation, with the command line's defaults "
                 "and none of operator mode's refusals.");
 }
@@ -2915,6 +3463,126 @@ static GtkWidget *op_page(void) {
     return page;
 }
 
+/* --- expert mode: the tabs ---------------------------------------------- */
+
+/* A selectable, monospaced block of text, top-left aligned. */
+static GtkWidget *x_text(GtkWidget **label) {
+    *label = gtk_label_new("");
+    gtk_label_set_selectable(GTK_LABEL(*label), TRUE);
+    gtk_label_set_xalign(GTK_LABEL(*label), 0.0f);
+    gtk_label_set_yalign(GTK_LABEL(*label), 0.0f);
+    gtk_widget_add_css_class(*label, "monospace");
+    gtk_widget_set_margin_start(*label, 6);
+    return *label;
+}
+
+static GtkWidget *x_slot_drop(void) {
+    GtkWidget *d = gtk_drop_down_new(G_LIST_MODEL(g_object_ref(A.x_slot_names)), NULL);
+    gtk_widget_set_hexpand(d, TRUE);
+    return d;
+}
+
+static GtkWidget *x_module_tab(void) {
+    GtkWidget *page = op_page();
+    A.x_module_box = page;
+    gtk_box_append(GTK_BOX(page), heading("The module, its slots and tokens"));
+    GtkWidget *row = gtk_box_new(GTK_ORIENTATION_HORIZONTAL, 6);
+    gtk_box_append(GTK_BOX(row), button_to("Read the module", G_CALLBACK(on_x_module), NULL));
+    gtk_box_append(GTK_BOX(page), row);
+    gtk_box_append(GTK_BOX(page), note_label(
+        "C_GetInfo, then C_GetSlotInfo and C_GetTokenInfo for every slot: every field, "
+        "and every flag by name. A function the module does not implement, or a call it "
+        "refuses, is a line saying so."));
+    gtk_box_append(GTK_BOX(page), scrolled(x_text(&A.x_module_view), 240));
+
+    gtk_box_append(GTK_BOX(page), heading("Mechanisms"));
+    row = gtk_box_new(GTK_ORIENTATION_HORIZONTAL, 6);
+    A.x_mech_slot = x_slot_drop();
+    gtk_box_append(GTK_BOX(row), A.x_mech_slot);
+    gtk_box_append(GTK_BOX(row), button_to("List mechanisms", G_CALLBACK(on_x_mechs), NULL));
+    gtk_box_append(GTK_BOX(page), row);
+    gtk_box_append(GTK_BOX(page), scrolled(x_text(&A.x_mech_view), 240));
+    return scrolled_page(page);
+}
+
+static GtkWidget *x_sessions_tab(void) {
+    GtkWidget *page = op_page();
+    A.x_sess_box = page;
+
+    gtk_box_append(GTK_BOX(page), heading("Open a session"));
+    GtkWidget *row = gtk_box_new(GTK_ORIENTATION_HORIZONTAL, 6);
+    A.x_sess_slot = x_slot_drop();
+    gtk_box_append(GTK_BOX(row), A.x_sess_slot);
+    A.x_sess_rw = gtk_check_button_new_with_label("Read-write");
+    gtk_check_button_set_active(GTK_CHECK_BUTTON(A.x_sess_rw), TRUE);
+    gtk_box_append(GTK_BOX(row), A.x_sess_rw);
+    gtk_box_append(GTK_BOX(row), button_to("C_OpenSession", G_CALLBACK(on_x_open), NULL));
+    gtk_box_append(GTK_BOX(row), button_to("C_CloseAllSessions\xe2\x80\xa6",
+                                           G_CALLBACK(on_x_close_all), NULL));
+    gtk_box_append(GTK_BOX(page), row);
+
+    gtk_box_append(GTK_BOX(page), heading("Sessions"));
+    A.x_sess_list = gtk_list_box_new();
+    gtk_list_box_set_selection_mode(GTK_LIST_BOX(A.x_sess_list), GTK_SELECTION_SINGLE);
+    gtk_box_append(GTK_BOX(page), scrolled(A.x_sess_list, 130));
+    row = gtk_box_new(GTK_ORIENTATION_HORIZONTAL, 6);
+    gtk_box_append(GTK_BOX(row), button_to("C_GetSessionInfo", G_CALLBACK(on_x_refresh), NULL));
+    gtk_box_append(GTK_BOX(row), button_to("C_CloseSession", G_CALLBACK(on_x_session_call),
+                                           GINT_TO_POINTER(J_X_CLOSE)));
+    gtk_box_append(GTK_BOX(page), row);
+    gtk_box_append(GTK_BOX(page), note_label(
+        "These sessions are this tab's own, apart from the Token tab's. Every call "
+        "below acts on the session selected here."));
+
+    gtk_box_append(GTK_BOX(page), heading("Log in and out"));
+    row = gtk_box_new(GTK_ORIENTATION_HORIZONTAL, 6);
+    const char *const types[] = { "CKU_USER", "CKU_SO", "CKU_CONTEXT_SPECIFIC", NULL };
+    A.x_user_type = gtk_drop_down_new_from_strings(types);
+    gtk_box_append(GTK_BOX(row), A.x_user_type);
+    A.x_pin = gtk_password_entry_new();
+    gtk_widget_set_hexpand(A.x_pin, TRUE);
+    g_signal_connect(A.x_pin, "activate", G_CALLBACK(on_x_session_call),
+                     GINT_TO_POINTER(J_X_LOGIN));
+    gtk_box_append(GTK_BOX(row), A.x_pin);
+    gtk_box_append(GTK_BOX(row), button_to("C_Login", G_CALLBACK(on_x_session_call),
+                                           GINT_TO_POINTER(J_X_LOGIN)));
+    gtk_box_append(GTK_BOX(row), button_to("C_Logout", G_CALLBACK(on_x_session_call),
+                                           GINT_TO_POINTER(J_X_LOGOUT)));
+    gtk_box_append(GTK_BOX(page), row);
+    gtk_box_append(GTK_BOX(page), note_label(
+        "A login belongs to the token, not to one session: logging in or out here does "
+        "it for every session on the token, the Token tab's included. An empty PIN is "
+        "passed as none, for a protected authentication path."));
+
+    gtk_box_append(GTK_BOX(page), heading("PINs"));
+    GtkWidget *g = form();
+    A.x_old_pin = gtk_password_entry_new();
+    form_row(g, 0, "Current PIN", A.x_old_pin);
+    A.x_new_pin = gtk_password_entry_new();
+    form_row(g, 1, "New PIN", A.x_new_pin);
+    A.x_new_pin2 = gtk_password_entry_new();
+    form_row(g, 2, "New PIN again", A.x_new_pin2);
+    gtk_box_append(GTK_BOX(page), g);
+    row = gtk_box_new(GTK_ORIENTATION_HORIZONTAL, 6);
+    gtk_box_append(GTK_BOX(row), button_to("C_SetPIN\xe2\x80\xa6", G_CALLBACK(on_x_set_pin), NULL));
+    gtk_box_append(GTK_BOX(page), row);
+    g = form();
+    A.x_init_pin = gtk_password_entry_new();
+    form_row(g, 0, "New user PIN", A.x_init_pin);
+    A.x_init_pin2 = gtk_password_entry_new();
+    form_row(g, 1, "New user PIN again", A.x_init_pin2);
+    gtk_box_append(GTK_BOX(page), g);
+    row = gtk_box_new(GTK_ORIENTATION_HORIZONTAL, 6);
+    gtk_box_append(GTK_BOX(row), button_to("C_InitPIN\xe2\x80\xa6", G_CALLBACK(on_x_init_pin), NULL));
+    gtk_box_append(GTK_BOX(page), row);
+    gtk_box_append(GTK_BOX(page), note_label(
+        "C_SetPIN changes the PIN of whoever is logged in on the selected session. "
+        "C_InitPIN needs the Security Officer logged in there, and sets the user PIN. "
+        "Each PIN field is cleared as soon as it is read, and never reaches the log."));
+    return scrolled_page(page);
+}
+
+
 /* Stage 5, operator mode: the CA every other step works for. */
 static GtkWidget *op_ca_tab(void) {
     GtkWidget *page = op_page();
@@ -3048,13 +3716,16 @@ static void activate(GtkApplication *app, gpointer ud) {
         "Closes the session, finalises the module and forgets it, so that another can be loaded.");
     g_signal_connect(A.unload_btn, "clicked", G_CALLBACK(on_unload), NULL);
     gtk_box_append(GTK_BOX(row), A.unload_btn);
-    GtkWidget *mode_label = gtk_label_new("Operator mode");
+    GtkWidget *mode_label = gtk_label_new("Mode");
     gtk_widget_set_margin_start(mode_label, 12);
     gtk_box_append(GTK_BOX(row), mode_label);
-    GtkWidget *mode_switch = gtk_switch_new();
+    const char *const modes[] = { "Exploration", "Operator", "Expert", NULL };
+    GtkWidget *mode_switch = gtk_drop_down_new_from_strings(modes);
     gtk_widget_set_valign(mode_switch, GTK_ALIGN_CENTER);
     gtk_widget_set_tooltip_text(mode_switch,
-        "Guided steps for one CA, and refusals where the command line trusts its user.");
+        "Exploration: every operation, with the command line's defaults. "
+        "Operator: guided steps for one CA, and refusals where the command line "
+        "trusts its user. Expert: the module's own calls and answers, one by one.");
     gtk_box_append(GTK_BOX(row), mode_switch);
     gtk_box_append(GTK_BOX(outer), row);
 
@@ -3148,12 +3819,17 @@ static void activate(GtkApplication *app, gpointer ud) {
     gtk_widget_set_margin_start(A.attr_view, 6);
     gtk_box_append(GTK_BOX(left), scrolled(A.attr_view, 140));
 
+    A.x_slot_names = gtk_string_list_new(NULL);
     GtkWidget *tabs = gtk_notebook_new();
     /* Scrolled, as the other tabs are, so a low screen scrolls rather than
      * cuts the tab off. */
     GtkWidget *token_page = gtk_scrolled_window_new();
     gtk_scrolled_window_set_child(GTK_SCROLLED_WINDOW(token_page), left);
     gtk_scrolled_window_set_policy(GTK_SCROLLED_WINDOW(token_page), GTK_POLICY_NEVER, GTK_POLICY_AUTOMATIC);
+    A.page_x_module = x_module_tab();
+    gtk_notebook_append_page(GTK_NOTEBOOK(tabs), A.page_x_module, gtk_label_new("Module"));
+    A.page_x_sessions = x_sessions_tab();
+    gtk_notebook_append_page(GTK_NOTEBOOK(tabs), A.page_x_sessions, gtk_label_new("Sessions"));
     gtk_notebook_append_page(GTK_NOTEBOOK(tabs), token_page, gtk_label_new("Token"));
     A.page_certs = cert_tab();       /* first: it creates the key list the others share */
     gtk_notebook_append_page(GTK_NOTEBOOK(tabs), A.page_certs, gtk_label_new("Certificates"));
@@ -3167,11 +3843,14 @@ static void activate(GtkApplication *app, gpointer ud) {
     gtk_notebook_append_page(GTK_NOTEBOOK(tabs), A.page_op_revoke, gtk_label_new("Revoke"));
     gtk_notebook_append_page(GTK_NOTEBOOK(tabs), signing_tab(), gtk_label_new("Signing"));
     gtk_notebook_append_page(GTK_NOTEBOOK(tabs), encryption_tab(), gtk_label_new("Encryption"));
-    /* Exploration first; the switch swaps the middle tabs. */
+    /* Exploration first; the selector swaps the middle tabs, or shows
+     * expert mode's two in front. */
     gtk_widget_set_visible(A.page_op_ca, FALSE);
     gtk_widget_set_visible(A.page_op_issue, FALSE);
     gtk_widget_set_visible(A.page_op_revoke, FALSE);
-    g_signal_connect(mode_switch, "notify::active", G_CALLBACK(on_mode), NULL);
+    gtk_widget_set_visible(A.page_x_module, FALSE);
+    gtk_widget_set_visible(A.page_x_sessions, FALSE);
+    g_signal_connect(mode_switch, "notify::selected", G_CALLBACK(on_mode), NULL);
     gtk_paned_set_start_child(GTK_PANED(paned), tabs);
 
     /* Right: the call log. */

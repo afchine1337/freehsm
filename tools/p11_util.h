@@ -104,6 +104,15 @@ static struct {
     CK_RV (*Encrypt)(CK_SESSION_HANDLE,CK_BYTE*,CK_ULONG,CK_BYTE*,CK_ULONG*);
     CK_RV (*DecryptInit)(CK_SESSION_HANDLE,CK_MECHANISM*,CK_OBJECT_HANDLE);
     CK_RV (*Decrypt)(CK_SESSION_HANDLE,CK_BYTE*,CK_ULONG,CK_BYTE*,CK_ULONG*);
+    /* Optional, for fhsm-gui's expert mode (docs/fhsm-gui-expert-plan.md):
+     * a module without them still loads, and the one view that needs a
+     * missing one says so. */
+    CK_RV (*GetInfo)(void*);
+    CK_RV (*GetSlotInfo)(CK_SLOT_ID,void*);
+    CK_RV (*SetPIN)(CK_SESSION_HANDLE,CK_BYTE*,CK_ULONG,CK_BYTE*,CK_ULONG);
+    CK_RV (*CloseAllSessions)(CK_SLOT_ID);
+    CK_RV (*GetSessionInfo)(CK_SESSION_HANDLE,void*);
+    CK_RV (*Logout)(CK_SESSION_HANDLE);
 } p11;
 
 /* Set by each tool before anything can fail. Extracting this header from
@@ -191,15 +200,21 @@ P11_MAYBE_UNUSED static void p11_exit_on(const struct p11_err *e) {
 enum {                          /* PKCS#11 v2.40 §C.6 slot numbers */
     P11_SLOT_Initialize        = 0,
     P11_SLOT_Finalize          = 1,
+    P11_SLOT_GetInfo           = 2,
     P11_SLOT_GetSlotList       = 4,
+    P11_SLOT_GetSlotInfo       = 5,
     P11_SLOT_GetMechanismList  = 7,
     P11_SLOT_GetMechanismInfo  = 8,
     P11_SLOT_InitToken         = 9,
     P11_SLOT_InitPIN           = 10,
+    P11_SLOT_SetPIN            = 11,
     P11_SLOT_OpenSession       = 12,
     P11_SLOT_CloseSession      = 13,
+    P11_SLOT_CloseAllSessions  = 14,
+    P11_SLOT_GetSessionInfo    = 15,
     P11_SLOT_GetTokenInfo      = 6,
     P11_SLOT_Login             = 18,
+    P11_SLOT_Logout            = 19,
     P11_SLOT_DestroyObject     = 22,
     P11_SLOT_GenerateKey       = 58,
     P11_SLOT_EncryptInit       = 29,
@@ -272,6 +287,12 @@ P11_MAYBE_UNUSED static int p11_load_module_e(const char *path, struct p11_err *
         *(void**)&p11.Encrypt       = fl->pfn[P11_SLOT_Encrypt];
         *(void**)&p11.DecryptInit   = fl->pfn[P11_SLOT_DecryptInit];
         *(void**)&p11.Decrypt       = fl->pfn[P11_SLOT_Decrypt];
+        *(void**)&p11.GetInfo          = fl->pfn[P11_SLOT_GetInfo];
+        *(void**)&p11.GetSlotInfo      = fl->pfn[P11_SLOT_GetSlotInfo];
+        *(void**)&p11.SetPIN           = fl->pfn[P11_SLOT_SetPIN];
+        *(void**)&p11.CloseAllSessions = fl->pfn[P11_SLOT_CloseAllSessions];
+        *(void**)&p11.GetSessionInfo   = fl->pfn[P11_SLOT_GetSessionInfo];
+        *(void**)&p11.Logout           = fl->pfn[P11_SLOT_Logout];
         return 0;
     }
 
@@ -302,6 +323,12 @@ P11_MAYBE_UNUSED static int p11_load_module_e(const char *path, struct p11_err *
     *(void**)&p11.Encrypt       = dlsym(p11.h, "C_Encrypt");
     *(void**)&p11.DecryptInit   = dlsym(p11.h, "C_DecryptInit");
     *(void**)&p11.Decrypt       = dlsym(p11.h, "C_Decrypt");
+    *(void**)&p11.GetInfo          = dlsym(p11.h, "C_GetInfo");
+    *(void**)&p11.GetSlotInfo      = dlsym(p11.h, "C_GetSlotInfo");
+    *(void**)&p11.SetPIN           = dlsym(p11.h, "C_SetPIN");
+    *(void**)&p11.CloseAllSessions = dlsym(p11.h, "C_CloseAllSessions");
+    *(void**)&p11.GetSessionInfo   = dlsym(p11.h, "C_GetSessionInfo");
+    *(void**)&p11.Logout           = dlsym(p11.h, "C_Logout");
     return 0;
 }
 

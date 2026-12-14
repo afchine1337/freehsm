@@ -8,6 +8,21 @@ project adheres to [Semantic Versioning](https://semver.org/).
 ## [Unreleased]
 
 ### Added
+* **`fhsm-gui` expert mode, stage 1** (`docs/fhsm-gui-expert-plan.md`): a
+  third position of the mode selector, for whoever develops, integrates or
+  validates a PKCS#11 module, FreeHSM or another. The **Module** tab shows
+  `C_GetInfo`, then `C_GetSlotInfo` and the whole of `C_GetTokenInfo` for
+  every slot, every flag by name, and every mechanism of a slot with its
+  `C_GetMechanismInfo`. The **Sessions** tab opens several sessions at once,
+  read-only or read-write, shows each one's `C_GetSessionInfo`, and calls
+  `C_Login` as any user type, `C_Logout`, `C_CloseSession`,
+  `C_CloseAllSessions`, `C_SetPIN` and `C_InitPIN`. A refusal is shown by its
+  `CKR_*` name. Each new call is optional to the tools' loader, so a module
+  without it still loads; `tests/test_p11_loader.c` compares its table slot
+  with `dlsym`. `tools/p11_names.{c,h}` names the PKCS#11 constants for the
+  window and the call log, which now shows every standard mechanism by name;
+  `tests/test_p11_names.c` checks it against the generated mechanism header.
+  `tests/test_pkiops_expert.c`.
 * **The ANSI X9.63 KDFs in `CKM_ECDH1_DERIVE`** (PKCS#11 v3.2 §6.3.16):
   `CKD_SHA1_KDF`, `CKD_SHA224_KDF` to `CKD_SHA512_KDF` and `CKD_SHA3_224_KDF`
   to `CKD_SHA3_512_KDF`, with or without shared data, for

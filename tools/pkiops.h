@@ -409,4 +409,78 @@ int pkiops_ocsp(pkiops_handle session, const char *label,
                 uint8_t **resp, size_t *resp_len, fhsm_ocsp_stats_t *stats,
                 struct p11_err *e);
 
+/* --- expert mode (docs/fhsm-gui-expert-plan.md, stage 1) -------------------
+ *
+ * What the module says about itself, its slots, tokens and mechanisms, and
+ * the session calls one at a time. Literal: nothing here interprets, retries
+ * or refuses on the module's behalf. A function the module does not
+ * implement (C_GetInfo, C_GetSlotInfo, C_GetSessionInfo, C_SetPIN,
+ * C_CloseAllSessions, C_Logout are optional to the loader) is refused with
+ * "the module does not implement C_x". A refusal by the module names the
+ * CKR_* it returned. Flags are kept as the module gave them; p11_names.h
+ * turns them into text. */
+
+struct pkiops_module_info {                             /* CK_INFO */
+    unsigned      cryptoki_major, cryptoki_minor;
+    char          manufacturer[33], description[33];    /* trimmed */
+    unsigned long flags;
+    unsigned      library_major, library_minor;
+};
+int pkiops_module_info(struct pkiops_module_info *out, struct p11_err *e);
+
+struct pkiops_slot_info {                               /* CK_SLOT_INFO */
+    char          description[65], manufacturer[33];
+    unsigned long flags;
+    unsigned      hw_major, hw_minor, fw_major, fw_minor;
+};
+int pkiops_slot_info(pkiops_handle slot, struct pkiops_slot_info *out, struct p11_err *e);
+
+struct pkiops_token_details {                           /* all of CK_TOKEN_INFO */
+    char          label[33], manufacturer[33], model[17], serial[17], utc_time[17];
+    unsigned long flags;
+    unsigned long max_sessions, sessions, max_rw_sessions, rw_sessions;
+    unsigned long max_pin, min_pin;
+    unsigned long total_public, free_public, total_private, free_private;
+    unsigned      hw_major, hw_minor, fw_major, fw_minor;
+};
+int pkiops_token_details(pkiops_handle slot, struct pkiops_token_details *out,
+                         struct p11_err *e);
+
+/* Every mechanism C_GetMechanismList gives, in its order, each with its
+ * C_GetMechanismInfo. A mechanism the module cannot describe keeps its row,
+ * with info_rv set and the rest 0. A malloc'd array the caller frees. */
+struct pkiops_mechanism {
+    unsigned long type;
+    unsigned long min_key, max_key, flags;
+    unsigned long info_rv;          /* CKR_OK, or what C_GetMechanismInfo said */
+};
+int pkiops_mechanisms(pkiops_handle slot, struct pkiops_mechanism **out, size_t *n,
+                      struct p11_err *e);
+
+/* A session, read-only or read-write, logged in as nobody. */
+int pkiops_session_open(pkiops_handle slot, int read_write, pkiops_handle *session,
+                        struct p11_err *e);
+struct pkiops_session_info {                            /* CK_SESSION_INFO */
+    pkiops_handle slot;
+    unsigned long state, flags, device_error;
+};
+int pkiops_session_info(pkiops_handle session, struct pkiops_session_info *out,
+                        struct p11_err *e);
+/* pkiops_session_close, saying what the module answered. */
+int pkiops_session_close_e(pkiops_handle session, struct p11_err *e);
+int pkiops_session_close_all(pkiops_handle slot, struct p11_err *e);
+
+/* `user_type` is CKU_SO (0), CKU_USER (1) or CKU_CONTEXT_SPECIFIC (2). */
+int pkiops_login(pkiops_handle session, unsigned long user_type,
+                 const uint8_t *pin, size_t pin_len, struct p11_err *e);
+int pkiops_logout(pkiops_handle session, struct p11_err *e);
+/* C_SetPIN: the PIN of whoever is logged in on `session`, or the user's in a
+ * public session. */
+int pkiops_set_pin(pkiops_handle session,
+                   const uint8_t *old_pin, size_t old_len,
+                   const uint8_t *new_pin, size_t new_len, struct p11_err *e);
+/* C_InitPIN: the Security Officer, logged in on `session`, sets the user PIN. */
+int pkiops_init_pin(pkiops_handle session, const uint8_t *pin, size_t pin_len,
+                    struct p11_err *e);
+
 #endif /* FHSM_TOOLS_PKIOPS_H */

@@ -78,6 +78,10 @@ int main(int argc, char **argv)
     SAME(GetSlotList);
     SAME(DestroyObject);    SAME(GenerateKey);
     SAME(EncryptInit);      SAME(Encrypt);
+    /* Expert mode's optional functions (docs/fhsm-gui-expert-plan.md). */
+    SAME(GetInfo);          SAME(GetSlotInfo);
+    SAME(SetPIN);           SAME(CloseAllSessions);
+    SAME(GetSessionInfo);   SAME(Logout);
     SAME(DecryptInit);      SAME(Decrypt);
     #undef SAME
 
