@@ -490,6 +490,27 @@ static const struct named CKU[] = {
 };
 const char *p11_cku_name(unsigned long u) { return find(CKU, N(CKU), u); }
 
+static const struct named CKC[] = {
+    { 0UL, "CKC_X_509" }, { 1UL, "CKC_X_509_ATTR_CERT" }, { 2UL, "CKC_WTLS" },
+};
+const char *p11_ckc_name(unsigned long c) { return find(CKC, N(CKC), c); }
+
+/* Full names only: "CKO_DATA", never "DATA", which several tables share. */
+static int parse_full(const struct named *t, size_t n, const char *name, unsigned long *out) {
+    for (size_t i = 0; i < n; i++)
+        if (strcmp(t[i].n, name) == 0) { *out = t[i].v; return 0; }
+    return -1;
+}
+
+int p11_const_parse(const char *name, unsigned long *out) {
+    if (!name) return -1;
+    if (!strncmp(name, "CKO_", 4)) return parse_full(CKO, N(CKO), name, out);
+    if (!strncmp(name, "CKK_", 4)) return parse_full(CKK, N(CKK), name, out);
+    if (!strncmp(name, "CKC_", 4)) return parse_full(CKC, N(CKC), name, out);
+    if (!strncmp(name, "CKM_", 4)) return parse_full(CKM, N(CKM), name, out);
+    return -1;
+}
+
 /* --- flags ---------------------------------------------------------------- */
 
 static const struct named F_SLOT[] = {

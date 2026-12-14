@@ -41,6 +41,11 @@
  *  read-only or read-write, their C_GetSessionInfo, C_Login as any user
  *  type, C_Logout, C_CloseSession, C_CloseAllSessions, C_SetPIN, C_InitPIN.
  *  Literal: what the module answers is shown, refusals included, by name.
+ *  Stage 2, the Objects tab, on the session selected in the Sessions tab:
+ *  C_FindObjects with a template typed as text (tools/p11_template), every
+ *  attribute of an object read one by one and shown decoded, a key's secret
+ *  values only on request; C_SetAttributeValue, C_CopyObject,
+ *  C_CreateObject, C_DestroyObject, C_GetObjectSize, each asked once.
  *
  *  Everything it does goes through tools/pkiops, the same operations the
  *  command-line tools call, so the window adds no second way of talking to
@@ -148,6 +153,12 @@ static struct {
     GtkStringList *x_slot_names;    /* held here and by both slot drop-downs */
     pkiops_handle *x_slot_ids; size_t n_x_slots;
     pkiops_handle x_sess[64]; size_t n_x_sess;
+    /* Expert mode, stage 2: the Objects tab. */
+    GtkWidget *page_x_objects, *x_obj_box, *x_obj_session, *x_find_view, *x_obj_list;
+    GtkWidget *x_secrets, *x_obj_attrs, *x_edit_view;
+    pkiops_handle *x_objs; size_t n_x_objs;
+    char *x_last_find;              /* the template of the last search */
+    int x_quiet;                    /* a row selected by the program, not a person */
 
     int loaded, logged_in, busy;
     int closing;                    /* the widgets are going: touch none */
@@ -267,6 +278,7 @@ static void update_sensitivity(void) {
     gtk_widget_set_sensitive(A.page_op_revoke, !A.busy && A.logged_in);
     gtk_widget_set_sensitive(A.x_module_box,  !A.busy && A.loaded);
     gtk_widget_set_sensitive(A.x_sess_box,    !A.busy && A.loaded);
+    gtk_widget_set_sensitive(A.x_obj_box,     !A.busy && A.loaded);
 }
 
 static void clear_list(GtkWidget *box) {
@@ -292,7 +304,9 @@ enum job_kind { J_LOAD, J_UNLOAD, J_SLOTS, J_LOGIN, J_KEYS, J_KEYGEN, J_LOGOUT,
                 J_ENCRYPT, J_ENC_CERT, J_DECRYPT,
                 /* expert mode */
                 J_X_MODULE, J_X_MECHS, J_X_REFRESH, J_X_OPEN, J_X_LOGIN, J_X_LOGOUT,
-                J_X_CLOSE, J_X_CLOSE_ALL, J_X_SET_PIN, J_X_INIT_PIN };
+                J_X_CLOSE, J_X_CLOSE_ALL, J_X_SET_PIN, J_X_INIT_PIN,
+                J_X_FIND, J_X_ATTRS, J_X_SIZE, J_X_SET_ATTR, J_X_COPY, J_X_CREATE,
+                J_X_DESTROY };
 
 struct job {
     enum job_kind kind;
@@ -338,6 +352,16 @@ struct job {
     pkiops_handle target;           /* the session acted on */
     pkiops_handle *xs; size_t n_xs; /* expert sessions, in and out */
     char **x_rows; int *x_alive;    /* each one's C_GetSessionInfo, as text */
+    /* expert mode, stage 2 */
+    struct p11_tmpl tmpl;           /* to set, copy with, or create from */
+    struct p11_tmpl find_tmpl;      /* the search, run again after a change */
+    int secrets;                    /* read a key's secret values */
+    pkiops_handle new_object;       /* J_X_COPY, J_X_CREATE */
+    pkiops_handle shown;            /* the object whose attributes came back */
+    unsigned long size;             /* J_X_SIZE */
+    pkiops_handle *found; size_t n_found;
+    char **found_rows;              /* NULL when the search did not run */
+    char *attr_text;                /* may hold a secret: wiped when freed */
 };
 
 static void job_free(gpointer p) {
@@ -349,6 +373,11 @@ static void job_free(gpointer p) {
     g_free(j->xs);
     g_strfreev(j->x_rows);
     g_free(j->x_alive);
+    p11_tmpl_free(&j->tmpl);
+    p11_tmpl_free(&j->find_tmpl);
+    free(j->found);
+    g_strfreev(j->found_rows);
+    if (j->attr_text) { OPENSSL_cleanse(j->attr_text, strlen(j->attr_text)); g_free(j->attr_text); }
     g_free(j->module);
     g_free(j->label);
     g_free(j->subject);
@@ -899,6 +928,85 @@ static void x_refresh(struct job *j) {
     }
 }
 
+/* --- expert mode, stage 2: objects, on the worker thread ---------------- */
+
+#define CKR_ATTRIBUTE_TYPE_INVALID_X 0x012UL
+
+/* One row of the object list: handle, class, key type, label. */
+static char *x_object_row(pkiops_handle s, pkiops_handle h) {
+    static const unsigned long types[] = { 0x000UL, 0x100UL, 0x003UL };   /* class, key type, label */
+    struct pkiops_attrval *v = NULL;
+    struct p11_err le;
+    if (pkiops_attr_read(s, h, types, 3, &v, &le))
+        return g_strdup_printf("object %lu   (unreadable)", (unsigned long)h);
+    char c[64] = "", k[64] = "", l[200] = "";
+    if (v[0].rv == 0) p11_attr_text(v[0].type, v[0].value, v[0].len, c, sizeof c);
+    if (v[1].rv == 0) p11_attr_text(v[1].type, v[1].value, v[1].len, k, sizeof k);
+    if (v[2].rv == 0) p11_attr_text(v[2].type, v[2].value, v[2].len, l, sizeof l);
+    pkiops_attrvals_free(v, 3);
+    return g_strdup_printf("object %lu   %s%s%s   %s", (unsigned long)h,
+                           c[0] ? c : "class ?", k[0] ? "   " : "", k, l);
+}
+
+static int x_find(struct job *j, struct p11_err *e) {
+    free(j->found); j->found = NULL; j->n_found = 0;
+    g_strfreev(j->found_rows); j->found_rows = NULL;
+    int rc = pkiops_find(j->target, &j->find_tmpl, 1000, &j->found, &j->n_found, e);
+    if (rc) return rc;
+    j->found_rows = g_new0(char *, j->n_found + 1);
+    for (size_t i = 0; i < j->n_found; i++)
+        j->found_rows[i] = x_object_row(j->target, j->found[i]);
+    return 0;
+}
+
+/* Every attribute the object has, decoded. One the object does not have is
+ * left out; one the module refuses says so. */
+static int x_attrs(struct job *j, pkiops_handle obj, struct p11_err *e) {
+    struct pkiops_attrval *v = NULL;
+    size_t n = 0;
+    int rc = pkiops_attr_read_all(j->target, obj, j->secrets, &v, &n, e);
+    if (rc) return rc;
+    GString *g = g_string_new(NULL);
+    g_string_append_printf(g, "Object %lu, on session %lu\n\n", (unsigned long)obj,
+                           (unsigned long)j->target);
+    size_t absent = 0;
+    char *val = g_malloc(4096);
+    for (size_t i = 0; i < n; i++) {
+        const char *nm = p11_cka_name(v[i].type);
+        if (v[i].rv == CKR_ATTRIBUTE_TYPE_INVALID_X) { absent++; continue; }
+        if (v[i].rv == PKIOPS_ATTR_NOT_READ) {
+            g_string_append_printf(g, "%-30s (a key's secret: not read; tick Read secret values)\n", nm);
+            continue;
+        }
+        if (v[i].rv != 0) {
+            const char *r = p11_ckr_name(v[i].rv);
+            g_string_append_printf(g, "%-30s %s\n", nm, r ? r : "refused");
+            continue;
+        }
+        if (v[i].text) {
+            g_string_append_printf(g, "%-30s %s\n", nm, v[i].text);
+            continue;
+        }
+        p11_attr_text(v[i].type, v[i].value, v[i].len, val, 4096);
+        g_string_append_printf(g, "%-30s %s\n", nm, v[i].len || val[0] ? val : "(empty)");
+    }
+    g_string_append_printf(g, "\n%zu attributes the object does not have are not shown.\n", absent);
+    OPENSSL_cleanse(val, 4096);
+    g_free(val);
+    pkiops_attrvals_free(v, n);
+    if (j->attr_text) { OPENSSL_cleanse(j->attr_text, strlen(j->attr_text)); g_free(j->attr_text); }
+    j->attr_text = g_string_free(g, FALSE);
+    j->shown = obj;
+    return 0;
+}
+
+/* After a change: the search again, and the object it concerned. */
+static void x_after(struct job *j, pkiops_handle show) {
+    struct p11_err ignored;
+    x_find(j, &ignored);
+    if (show) x_attrs(j, show, &ignored);
+}
+
 static void run_job(GTask *task, gpointer src, gpointer data, GCancellable *c) {
     (void)task; (void)src; (void)c;
     struct job *j = data;
@@ -1084,6 +1192,31 @@ static void run_job(GTask *task, gpointer src, gpointer data, GCancellable *c) {
         j->rc = pkiops_init_pin(j->target, j->new_pin, j->new_pin_len, &j->e);
         OPENSSL_cleanse(j->new_pin, j->new_pin_len);
         x_refresh(j);
+        break;
+    case J_X_FIND:
+        j->rc = x_find(j, &j->e);
+        break;
+    case J_X_ATTRS:
+        j->rc = x_attrs(j, j->object, &j->e);
+        break;
+    case J_X_SIZE:
+        j->rc = pkiops_object_size(j->target, j->object, &j->size, &j->e);
+        break;
+    case J_X_SET_ATTR:
+        j->rc = pkiops_attr_set(j->target, j->object, &j->tmpl, &j->e);
+        x_after(j, j->object);
+        break;
+    case J_X_COPY:
+        j->rc = pkiops_copy(j->target, j->object, &j->tmpl, &j->new_object, &j->e);
+        x_after(j, j->rc ? j->object : j->new_object);
+        break;
+    case J_X_CREATE:
+        j->rc = pkiops_create(j->target, &j->tmpl, &j->new_object, &j->e);
+        x_after(j, j->rc ? 0 : j->new_object);
+        break;
+    case J_X_DESTROY:
+        j->rc = pkiops_destroy(j->target, j->object, &j->e);
+        x_after(j, j->rc ? j->object : 0);
         break;
     }
 }
@@ -1316,21 +1449,43 @@ static int x_slot_of(GtkWidget *drop, pkiops_handle *out) {
     return 0;
 }
 
+static void x_session_label(void);
+static void x_select_row(GtkWidget *list, int idx);
+
+/* The list again, keeping the selected session selected -- or selecting the
+ * one just opened. */
 static void show_x_sessions(struct job *j) {
     if (!j->x_rows) return;
+    pkiops_handle keep = 0;
+    GtkListBoxRow *r = gtk_list_box_get_selected_row(GTK_LIST_BOX(A.x_sess_list));
+    int was = r ? gtk_list_box_row_get_index(r) : -1;
+    if (was >= 0 && (size_t)was < A.n_x_sess) keep = A.x_sess[was];
+    if (j->kind == J_X_OPEN && !j->rc) keep = j->target;
+    A.x_quiet = 1;
     clear_list(A.x_sess_list);
     A.n_x_sess = 0;
+    int at = -1;
     for (size_t i = 0; i < j->n_xs; i++) {
         if (!j->x_alive[i]) continue;
         if (A.n_x_sess >= G_N_ELEMENTS(A.x_sess)) break;
+        if (keep && j->xs[i] == keep) at = (int)A.n_x_sess;
         A.x_sess[A.n_x_sess++] = j->xs[i];
         list_add(A.x_sess_list, j->x_rows[i]);
     }
+    A.x_quiet = 0;
+    x_select_row(A.x_sess_list, at);
+    x_session_label();
 }
+
+static void clear_x_objects(void);
 
 static void clear_x(void) {
     A.n_x_sess = 0;
+    A.x_quiet = 1;
     clear_list(A.x_sess_list);
+    A.x_quiet = 0;
+    clear_x_objects();
+    x_session_label();
     set_x_slots(NULL, 0);
     gtk_label_set_text(GTK_LABEL(A.x_module_view), "");
     gtk_label_set_text(GTK_LABEL(A.x_mech_view), "");
@@ -1396,6 +1551,87 @@ static void x_session_done(struct job *j) {
         break;
     default:
         snprintf(msg, sizeof msg, "%zu session(s).", A.n_x_sess);
+        break;
+    }
+    status(msg);
+}
+
+/* --- expert mode, stage 2: objects, on the main thread ------------------ */
+
+static void x_select_row(GtkWidget *list, int idx) {
+    GtkListBoxRow *r = idx >= 0 ? gtk_list_box_get_row_at_index(GTK_LIST_BOX(list), idx) : NULL;
+    A.x_quiet = 1;
+    if (r) gtk_list_box_select_row(GTK_LIST_BOX(list), r);
+    else   gtk_list_box_unselect_all(GTK_LIST_BOX(list));
+    A.x_quiet = 0;
+}
+
+static void clear_x_objects(void) {
+    g_free(A.x_objs);
+    A.x_objs = NULL; A.n_x_objs = 0;
+    A.x_quiet = 1;
+    clear_list(A.x_obj_list);
+    A.x_quiet = 0;
+    gtk_label_set_text(GTK_LABEL(A.x_obj_attrs), "");
+}
+
+static void x_show_attrs(const char *text) {
+    gtk_label_set_text(GTK_LABEL(A.x_obj_attrs), text ? text : "");
+}
+
+static const char *x_obj_what(enum job_kind k) {
+    switch (k) {
+    case J_X_FIND:     return "C_FindObjects";
+    case J_X_ATTRS:    return "C_GetAttributeValue";
+    case J_X_SIZE:     return "C_GetObjectSize";
+    case J_X_SET_ATTR: return "C_SetAttributeValue";
+    case J_X_COPY:     return "C_CopyObject";
+    case J_X_CREATE:   return "C_CreateObject";
+    case J_X_DESTROY:  return "C_DestroyObject";
+    default:           return "Objects";
+    }
+}
+
+static void x_objects_done(struct job *j) {
+    if (j->found_rows) {
+        clear_x_objects();
+        A.x_objs = g_new(pkiops_handle, j->n_found ? j->n_found : 1);
+        if (j->n_found) memcpy(A.x_objs, j->found, j->n_found * sizeof *A.x_objs);
+        A.n_x_objs = j->n_found;
+        A.x_quiet = 1;
+        for (size_t i = 0; i < j->n_found; i++) list_add(A.x_obj_list, j->found_rows[i]);
+        A.x_quiet = 0;
+        int at = -1;
+        for (size_t i = 0; j->shown && i < j->n_found; i++)
+            if (j->found[i] == j->shown) at = (int)i;
+        x_select_row(A.x_obj_list, at);
+    }
+    if (j->attr_text) x_show_attrs(j->attr_text);
+    else if (j->kind == J_X_DESTROY && !j->rc) x_show_attrs("");
+    if (j->rc) { status_err(x_obj_what(j->kind), &j->e); return; }
+    char msg[300];
+    switch (j->kind) {
+    case J_X_FIND:
+        snprintf(msg, sizeof msg, "%zu object(s) found%s.", j->n_found,
+                 j->n_found >= 1000 ? " -- the search stops at 1000" : "");
+        break;
+    case J_X_SET_ATTR:
+        snprintf(msg, sizeof msg, "C_SetAttributeValue: object %lu changed, as read back below.",
+                 (unsigned long)j->object);
+        break;
+    case J_X_COPY:
+        snprintf(msg, sizeof msg, "C_CopyObject: object %lu copied as object %lu.",
+                 (unsigned long)j->object, (unsigned long)j->new_object);
+        break;
+    case J_X_CREATE:
+        snprintf(msg, sizeof msg, "C_CreateObject: object %lu created. It is in the list "
+                 "if the search's template matches it.", (unsigned long)j->new_object);
+        break;
+    case J_X_DESTROY:
+        snprintf(msg, sizeof msg, "C_DestroyObject: object %lu destroyed.", (unsigned long)j->object);
+        break;
+    default:
+        msg[0] = '\0';
         break;
     }
     status(msg);
@@ -1697,6 +1933,21 @@ static void job_done(GObject *src, GAsyncResult *res, gpointer ud) {
     case J_X_REFRESH: case J_X_OPEN: case J_X_LOGIN: case J_X_LOGOUT: case J_X_CLOSE:
     case J_X_CLOSE_ALL: case J_X_SET_PIN: case J_X_INIT_PIN:
         x_session_done(j);
+        break;
+    case J_X_ATTRS:
+        if (j->rc) { x_show_attrs(""); status_err("C_GetAttributeValue", &j->e); }
+        else x_show_attrs(j->attr_text);
+        break;
+    case J_X_SIZE: {
+        if (j->rc) { status_err("C_GetObjectSize", &j->e); break; }
+        char msg[160];
+        snprintf(msg, sizeof msg, "C_GetObjectSize: object %lu, %lu bytes.",
+                 (unsigned long)j->object, j->size);
+        status(msg);
+        break;
+    }
+    case J_X_FIND: case J_X_SET_ATTR: case J_X_COPY: case J_X_CREATE: case J_X_DESTROY:
+        x_objects_done(j);
         break;
     }
     if (j->kind == J_CRL) refresh_crl_status();
@@ -2683,6 +2934,177 @@ static void on_x_init_pin(GtkButton *b, gpointer ud) {
               "Set the user PIN");
 }
 
+/* --- expert mode, stage 2: objects, actions ----------------------------- */
+
+/* The Objects tab works on the session selected in the Sessions tab, and says
+ * which. */
+static void x_session_label(void) {
+    pkiops_handle s;
+    char t[120];
+    if (x_selected(&s)) snprintf(t, sizeof t, "No session: select one in the Sessions tab.");
+    else snprintf(t, sizeof t, "On session %lu, selected in the Sessions tab.", (unsigned long)s);
+    gtk_label_set_text(GTK_LABEL(A.x_obj_session), t);
+}
+
+static void on_x_sess_selected(GtkListBox *box, GtkListBoxRow *row, gpointer ud) {
+    (void)box; (void)row; (void)ud;
+    if (A.closing || A.x_quiet) return;
+    x_session_label();
+}
+
+/* A text view's whole text, g_malloc'd. */
+static char *x_view_text(GtkWidget *view) {
+    GtkTextBuffer *b = gtk_text_view_get_buffer(GTK_TEXT_VIEW(view));
+    GtkTextIter s0, s1;
+    gtk_text_buffer_get_bounds(b, &s0, &s1);
+    return gtk_text_buffer_get_text(b, &s0, &s1, FALSE);
+}
+
+/* The template typed in `view`, or a status line saying where it is wrong. */
+static int x_view_tmpl(GtkWidget *view, struct p11_tmpl *t, const char *what) {
+    char *text = x_view_text(view);
+    char err[300];
+    int rc = p11_tmpl_parse(text, t, err, sizeof err);
+    OPENSSL_cleanse(text, strlen(text));
+    g_free(text);
+    if (rc) {
+        char msg[400];
+        snprintf(msg, sizeof msg, "%s: %s", what, err);
+        status(msg);
+    }
+    return rc;
+}
+
+/* A job for the selected session, carrying the last search so that a change
+ * can show its effect. */
+static struct job *x_obj_job(enum job_kind k) {
+    pkiops_handle s;
+    if (x_selected(&s)) { status("Select a session in the Sessions tab first."); return NULL; }
+    struct job *j = g_new0(struct job, 1);
+    j->kind = k;
+    j->target = s;
+    j->secrets = gtk_check_button_get_active(GTK_CHECK_BUTTON(A.x_secrets));
+    char err[300];
+    if (A.x_last_find && p11_tmpl_parse(A.x_last_find, &j->find_tmpl, err, sizeof err))
+        p11_tmpl_free(&j->find_tmpl);
+    return j;
+}
+
+/* The object selected in the list, or -1. */
+static int x_obj_selected(pkiops_handle *out) {
+    GtkListBoxRow *r = gtk_list_box_get_selected_row(GTK_LIST_BOX(A.x_obj_list));
+    int i = r ? gtk_list_box_row_get_index(r) : -1;
+    if (i < 0 || (size_t)i >= A.n_x_objs) return -1;
+    *out = A.x_objs[i];
+    return 0;
+}
+
+static void on_x_find(GtkButton *b, gpointer ud) {
+    (void)b; (void)ud;
+    if (A.busy || !A.loaded) return;
+    struct job *j = x_obj_job(J_X_FIND);
+    if (!j) return;
+    p11_tmpl_free(&j->find_tmpl);
+    if (x_view_tmpl(A.x_find_view, &j->find_tmpl, "The search template")) { job_free(j); return; }
+    g_free(A.x_last_find);
+    A.x_last_find = x_view_text(A.x_find_view);
+    status("Searching...");
+    start(j);
+}
+
+/* Selecting an object reads its attributes; not through start(), so that the
+ * list keeps the focus and its arrow keys, as in the Token tab. */
+static void x_read_selected(void) {
+    pkiops_handle o;
+    if (A.busy || x_obj_selected(&o)) return;
+    struct job *j = x_obj_job(J_X_ATTRS);
+    if (!j) return;
+    j->object = o;
+    x_show_attrs("Reading the attributes, one by one...");
+    A.busy = 1;
+    update_sensitivity();
+    GTask *t = g_task_new(NULL, NULL, job_done, NULL);
+    g_task_set_task_data(t, j, job_free);
+    g_task_run_in_thread(t, run_job);
+    g_object_unref(t);
+}
+
+static void on_x_obj_selected(GtkListBox *box, GtkListBoxRow *row, gpointer ud) {
+    (void)box; (void)row; (void)ud;
+    if (A.closing || A.x_quiet) return;
+    if (A.busy) { x_show_attrs("Busy: select the row again in a moment."); return; }
+    x_read_selected();
+}
+
+static void on_x_secrets(GtkCheckButton *c, gpointer ud) {
+    (void)c; (void)ud;
+    if (A.closing) return;
+    x_read_selected();
+}
+
+static void on_x_size(GtkButton *b, gpointer ud) {
+    (void)b; (void)ud;
+    if (A.busy || !A.loaded) return;
+    pkiops_handle o;
+    if (x_obj_selected(&o)) { status("Select an object in the list first."); return; }
+    struct job *j = x_obj_job(J_X_SIZE);
+    if (!j) return;
+    j->object = o;
+    start(j);
+}
+
+/* Set, copy, create, destroy: each asks once, naming the call and what it
+ * acts on. */
+static void on_x_change(GtkButton *b, gpointer kind) {
+    (void)b;
+    if (A.busy || !A.loaded) return;
+    enum job_kind k = (enum job_kind)GPOINTER_TO_INT(kind);
+    pkiops_handle o = 0;
+    if (k != J_X_CREATE && x_obj_selected(&o)) { status("Select an object in the list first."); return; }
+    struct job *j = x_obj_job(k);
+    if (!j) return;
+    j->object = o;
+    if (k != J_X_DESTROY && x_view_tmpl(A.x_edit_view, &j->tmpl, "The template")) {
+        job_free(j);
+        return;
+    }
+    if (k == J_X_SET_ATTR && j->tmpl.n == 0) {
+        job_free(j);
+        status("C_SetAttributeValue: type the attributes to set in the template first.");
+        return;
+    }
+    char q[120], d[400];
+    switch (k) {
+    case J_X_SET_ATTR:
+        snprintf(q, sizeof q, "C_SetAttributeValue on object %lu?", (unsigned long)o);
+        snprintf(d, sizeof d, "%zu attribute(s) of the template are written to the object. "
+                 "The module refuses what the standard or the object forbids.", j->tmpl.n);
+        x_confirm(j, q, d, "Set the attributes");
+        break;
+    case J_X_COPY:
+        snprintf(q, sizeof q, "C_CopyObject on object %lu?", (unsigned long)o);
+        snprintf(d, sizeof d, "A new object, with the attributes of object %lu and the %zu "
+                 "of the template in place of its own.", (unsigned long)o, j->tmpl.n);
+        x_confirm(j, q, d, "Copy");
+        break;
+    case J_X_CREATE:
+        snprintf(q, sizeof q, "C_CreateObject from the template?");
+        snprintf(d, sizeof d, "A new object with the %zu attribute(s) of the template. With "
+                 "CKA_TOKEN true it stays on the token; without, it lasts as long as the "
+                 "session.", j->tmpl.n);
+        x_confirm(j, q, d, "Create");
+        break;
+    case J_X_DESTROY:
+        snprintf(q, sizeof q, "C_DestroyObject on object %lu?", (unsigned long)o);
+        x_confirm(j, q, "The object is destroyed. Nothing destroyed on a token comes back.",
+                  "Destroy");
+        break;
+    default:
+        job_free(j);
+        break;
+    }
+}
+
 /* --- operator mode ------------------------------------------------------- */
 
 /* Exploration, operator, expert: the selector at the top. Expert mode keeps
@@ -2699,14 +3121,15 @@ static void on_mode(GObject *o, GParamSpec *ps, gpointer ud) {
     gtk_widget_set_visible(A.page_op_revoke, op);
     gtk_widget_set_visible(A.page_x_module, ex);
     gtk_widget_set_visible(A.page_x_sessions, ex);
+    gtk_widget_set_visible(A.page_x_objects, ex);
     gtk_window_set_title(GTK_WINDOW(A.win), op ? "fhsm-gui \xe2\x80\x94 operator"
                                           : ex ? "fhsm-gui \xe2\x80\x94 expert"
                                                : "fhsm-gui \xe2\x80\x94 exploration");
     refresh_crl_status();
     status(op ? "Operator mode: guided steps for one CA, and refusals where the "
                 "command line trusts its user. The command-line tools are unchanged."
-         : ex ? "Expert mode: the module's own answers, call by call, in the Module "
-                "and Sessions tabs. Nothing is refused on the module's behalf."
+         : ex ? "Expert mode: the module's own answers, call by call, in the Module, "
+                "Sessions and Objects tabs. Nothing is refused on the module's behalf."
               : "Exploration mode: every operation, with the command line's defaults "
                 "and none of operator mode's refusals.");
 }
@@ -3524,6 +3947,7 @@ static GtkWidget *x_sessions_tab(void) {
     gtk_box_append(GTK_BOX(page), heading("Sessions"));
     A.x_sess_list = gtk_list_box_new();
     gtk_list_box_set_selection_mode(GTK_LIST_BOX(A.x_sess_list), GTK_SELECTION_SINGLE);
+    g_signal_connect(A.x_sess_list, "row-selected", G_CALLBACK(on_x_sess_selected), NULL);
     gtk_box_append(GTK_BOX(page), scrolled(A.x_sess_list, 130));
     row = gtk_box_new(GTK_ORIENTATION_HORIZONTAL, 6);
     gtk_box_append(GTK_BOX(row), button_to("C_GetSessionInfo", G_CALLBACK(on_x_refresh), NULL));
@@ -3582,6 +4006,61 @@ static GtkWidget *x_sessions_tab(void) {
     return scrolled_page(page);
 }
 
+
+/* Expert mode, stage 2: objects. */
+static GtkWidget *x_objects_tab(void) {
+    GtkWidget *page = op_page();
+    A.x_obj_box = page;
+    A.x_obj_session = note_label("No session: select one in the Sessions tab.");
+    gtk_box_append(GTK_BOX(page), A.x_obj_session);
+
+    gtk_box_append(GTK_BOX(page), heading("Find"));
+    gtk_box_append(GTK_BOX(page), text_box(&A.x_find_view, 3,
+        "One attribute per line, NAME = value -- for instance CKA_CLASS = CKO_PRIVATE_KEY, "
+        "or CKA_LABEL = my key. Empty: every object the session can see."));
+    GtkWidget *row = gtk_box_new(GTK_ORIENTATION_HORIZONTAL, 6);
+    gtk_box_append(GTK_BOX(row), button_to("C_FindObjects", G_CALLBACK(on_x_find), NULL));
+    gtk_box_append(GTK_BOX(page), row);
+    A.x_obj_list = gtk_list_box_new();
+    gtk_list_box_set_selection_mode(GTK_LIST_BOX(A.x_obj_list), GTK_SELECTION_SINGLE);
+    g_signal_connect(A.x_obj_list, "row-selected", G_CALLBACK(on_x_obj_selected), NULL);
+    gtk_box_append(GTK_BOX(page), scrolled(A.x_obj_list, 130));
+
+    gtk_box_append(GTK_BOX(page), heading("Attributes of the selected object"));
+    row = gtk_box_new(GTK_ORIENTATION_HORIZONTAL, 6);
+    A.x_secrets = gtk_check_button_new_with_label("Read secret values");
+    gtk_widget_set_tooltip_text(A.x_secrets,
+        "On a private or secret key, CKA_VALUE, the private exponent, primes and "
+        "coefficient are read only when this is ticked -- and the module gives them "
+        "only for a key that is not sensitive. They are then shown here in hex.");
+    g_signal_connect(A.x_secrets, "toggled", G_CALLBACK(on_x_secrets), NULL);
+    gtk_box_append(GTK_BOX(row), A.x_secrets);
+    gtk_box_append(GTK_BOX(row), button_to("C_GetObjectSize", G_CALLBACK(on_x_size), NULL));
+    gtk_box_append(GTK_BOX(page), row);
+    gtk_box_append(GTK_BOX(page), scrolled(x_text(&A.x_obj_attrs), 220));
+
+    gtk_box_append(GTK_BOX(page), heading("Change"));
+    gtk_box_append(GTK_BOX(page), text_box(&A.x_edit_view, 5,
+        "The attributes to set, to copy with, or to create from. Values as the attribute "
+        "pane shows them; hex:... for bytes, file:/path for a file's contents."));
+    row = gtk_box_new(GTK_ORIENTATION_HORIZONTAL, 6);
+    gtk_box_append(GTK_BOX(row), button_to("C_SetAttributeValue\xe2\x80\xa6",
+                                           G_CALLBACK(on_x_change), GINT_TO_POINTER(J_X_SET_ATTR)));
+    gtk_box_append(GTK_BOX(row), button_to("C_CopyObject\xe2\x80\xa6",
+                                           G_CALLBACK(on_x_change), GINT_TO_POINTER(J_X_COPY)));
+    gtk_box_append(GTK_BOX(row), button_to("C_CreateObject\xe2\x80\xa6",
+                                           G_CALLBACK(on_x_change), GINT_TO_POINTER(J_X_CREATE)));
+    GtkWidget *del = button_to("C_DestroyObject\xe2\x80\xa6", G_CALLBACK(on_x_change),
+                               GINT_TO_POINTER(J_X_DESTROY));
+    gtk_widget_set_margin_start(del, 18);
+    gtk_box_append(GTK_BOX(row), del);
+    gtk_box_append(GTK_BOX(page), row);
+    gtk_box_append(GTK_BOX(page), note_label(
+        "Set and copy act on the object selected above; create needs no selection. Each "
+        "asks once. Values typed here never reach the call log, which names attribute "
+        "types only."));
+    return scrolled_page(page);
+}
 
 /* Stage 5, operator mode: the CA every other step works for. */
 static GtkWidget *op_ca_tab(void) {
@@ -3830,6 +4309,8 @@ static void activate(GtkApplication *app, gpointer ud) {
     gtk_notebook_append_page(GTK_NOTEBOOK(tabs), A.page_x_module, gtk_label_new("Module"));
     A.page_x_sessions = x_sessions_tab();
     gtk_notebook_append_page(GTK_NOTEBOOK(tabs), A.page_x_sessions, gtk_label_new("Sessions"));
+    A.page_x_objects = x_objects_tab();
+    gtk_notebook_append_page(GTK_NOTEBOOK(tabs), A.page_x_objects, gtk_label_new("Objects"));
     gtk_notebook_append_page(GTK_NOTEBOOK(tabs), token_page, gtk_label_new("Token"));
     A.page_certs = cert_tab();       /* first: it creates the key list the others share */
     gtk_notebook_append_page(GTK_NOTEBOOK(tabs), A.page_certs, gtk_label_new("Certificates"));
@@ -3850,6 +4331,7 @@ static void activate(GtkApplication *app, gpointer ud) {
     gtk_widget_set_visible(A.page_op_revoke, FALSE);
     gtk_widget_set_visible(A.page_x_module, FALSE);
     gtk_widget_set_visible(A.page_x_sessions, FALSE);
+    gtk_widget_set_visible(A.page_x_objects, FALSE);
     g_signal_connect(mode_switch, "notify::selected", G_CALLBACK(on_mode), NULL);
     gtk_paned_set_start_child(GTK_PANED(paned), tabs);
 

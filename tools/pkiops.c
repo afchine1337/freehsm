@@ -163,6 +163,11 @@ static struct {
     CK_RV (*CloseAllSessions)(CK_SLOT_ID);
     CK_RV (*GetSessionInfo)(CK_SESSION_HANDLE,void*);
     CK_RV (*Logout)(CK_SESSION_HANDLE);
+    CK_RV (*CreateObject)(CK_SESSION_HANDLE,CK_ATTRIBUTE*,CK_ULONG,CK_OBJECT_HANDLE*);
+    CK_RV (*CopyObject)(CK_SESSION_HANDLE,CK_OBJECT_HANDLE,CK_ATTRIBUTE*,CK_ULONG,
+                        CK_OBJECT_HANDLE*);
+    CK_RV (*GetObjectSize)(CK_SESSION_HANDLE,CK_OBJECT_HANDLE,CK_ULONG*);
+    CK_RV (*SetAttributeValue)(CK_SESSION_HANDLE,CK_OBJECT_HANDLE,CK_ATTRIBUTE*,CK_ULONG);
 } real;
 
 static CK_RV w_Initialize(void *a) {
@@ -387,6 +392,37 @@ static CK_RV w_Logout(CK_SESSION_HANDLE s) {
     return rv;
 }
 
+/* Stage 2: objects. The types go to the log, never a value. */
+static CK_RV w_CreateObject(CK_SESSION_HANDLE s, CK_ATTRIBUTE *tp, CK_ULONG n, CK_OBJECT_HANDLE *o) {
+    double t = now_ms(); CK_RV rv = real.CreateObject(s, tp, n, o);
+    char ty[200]; attr_types(ty, sizeof ty, tp, n);
+    logcall("C_CreateObject", rv, t, "session %lu, %s, values not shown -> object %lu",
+            (unsigned long)s, n ? ty : "no attributes",
+            rv == CKR_OK && o ? (unsigned long)*o : 0UL);
+    return rv;
+}
+static CK_RV w_CopyObject(CK_SESSION_HANDLE s, CK_OBJECT_HANDLE src, CK_ATTRIBUTE *tp, CK_ULONG n,
+                          CK_OBJECT_HANDLE *o) {
+    double t = now_ms(); CK_RV rv = real.CopyObject(s, src, tp, n, o);
+    char ty[200]; attr_types(ty, sizeof ty, tp, n);
+    logcall("C_CopyObject", rv, t, "session %lu, object %lu, %s, values not shown -> object %lu",
+            (unsigned long)s, (unsigned long)src, n ? ty : "no attributes",
+            rv == CKR_OK && o ? (unsigned long)*o : 0UL);
+    return rv;
+}
+static CK_RV w_GetObjectSize(CK_SESSION_HANDLE s, CK_OBJECT_HANDLE o, CK_ULONG *sz) {
+    double t = now_ms(); CK_RV rv = real.GetObjectSize(s, o, sz);
+    logcall("C_GetObjectSize", rv, t, "session %lu, object %lu", (unsigned long)s, (unsigned long)o);
+    return rv;
+}
+static CK_RV w_SetAttributeValue(CK_SESSION_HANDLE s, CK_OBJECT_HANDLE o, CK_ATTRIBUTE *tp, CK_ULONG n) {
+    double t = now_ms(); CK_RV rv = real.SetAttributeValue(s, o, tp, n);
+    char ty[200]; attr_types(ty, sizeof ty, tp, n);
+    logcall("C_SetAttributeValue", rv, t, "session %lu, object %lu, %s, values not shown",
+            (unsigned long)s, (unsigned long)o, ty);
+    return rv;
+}
+
 /* Swap every function the module gave for its wrapper. A function the module
  * left unset (the non-conforming load path does not fetch the mechanism
  * queries) stays unset rather than becoming a wrapper around NULL. */
@@ -401,6 +437,7 @@ static void install_wrappers(void) {
     W(EncryptInit); W(Encrypt); W(DecryptInit); W(Decrypt);
     W(GetInfo); W(GetSlotInfo); W(SetPIN); W(CloseAllSessions);
     W(GetSessionInfo); W(Logout);
+    W(CreateObject); W(CopyObject); W(GetObjectSize); W(SetAttributeValue);
     #undef W
 }
 
@@ -2714,4 +2751,234 @@ int pkiops_init_pin(pkiops_handle session, const uint8_t *pin, size_t pin_len,
     CK_RV rv = p11.InitPIN((CK_SESSION_HANDLE)session, (CK_BYTE*)(uintptr_t)pin,
                            (CK_ULONG)pin_len);
     return rv == CKR_OK ? 0 : fail_rv(e, "C_InitPIN", rv);
+}
+
+/* --- expert mode, stage 2: objects (docs/fhsm-gui-expert-plan.md) ---------
+ *
+ * Templates come from tools/p11_template, as a person typed them. Every
+ * attribute is read on its own, so that one the module refuses is a fact
+ * about that attribute -- CKR_ATTRIBUTE_SENSITIVE, CKR_ATTRIBUTE_TYPE_INVALID
+ * -- and not a reason to show nothing.
+ * ------------------------------------------------------------------------- */
+#include "p11_template.h"
+
+#define CKR_ATTRIBUTE_SENSITIVE_    0x011UL
+#define CKR_ATTRIBUTE_TYPE_INVALID_ 0x012UL
+#define CKR_OBJECT_HANDLE_INVALID_  0x082UL
+#define CKR_SESSION_HANDLE_INVALID_ 0x0B3UL
+#define CKR_SESSION_CLOSED_         0x0B0UL
+
+/* A template as the module takes it. The values are the template's own:
+ * nothing is copied, and nothing outlives the call. */
+static CK_ATTRIBUTE *ck_template(const struct p11_tmpl *t, struct p11_err *e) {
+    CK_ATTRIBUTE *a = calloc(t && t->n ? t->n : 1, sizeof *a);
+    if (!a) { p11_fail(e, 2, "out of memory\n"); return NULL; }
+    for (size_t i = 0; t && i < t->n; i++) {
+        a[i].type = (CK_ULONG)t->a[i].type;
+        a[i].pValue = t->a[i].value;
+        a[i].ulValueLen = (CK_ULONG)t->a[i].len;
+    }
+    return a;
+}
+
+int pkiops_find(pkiops_handle session, const struct p11_tmpl *t, size_t max,
+                pkiops_handle **out, size_t *n, struct p11_err *e) {
+    *out = NULL; *n = 0;
+    CK_ATTRIBUTE *a = ck_template(t, e);
+    if (!a) return e->code;
+    CK_RV rv = p11.FindObjectsInit((CK_SESSION_HANDLE)session, a, t ? (CK_ULONG)t->n : 0);
+    free(a);
+    if (rv != CKR_OK) return fail_rv(e, "C_FindObjectsInit", rv);
+    pkiops_handle *h = NULL;
+    size_t have = 0, room = 0;
+    for (;;) {
+        CK_OBJECT_HANDLE batch[64];
+        CK_ULONG got = 0;
+        rv = p11.FindObjects((CK_SESSION_HANDLE)session, batch, 64, &got);
+        if (rv != CKR_OK) break;
+        if (got == 0) break;
+        if (have + got > room) {
+            size_t nr = room ? room * 2 : 64;
+            while (nr < have + got) nr *= 2;
+            pkiops_handle *nh = realloc(h, nr * sizeof *nh);
+            if (!nh) { rv = 0x002UL; break; }   /* CKR_HOST_MEMORY */
+            h = nh; room = nr;
+        }
+        for (CK_ULONG i = 0; i < got; i++) h[have++] = (pkiops_handle)batch[i];
+        if (max && have >= max) { have = max; break; }
+    }
+    /* Ended whatever happened: a search left open blocks the session. */
+    p11.FindObjectsFinal((CK_SESSION_HANDLE)session);
+    if (rv != CKR_OK) { free(h); return fail_rv(e, "C_FindObjects", rv); }
+    *out = h; *n = have;
+    return 0;
+}
+
+void pkiops_attrvals_free(struct pkiops_attrval *v, size_t n) {
+    for (size_t i = 0; v && i < n; i++) {
+        if (v[i].value) { OPENSSL_cleanse(v[i].value, v[i].len); free(v[i].value); }
+        free(v[i].text);
+    }
+    free(v);
+}
+
+/* A nested template (CKA_WRAP_TEMPLATE and the others): its attributes'
+ * types and lengths, read with the standard's second call, and never their
+ * values. */
+static char *nested_text(CK_SESSION_HANDLE s, CK_OBJECT_HANDLE o, CK_ULONG type, CK_ULONG len) {
+    size_t count = (size_t)len / sizeof(CK_ATTRIBUTE);
+    char *txt = malloc(1024);
+    if (!txt) return NULL;
+    if (count == 0) { snprintf(txt, 1024, "an empty template"); return txt; }
+    CK_ATTRIBUTE *in = calloc(count, sizeof *in);
+    if (!in) { free(txt); return NULL; }
+    CK_ATTRIBUTE outer = { type, in, (CK_ULONG)(count * sizeof *in) };
+    CK_RV rv = p11.GetAttributeValue(s, o, &outer, 1);
+    size_t used = 0;
+    if (rv != CKR_OK) {
+        const char *nm = p11_ckr_name((unsigned long)rv);
+        snprintf(txt, 1024, "a template of %zu attributes; reading them: %s", count, nm ? nm : "?");
+    } else {
+        int w = snprintf(txt, 1024, "a template of %zu: ", count);
+        used = w > 0 ? (size_t)w : 0;
+        for (size_t i = 0; i < count && used < 1000; i++) {
+            const char *nm = p11_cka_name((unsigned long)in[i].type);
+            w = nm ? snprintf(txt + used, 1024 - used, "%s%s (%lu bytes)", i ? ", " : "", nm,
+                              (unsigned long)in[i].ulValueLen)
+                   : snprintf(txt + used, 1024 - used, "%s0x%lx (%lu bytes)", i ? ", " : "",
+                              (unsigned long)in[i].type, (unsigned long)in[i].ulValueLen);
+            if (w < 0) break;
+            used += (size_t)w;
+        }
+    }
+    free(in);
+    return txt;
+}
+
+/* One attribute: its length, then its value. */
+static int read_one(CK_SESSION_HANDLE s, CK_OBJECT_HANDLE o, struct pkiops_attrval *v,
+                    struct p11_err *e) {
+    CK_ATTRIBUTE a = { (CK_ULONG)v->type, NULL, 0 };
+    CK_RV rv = p11.GetAttributeValue(s, o, &a, 1);
+    if (rv == CKR_OBJECT_HANDLE_INVALID_ || rv == CKR_SESSION_HANDLE_INVALID_
+        || rv == CKR_SESSION_CLOSED_)
+        return fail_rv(e, "C_GetAttributeValue", rv);
+    v->rv = (unsigned long)rv;
+    if (rv != CKR_OK) return 0;
+    if (a.ulValueLen == ~(CK_ULONG)0) { v->rv = CKR_ATTRIBUTE_SENSITIVE_; return 0; }
+    if (p11_attr_kind_of(v->type) == P11_KIND_TEMPLATE) {
+        v->text = nested_text(s, o, a.type, a.ulValueLen);
+        return 0;
+    }
+    if (a.ulValueLen == 0) return 0;
+    v->value = malloc((size_t)a.ulValueLen);
+    if (!v->value) return p11_fail(e, 2, "out of memory\n");
+    a.pValue = v->value;
+    rv = p11.GetAttributeValue(s, o, &a, 1);
+    v->rv = (unsigned long)rv;
+    if (rv != CKR_OK) {
+        OPENSSL_cleanse(v->value, (size_t)a.ulValueLen);
+        free(v->value); v->value = NULL;
+        return 0;
+    }
+    v->len = (size_t)a.ulValueLen;
+    return 0;
+}
+
+int pkiops_attr_read(pkiops_handle session, pkiops_handle object,
+                     const unsigned long *types, size_t n_types,
+                     struct pkiops_attrval **out, struct p11_err *e) {
+    *out = NULL;
+    struct pkiops_attrval *v = calloc(n_types ? n_types : 1, sizeof *v);
+    if (!v) return p11_fail(e, 2, "out of memory\n");
+    for (size_t i = 0; i < n_types; i++) {
+        v[i].type = types[i];
+        if (read_one((CK_SESSION_HANDLE)session, (CK_OBJECT_HANDLE)object, &v[i], e)) {
+            pkiops_attrvals_free(v, n_types);
+            return e->code;
+        }
+    }
+    *out = v;
+    return 0;
+}
+
+int pkiops_attr_read_all(pkiops_handle session, pkiops_handle object, int secrets,
+                         struct pkiops_attrval **out, size_t *n, struct p11_err *e) {
+    *out = NULL; *n = 0;
+    /* The class first: whether a value is a key's secret depends on it. */
+    unsigned long cls_type = 0;
+    struct pkiops_attrval *cls = NULL;
+    if (pkiops_attr_read(session, object, &cls_type, 1, &cls, e)) return e->code;
+    unsigned long cls_v = ~0UL;
+    if (cls[0].rv == CKR_OK && cls[0].len == sizeof(unsigned long))
+        memcpy(&cls_v, cls[0].value, sizeof cls_v);
+    pkiops_attrvals_free(cls, 1);
+    int is_key = cls_v == CKO_PRIVATE_KEY || cls_v == CKO_SECRET_KEY;
+
+    size_t total = 0;
+    while (p11_cka_at(total, NULL)) total++;
+    struct pkiops_attrval *v = calloc(total ? total : 1, sizeof *v);
+    if (!v) return p11_fail(e, 2, "out of memory\n");
+    for (size_t i = 0; i < total; i++) {
+        p11_cka_at(i, &v[i].type);
+        if (is_key && !secrets && p11_attr_is_secret(v[i].type)) {
+            v[i].rv = PKIOPS_ATTR_NOT_READ;
+            continue;
+        }
+        if (read_one((CK_SESSION_HANDLE)session, (CK_OBJECT_HANDLE)object, &v[i], e)) {
+            pkiops_attrvals_free(v, total);
+            return e->code;
+        }
+    }
+    *out = v; *n = total;
+    return 0;
+}
+
+int pkiops_attr_set(pkiops_handle session, pkiops_handle object, const struct p11_tmpl *t,
+                    struct p11_err *e) {
+    if (!p11.SetAttributeValue) return missing(e, "C_SetAttributeValue");
+    if (!t || !t->n) return p11_fail(e, 1, "the template is empty: nothing to set\n");
+    CK_ATTRIBUTE *a = ck_template(t, e);
+    if (!a) return e->code;
+    CK_RV rv = p11.SetAttributeValue((CK_SESSION_HANDLE)session, (CK_OBJECT_HANDLE)object,
+                                     a, (CK_ULONG)t->n);
+    free(a);
+    return rv == CKR_OK ? 0 : fail_rv(e, "C_SetAttributeValue", rv);
+}
+
+int pkiops_create(pkiops_handle session, const struct p11_tmpl *t, pkiops_handle *object,
+                  struct p11_err *e) {
+    if (!p11.CreateObject) return missing(e, "C_CreateObject");
+    CK_ATTRIBUTE *a = ck_template(t, e);
+    if (!a) return e->code;
+    CK_OBJECT_HANDLE h = 0;
+    CK_RV rv = p11.CreateObject((CK_SESSION_HANDLE)session, a, t ? (CK_ULONG)t->n : 0, &h);
+    free(a);
+    if (rv != CKR_OK) return fail_rv(e, "C_CreateObject", rv);
+    *object = (pkiops_handle)h;
+    return 0;
+}
+
+int pkiops_copy(pkiops_handle session, pkiops_handle object, const struct p11_tmpl *t,
+                pkiops_handle *copy, struct p11_err *e) {
+    if (!p11.CopyObject) return missing(e, "C_CopyObject");
+    CK_ATTRIBUTE *a = ck_template(t, e);
+    if (!a) return e->code;
+    CK_OBJECT_HANDLE h = 0;
+    CK_RV rv = p11.CopyObject((CK_SESSION_HANDLE)session, (CK_OBJECT_HANDLE)object,
+                              a, t ? (CK_ULONG)t->n : 0, &h);
+    free(a);
+    if (rv != CKR_OK) return fail_rv(e, "C_CopyObject", rv);
+    *copy = (pkiops_handle)h;
+    return 0;
+}
+
+int pkiops_object_size(pkiops_handle session, pkiops_handle object, unsigned long *size,
+                       struct p11_err *e) {
+    if (!p11.GetObjectSize) return missing(e, "C_GetObjectSize");
+    CK_ULONG sz = 0;
+    CK_RV rv = p11.GetObjectSize((CK_SESSION_HANDLE)session, (CK_OBJECT_HANDLE)object, &sz);
+    if (rv != CKR_OK) return fail_rv(e, "C_GetObjectSize", rv);
+    *size = (unsigned long)sz;
+    return 0;
 }

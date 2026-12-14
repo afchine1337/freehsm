@@ -113,6 +113,12 @@ static struct {
     CK_RV (*CloseAllSessions)(CK_SLOT_ID);
     CK_RV (*GetSessionInfo)(CK_SESSION_HANDLE,void*);
     CK_RV (*Logout)(CK_SESSION_HANDLE);
+    /* Expert mode, stage 2: objects. */
+    CK_RV (*CreateObject)(CK_SESSION_HANDLE,CK_ATTRIBUTE*,CK_ULONG,CK_OBJECT_HANDLE*);
+    CK_RV (*CopyObject)(CK_SESSION_HANDLE,CK_OBJECT_HANDLE,CK_ATTRIBUTE*,CK_ULONG,
+                        CK_OBJECT_HANDLE*);
+    CK_RV (*GetObjectSize)(CK_SESSION_HANDLE,CK_OBJECT_HANDLE,CK_ULONG*);
+    CK_RV (*SetAttributeValue)(CK_SESSION_HANDLE,CK_OBJECT_HANDLE,CK_ATTRIBUTE*,CK_ULONG);
 } p11;
 
 /* Set by each tool before anything can fail. Extracting this header from
@@ -215,13 +221,17 @@ enum {                          /* PKCS#11 v2.40 §C.6 slot numbers */
     P11_SLOT_GetTokenInfo      = 6,
     P11_SLOT_Login             = 18,
     P11_SLOT_Logout            = 19,
+    P11_SLOT_CreateObject      = 20,
+    P11_SLOT_CopyObject        = 21,
     P11_SLOT_DestroyObject     = 22,
+    P11_SLOT_GetObjectSize     = 23,
     P11_SLOT_GenerateKey       = 58,
     P11_SLOT_EncryptInit       = 29,
     P11_SLOT_Encrypt           = 30,
     P11_SLOT_DecryptInit       = 33,
     P11_SLOT_Decrypt           = 34,
     P11_SLOT_GetAttributeValue = 24,
+    P11_SLOT_SetAttributeValue = 25,
     P11_SLOT_FindObjectsInit   = 26,
     P11_SLOT_FindObjects       = 27,
     P11_SLOT_FindObjectsFinal  = 28,
@@ -293,6 +303,10 @@ P11_MAYBE_UNUSED static int p11_load_module_e(const char *path, struct p11_err *
         *(void**)&p11.CloseAllSessions = fl->pfn[P11_SLOT_CloseAllSessions];
         *(void**)&p11.GetSessionInfo   = fl->pfn[P11_SLOT_GetSessionInfo];
         *(void**)&p11.Logout           = fl->pfn[P11_SLOT_Logout];
+        *(void**)&p11.CreateObject      = fl->pfn[P11_SLOT_CreateObject];
+        *(void**)&p11.CopyObject        = fl->pfn[P11_SLOT_CopyObject];
+        *(void**)&p11.GetObjectSize     = fl->pfn[P11_SLOT_GetObjectSize];
+        *(void**)&p11.SetAttributeValue = fl->pfn[P11_SLOT_SetAttributeValue];
         return 0;
     }
 
@@ -329,6 +343,10 @@ P11_MAYBE_UNUSED static int p11_load_module_e(const char *path, struct p11_err *
     *(void**)&p11.CloseAllSessions = dlsym(p11.h, "C_CloseAllSessions");
     *(void**)&p11.GetSessionInfo   = dlsym(p11.h, "C_GetSessionInfo");
     *(void**)&p11.Logout           = dlsym(p11.h, "C_Logout");
+    *(void**)&p11.CreateObject      = dlsym(p11.h, "C_CreateObject");
+    *(void**)&p11.CopyObject        = dlsym(p11.h, "C_CopyObject");
+    *(void**)&p11.GetObjectSize     = dlsym(p11.h, "C_GetObjectSize");
+    *(void**)&p11.SetAttributeValue = dlsym(p11.h, "C_SetAttributeValue");
     return 0;
 }
 

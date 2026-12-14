@@ -483,4 +483,53 @@ int pkiops_set_pin(pkiops_handle session,
 int pkiops_init_pin(pkiops_handle session, const uint8_t *pin, size_t pin_len,
                     struct p11_err *e);
 
+/* --- expert mode, stage 2: objects ----------------------------------------
+ *
+ * Templates are tools/p11_template's, as a person typed them. The values read
+ * here are shown in expert mode's own pane, on request; the call log still
+ * names attribute types only. */
+#include "p11_template.h"
+
+/* C_FindObjectsInit with the template (none: every object the session can
+ * see), C_FindObjects until it is done or `max` are found (0: no limit),
+ * C_FindObjectsFinal whatever happens. A malloc'd array the caller frees. */
+int pkiops_find(pkiops_handle session, const struct p11_tmpl *t, size_t max,
+                pkiops_handle **out, size_t *n, struct p11_err *e);
+
+/* One attribute as the module answered it. `rv` is CKR_OK with the value
+ * (len 0 for an empty one), CKR_ATTRIBUTE_SENSITIVE, CKR_ATTRIBUTE_TYPE_INVALID
+ * for one the object does not have, another CKR_* -- or PKIOPS_ATTR_NOT_READ
+ * for a key's secret not asked for. A nested template (CKA_WRAP_TEMPLATE...)
+ * comes as `text`: its attributes' types and lengths, not their values. */
+#define PKIOPS_ATTR_NOT_READ (~0UL)
+struct pkiops_attrval {
+    unsigned long  type;
+    unsigned long  rv;
+    unsigned char *value;
+    size_t         len;
+    char          *text;
+};
+void pkiops_attrvals_free(struct pkiops_attrval *v, size_t n);
+
+/* The attributes named, each read on its own. Fails only when the object or
+ * the session is gone; an attribute the module refuses is its row's rv. */
+int pkiops_attr_read(pkiops_handle session, pkiops_handle object,
+                     const unsigned long *types, size_t n_types,
+                     struct pkiops_attrval **out, struct p11_err *e);
+/* Every attribute tools/p11_names knows, in its order. On a private or secret
+ * key, the secret ones (p11_attr_is_secret) are read only when `secrets` is
+ * set -- and then only if the module gives them, which a sensitive key's it
+ * does not. */
+int pkiops_attr_read_all(pkiops_handle session, pkiops_handle object, int secrets,
+                         struct pkiops_attrval **out, size_t *n, struct p11_err *e);
+
+int pkiops_attr_set(pkiops_handle session, pkiops_handle object, const struct p11_tmpl *t,
+                    struct p11_err *e);
+int pkiops_create(pkiops_handle session, const struct p11_tmpl *t, pkiops_handle *object,
+                  struct p11_err *e);
+int pkiops_copy(pkiops_handle session, pkiops_handle object, const struct p11_tmpl *t,
+                pkiops_handle *copy, struct p11_err *e);
+int pkiops_object_size(pkiops_handle session, pkiops_handle object, unsigned long *size,
+                       struct p11_err *e);
+
 #endif /* FHSM_TOOLS_PKIOPS_H */

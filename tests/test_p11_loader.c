@@ -82,6 +82,8 @@ int main(int argc, char **argv)
     SAME(GetInfo);          SAME(GetSlotInfo);
     SAME(SetPIN);           SAME(CloseAllSessions);
     SAME(GetSessionInfo);   SAME(Logout);
+    SAME(CreateObject);     SAME(CopyObject);
+    SAME(GetObjectSize);    SAME(SetAttributeValue);
     SAME(DecryptInit);      SAME(Decrypt);
     #undef SAME
 

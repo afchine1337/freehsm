@@ -153,7 +153,7 @@ The CA set on the CA tab is not remembered between runs.
 ## Expert mode
 
 The plan and its stages are in
-[`fhsm-gui-expert-plan.md`](fhsm-gui-expert-plan.md); stage 1 is built.
+[`fhsm-gui-expert-plan.md`](fhsm-gui-expert-plan.md); stages 1 and 2 are built.
 
 **Module.** *Read the module* calls `C_GetInfo`, then `C_GetSlotInfo` and
 `C_GetTokenInfo` for every slot, and shows every field: versions,
@@ -176,10 +176,47 @@ longer knows leaves the list. On the selected session: `C_Login` as
 user's in a public session) and `C_InitPIN` (the Security Officer, logged in
 there, sets the user PIN). `C_CloseAllSessions` acts on the slot chosen.
 
+**Objects.** The tab acts on the session selected in the Sessions tab, and
+says which. *C_FindObjects* searches with the template typed above it — none
+finds every object the session can see — and lists each object's handle,
+class, key type and label. Selecting one reads every attribute the standard
+names, each on its own: what the object has is shown decoded, what the module
+refuses is shown by its `CKR_*`, what the object does not have is left out and
+counted. *C_GetObjectSize* gives the module's answer for the selected object.
+Below, a second template is what *C_SetAttributeValue*, *C_CopyObject* and
+*C_CreateObject* send; *C_DestroyObject* needs none.
+
+A template is one attribute per line, `NAME = value`; the `CKA_` prefix may
+be left out, `#` starts a comment, and an attribute the standard does not
+name is written as its number (`0x80000001 = hex:01`). The value is read as
+the attribute's type wants it:
+
+| Attribute | Value |
+|---|---|
+| a `CK_BBOOL` (`CKA_TOKEN`, `CKA_SENSITIVE`...) | `true` or `false` (also `yes`/`no`, `1`/`0`) |
+| a `CK_ULONG` (`CKA_CLASS`, `CKA_KEY_TYPE`, `CKA_VALUE_LEN`...) | a name, `CKO_SECRET_KEY`, or a number, `32` or `0x20` |
+| text (`CKA_LABEL`, `CKA_APPLICATION`, `CKA_URL`...) | the text, or `"quoted"` with `\"`, `\\`, `\n`, `\xNN` |
+| a date (`CKA_START_DATE`, `CKA_END_DATE`) | `2026-12-14`, or nothing for an empty date |
+| `CKA_ALLOWED_MECHANISMS` | `CKM_AES_GCM, CKM_AES_KEY_WRAP`, brackets optional |
+| `CKA_EC_PARAMS` | a curve, `P-256` or `secp384r1`, or its OID |
+| `CKA_SUBJECT`, `CKA_ISSUER` | `/CN=name/O=organisation`, or the DER in hex |
+| anything else | hex: `a1b2c3`, `a1:b2:c3` |
+
+Any attribute also takes `hex:...` and `file:/path` (the file's bytes, up to
+1 MiB). The attribute pane writes values the same way, so a line of it can be
+pasted into a template. A mistake is refused before anything is sent, with its
+line number.
+
+A key's secret values — `CKA_VALUE`, the private exponent, the primes and the
+CRT coefficients — are read only when *Read secret values* is ticked, and
+then only if the module gives them: a key marked sensitive answers
+`CKR_ATTRIBUTE_SENSITIVE`, shown as such.
+
 What expert mode does not do on the module's behalf: interpret, retry, or
 refuse. It asks once before every call that changes the token — `C_SetPIN`,
-`C_InitPIN` — and before `C_CloseAllSessions`, naming the call; the module's
-answer, refusal included, is the result.
+`C_InitPIN`, `C_SetAttributeValue`, `C_CopyObject`, `C_CreateObject`,
+`C_DestroyObject` — and before `C_CloseAllSessions`, naming the call; the
+module's answer, refusal included, is the result.
 
 Two things a person meets, and which are the standard's, not the window's:
 
@@ -195,7 +232,8 @@ protected authentication path.
 
 The call log follows the same rule in every mode. Expert mode shows more of
 what a module answers — in its own panes, and on request — never more of what
-went in.
+went in. A template's attribute types are logged; its values, the labels and
+IDs among them, are not.
 
 ---
 

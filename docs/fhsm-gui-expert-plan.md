@@ -5,7 +5,7 @@ SPDX-License-Identifier: Apache-2.0
 
 # `fhsm-gui`, expert mode — plan
 
-Status: stage 1 built, 2026-12-14, on `gui-expert-mode`; stages 2 to 4 proposed.
+Status: stages 1 and 2 built, 2026-12-14, on `gui-expert-mode`; stages 3 and 4 proposed.
 
 ## What is being asked
 
@@ -38,12 +38,17 @@ Tabs, in the order a person meets them:
    `C_GetSessionInfo` for each (state, flags, device error); log in as user,
    SO or context-specific, log out, close one, close all. `C_SetPIN` (change
    one's own PIN) and `C_InitPIN` (the SO sets the user PIN).
-3. **Objects** — `C_FindObjects` with a template built from rows (attribute,
-   value); every attribute of the selected object, the standard ones by name;
+3. **Objects** — `C_FindObjects` with a template typed as text, one
+   `NAME = value` per line (built: rows of widgets were the first idea; text
+   can be copied, kept and pasted, and the attribute pane writes values the
+   same way); every attribute of the selected object, the standard ones by name;
    `C_SetAttributeValue`, `C_CopyObject` with a template, `C_CreateObject`,
    `C_DestroyObject`, `C_GetObjectSize`. Values in hex, with a decoding where
    one exists (boolean, CK_ULONG, class, key type, date, DER name). A sensitive
-   value is asked for like any other: the module's refusal is the answer.
+   value is asked for like any other: the module's refusal is the answer. A
+   key's secret values are asked for only when the person ticks *Read secret
+   values*: a window that shows a key not marked sensitive should not do so
+   by surprise.
 4. **Operations** — a mechanism, its parameters (IV, GCM nonce and AAD and tag
    length, PSS hash and salt, OAEP hash and label, ECDH public data, KDF), a
    key, and data from hex or a file; then digest, encrypt, decrypt, sign,
@@ -61,7 +66,11 @@ Tabs, in the order a person meets them:
    `pkiops_set_pin`, `pkiops_init_pin`. The three-way selector, the Module and
    Sessions tabs. Read-mostly; the only writes are the PINs.
 2. **Objects.** The generic attribute reader and writer, template search,
-   create, copy, object size.
+   create, copy, object size. *Built:* `tools/p11_template.{c,h}` (templates
+   as typed, values as shown, `tests/test_p11_template.c`, which needs no
+   module); `pkiops_find`, `pkiops_attr_read`, `pkiops_attr_read_all`,
+   `pkiops_attr_set`, `pkiops_create`, `pkiops_copy`, `pkiops_object_size`
+   (`tests/test_pkiops_objects_x.c`); the Objects tab.
 3. **Operations.** The mechanism-parameter builders, one family at a time,
    each with a test against FreeHSM's known answers.
 4. **Import and export.**

@@ -28,11 +28,15 @@ const char *p11_ckk_name(unsigned long key_type);
 const char *p11_cko_name(unsigned long object_class);
 const char *p11_cks_name(unsigned long session_state);
 const char *p11_cku_name(unsigned long user_type);
+const char *p11_ckc_name(unsigned long certificate_type);
 
 /* By name, for a template a person types: 0 and *out set, or -1. Exact,
  * with or without the prefix ("CKA_LABEL" or "LABEL"). */
 int p11_cka_parse(const char *name, unsigned long *out);
 int p11_ckm_parse(const char *name, unsigned long *out);
+/* Any constant a CK_ULONG attribute holds, by its full name: CKO_*, CKK_*,
+ * CKC_*, CKM_*. */
+int p11_const_parse(const char *name, unsigned long *out);
 
 /* For walking a table: the i-th entry, or NULL past the end. */
 const char *p11_ckm_at(size_t i, unsigned long *value);

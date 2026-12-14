@@ -23,6 +23,19 @@ project adheres to [Semantic Versioning](https://semver.org/).
   window and the call log, which now shows every standard mechanism by name;
   `tests/test_p11_names.c` checks it against the generated mechanism header.
   `tests/test_pkiops_expert.c`.
+* **`fhsm-gui` expert mode, stage 2: objects.** An **Objects** tab, on the
+  session selected in the Sessions tab: `C_FindObjects` with a template typed
+  as text, every standard attribute of an object read on its own and shown
+  decoded (class, key type, mechanism lists, dates, X.509 names, curves), a
+  refusal by its `CKR_*`; `C_GetObjectSize`, and, each asked once,
+  `C_SetAttributeValue`, `C_CopyObject`, `C_CreateObject` and
+  `C_DestroyObject`. A key's secret values are read only on request.
+  `tools/p11_template.{c,h}` reads templates and writes values in one syntax,
+  so that a value shown can be typed back (`tests/test_p11_template.c`);
+  `C_CreateObject`, `C_CopyObject`, `C_GetObjectSize` and
+  `C_SetAttributeValue` are optional to the loader. The call log names a
+  template's attribute types, never its values.
+  `tests/test_pkiops_objects_x.c`.
 * **The ANSI X9.63 KDFs in `CKM_ECDH1_DERIVE`** (PKCS#11 v3.2 §6.3.16):
   `CKD_SHA1_KDF`, `CKD_SHA224_KDF` to `CKD_SHA512_KDF` and `CKD_SHA3_224_KDF`
   to `CKD_SHA3_512_KDF`, with or without shared data, for
