@@ -394,6 +394,11 @@ tests/test_pkiops_objects_x: tests/test_pkiops_objects_x.c $(PKIOPS_SRC) $(OBJDI
 tests/test_pkiops_ops_x: tests/test_pkiops_ops_x.c $(PKIOPS_SRC) $(OBJDIR)/src/fhsm_composite.o $(REVOCATION_OBJ) $(LIB)
 	$(CC) $(CFLAGS) -Itools -o $@ $< tools/pkiops.c tools/p11_names.c tools/p11_template.c tools/p11_mech.c tools/cms_env.c $(OBJDIR)/src/fhsm_composite.o $(REVOCATION_OBJ) $(LDFLAGS) -ldl
 
+# Import of PKCS#12 files, certificates and public keys; export of
+# certificates and public keys (docs/fhsm-gui-expert-plan.md, stage 4).
+tests/test_pkiops_io_x: tests/test_pkiops_io_x.c $(PKIOPS_SRC) $(OBJDIR)/src/fhsm_composite.o $(REVOCATION_OBJ) $(LIB)
+	$(CC) $(CFLAGS) -Itools -o $@ $< tools/pkiops.c tools/p11_names.c tools/p11_template.c tools/p11_mech.c tools/cms_env.c $(OBJDIR)/src/fhsm_composite.o $(REVOCATION_OBJ) $(LDFLAGS) -ldl
+
 # Mechanism parameters as typed, field by field; no module.
 tests/test_p11_mech: tests/test_p11_mech.c tools/p11_mech.c tools/p11_mech.h tools/p11_template.c tools/p11_template.h tools/p11_names.c tools/p11_names.h
 	$(CC) $(CFLAGS) -Itools -o $@ $< tools/p11_mech.c tools/p11_template.c tools/p11_names.c $(LDFLAGS)
@@ -1658,6 +1663,7 @@ TEST_BINS = \
 	tests/test_pkiops_objects_x \
 	tests/test_p11_template \
 	tests/test_pkiops_ops_x \
+	tests/test_pkiops_io_x \
 	tests/test_p11_mech \
 	tests/test_secure_heap_shared
 
@@ -1993,6 +1999,8 @@ tests: $(TEST_BINS) tools/fhsm-token tools/fhsm-csr tools/fhsm-ca tools/fhsm-sig
 	$(TEST_LD) ./tests/test_p11_template tests/test_p11_template.c
 	FHSM_INTEGRITY_ALLOW_UNSIGNED=1 FHSM_TOKENS_DIR=$$(mktemp -d) OPENSSL_CONF=/dev/null \
 		$(TEST_LD) ./tests/test_pkiops_ops_x
+	FHSM_INTEGRITY_ALLOW_UNSIGNED=1 FHSM_TOKENS_DIR=$$(mktemp -d) OPENSSL_CONF=/dev/null \
+		$(TEST_LD) ./tests/test_pkiops_io_x
 	$(TEST_LD) ./tests/test_p11_mech
 # fhsm-crypt list and delete, as an operator would type them; the script
 # sets up its own token, as pki_tools_algs.sh does.

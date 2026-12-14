@@ -5,7 +5,7 @@ SPDX-License-Identifier: Apache-2.0
 
 # `fhsm-gui`, expert mode — plan
 
-Status: stages 1 to 3 built, 2026-12-14, on `gui-expert-mode`; stage 4 proposed.
+Status: stages 1 to 4 built, 2026-12-14, on `gui-expert-mode`.
 
 ## What is being asked
 
@@ -86,7 +86,15 @@ Tabs, in the order a person meets them:
    functions in the loader; `tests/test_pkiops_ops_x.c` against SHA-256,
    SP 800-38A CBC and CTR, GCM test case 4, RFC 4231 and RFC 3394; the
    Operations tab.
-4. **Import and export.**
+4. **Import and export.** *Built:* `pkiops_x_import_p12`, `_import_cert`,
+   `_import_pubkey` and `pkiops_x_export`. Keys go in as the standard's
+   attributes, so any module that takes keys through `C_CreateObject` takes
+   them; all the objects of a file or none. `tests/test_pkiops_io_x.c` makes
+   RSA, EC and Ed25519 keys and certificates with OpenSSL, imports them,
+   signs with them through the module and exports them again byte for byte.
+   The Import / export tab. Not done: a chain's other certificates in one go
+   (each is imported as a certificate), and a private key's export, which
+   the standard leaves to wrapping.
 
 Each stage ends with `make tests` and `make gui-smoke` green in CI and this
 document's stage marked done.

@@ -51,6 +51,16 @@ project adheres to [Semantic Versioning](https://semver.org/).
   with `dlsym` by `tests/test_p11_loader.c`; `tests/test_pkiops_ops_x.c`,
   against SHA-256, SP 800-38A, the GCM specification's test case 4, RFC 4231
   and RFC 3394. The call log gives byte counts, never the bytes.
+* **`fhsm-gui` expert mode, stage 4: import and export.** An **Import /
+  export** tab: a PKCS#12 file (its key pair and certificate under one label
+  and one `CKA_ID`, by default the SHA-1 of the public key), a certificate or
+  a public key, DER or PEM, in; a certificate or a public key, DER or PEM,
+  out. Keys go in as the standard's attributes -- RSA components, EC curve
+  and scalar, Ed25519, Ed448 and ML-DSA bytes -- through `C_CreateObject`,
+  all of a file's objects or none. `pkiops_x_import_p12`, `_import_cert`,
+  `_import_pubkey`, `pkiops_x_export`; `tests/test_pkiops_io_x.c` imports
+  RSA, EC and Ed25519 keys made with OpenSSL, signs with them through the
+  module, verifies with OpenSSL, and exports them byte for byte.
 * **The ANSI X9.63 KDFs in `CKM_ECDH1_DERIVE`** (PKCS#11 v3.2 §6.3.16):
   `CKD_SHA1_KDF`, `CKD_SHA224_KDF` to `CKD_SHA512_KDF` and `CKD_SHA3_224_KDF`
   to `CKD_SHA3_512_KDF`, with or without shared data, for

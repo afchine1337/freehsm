@@ -575,4 +575,43 @@ int pkiops_x_generate_pair(pkiops_handle session, struct p11_mech *m,
 /* 1 byte to 1 MiB. */
 int pkiops_x_random(pkiops_handle session, size_t n, uint8_t **out, struct p11_err *e);
 
+/* --- expert mode, stage 4: import and export ----------------------------------
+ *
+ * Keys go in as the standard's attributes -- RSA by its components, EC by its
+ * curve and scalar, Edwards and ML-DSA by their bytes -- with C_CreateObject.
+ * No password, key byte or certificate byte reaches the call log. */
+struct pkiops_import_opts {
+    const char *label;              /* CKA_LABEL; NULL or "" for none */
+    const uint8_t *id; size_t id_len;   /* CKA_ID; none: the SHA-1 of the public key */
+    int token;                      /* CKA_TOKEN */
+    int sensitive, extractable;     /* the private key's */
+};
+
+struct pkiops_import_result {
+    pkiops_handle priv, pub, cert;  /* 0: not in the file */
+    size_t others;                  /* the chain's certificates, not imported */
+    char what[48];                  /* "RSA 2048 bits", "EC prime256v1", "Ed25519" */
+    uint8_t id[64]; size_t id_len;  /* the CKA_ID the objects were given */
+};
+
+/* A PKCS#12 file, DER: its key, as a private and a public key object, and its
+ * certificate, under one label and one CKA_ID. All of them or none: an object
+ * the module refuses takes the ones before it away again. */
+int pkiops_x_import_p12(pkiops_handle session, const uint8_t *in, size_t len, const char *password,
+                        const struct pkiops_import_opts *o, struct pkiops_import_result *r,
+                        struct p11_err *e);
+/* A certificate, DER or PEM. */
+int pkiops_x_import_cert(pkiops_handle session, const uint8_t *in, size_t len,
+                         const struct pkiops_import_opts *o, pkiops_handle *cert, struct p11_err *e);
+/* A public key, a SubjectPublicKeyInfo, DER or PEM. `what` names it. */
+int pkiops_x_import_pubkey(pkiops_handle session, const uint8_t *in, size_t len,
+                           const struct pkiops_import_opts *o, pkiops_handle *pub,
+                           char *what, size_t what_cap, struct p11_err *e);
+/* A certificate's DER, or a public key's SubjectPublicKeyInfo built from its
+ * attributes (or its CKA_PUBLIC_KEY_INFO, which a private key may carry).
+ * `pem_label` is "CERTIFICATE" or "PUBLIC KEY". A secret key, or a private
+ * key without CKA_PUBLIC_KEY_INFO, is refused: those leave a module wrapped. */
+int pkiops_x_export(pkiops_handle session, pkiops_handle object, uint8_t **out, size_t *len,
+                    const char **pem_label, struct p11_err *e);
+
 #endif /* FHSM_TOOLS_PKIOPS_H */

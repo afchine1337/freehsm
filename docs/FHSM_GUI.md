@@ -153,7 +153,7 @@ The CA set on the CA tab is not remembered between runs.
 ## Expert mode
 
 The plan and its stages are in
-[`fhsm-gui-expert-plan.md`](fhsm-gui-expert-plan.md); stages 1 to 3 are built.
+[`fhsm-gui-expert-plan.md`](fhsm-gui-expert-plan.md); its four stages are built.
 
 **Module.** *Read the module* calls `C_GetInfo`, then `C_GetSlotInfo` and
 `C_GetTokenInfo` for every slot, and shows every field: versions,
@@ -269,6 +269,31 @@ the module gives — with the parameter as it was sent, by lengths and
 constants; *Save output...* writes the bytes to a file. A verification says
 *valid*, or the module's `CKR_SIGNATURE_INVALID`. The call log gives byte
 counts, never the bytes.
+
+**Import / export.** On the same session, import:
+
+- **a PKCS#12 file** — its key as a private and a public key object, and
+  its certificate, under one label and one `CKA_ID`; the password is asked
+  in the tab and never shown or logged;
+- **a certificate**, DER or PEM;
+- **a public key**, a SubjectPublicKeyInfo, DER or PEM.
+
+Keys go in as the standard writes them — RSA by its eight components, EC by
+`CKA_EC_PARAMS` and its scalar, Ed25519 and Ed448 by their RFC 8032 bytes,
+ML-DSA by its bytes and `CKA_PARAMETER_SET` — through `C_CreateObject`. An
+empty *ID* gives the objects the SHA-1 of the public key, the usual
+Subject Key Identifier, so a key and its certificate find each other.
+*On the token*, *Sensitive* (ticked) and *Extractable* (not ticked) set
+`CKA_TOKEN` and the private key's `CKA_SENSITIVE` and `CKA_EXTRACTABLE`.
+All the objects or none: when the module refuses one, those made before it
+are destroyed again. A file's other certificates, of the chain, are counted
+and not imported.
+
+Export writes a certificate (its `CKA_VALUE`) or a public key (a
+SubjectPublicKeyInfo built from its attributes, or a private key's
+`CKA_PUBLIC_KEY_INFO` when the module keeps one), DER or PEM. A private or
+a secret key is not exported: it leaves a module wrapped, with the
+Operations tab's *Wrap a key*.
 
 What expert mode does not do on the module's behalf: interpret, retry, or
 refuse. It asks once before every call that changes the token — `C_SetPIN`,

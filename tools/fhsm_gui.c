@@ -51,6 +51,9 @@
  *  decrypt, sign, verify, single-part or in parts, sign and verify with
  *  recovery, wrap, unwrap, derive, generate a key or a key pair from
  *  templates, random bytes. What comes out is shown in hex and can be saved.
+ *  Stage 4, the Import / export tab: a PKCS#12 file (its key pair and its
+ *  certificate under one label and one CKA_ID), a certificate, a public key;
+ *  a certificate or a public key out, DER or PEM.
  *
  *  Everything it does goes through tools/pkiops, the same operations the
  *  command-line tools call, so the window adds no second way of talking to
@@ -170,6 +173,11 @@ static struct {
     GtkWidget *x_op_tmpl2, *x_op_chunk, *x_op_rand, *x_op_result;
     GtkWidget *x_op_lbl[10], *x_op_fld[10];
     uint8_t *x_op_out; size_t x_op_out_len;     /* the last output, wiped when replaced */
+    /* Expert mode, stage 4: the Import / export tab. */
+    GtkWidget *page_x_io, *x_io_box, *x_io_session, *x_io_kind, *x_io_file, *x_io_pass;
+    GtkWidget *x_io_pass_lbl, *x_io_label, *x_io_id, *x_io_token, *x_io_sens, *x_io_extr;
+    GtkWidget *x_io_obj, *x_io_pem, *x_io_result;
+    char *x_io_path;
 
     int loaded, logged_in, busy;
     int closing;                    /* the widgets are going: touch none */
@@ -291,6 +299,7 @@ static void update_sensitivity(void) {
     gtk_widget_set_sensitive(A.x_sess_box,    !A.busy && A.loaded);
     gtk_widget_set_sensitive(A.x_obj_box,     !A.busy && A.loaded);
     gtk_widget_set_sensitive(A.x_op_box,      !A.busy && A.loaded);
+    gtk_widget_set_sensitive(A.x_io_box,      !A.busy && A.loaded);
 }
 
 static void clear_list(GtkWidget *box) {
@@ -318,7 +327,7 @@ enum job_kind { J_LOAD, J_UNLOAD, J_SLOTS, J_LOGIN, J_KEYS, J_KEYGEN, J_LOGOUT,
                 J_X_MODULE, J_X_MECHS, J_X_REFRESH, J_X_OPEN, J_X_LOGIN, J_X_LOGOUT,
                 J_X_CLOSE, J_X_CLOSE_ALL, J_X_SET_PIN, J_X_INIT_PIN,
                 J_X_FIND, J_X_ATTRS, J_X_SIZE, J_X_SET_ATTR, J_X_COPY, J_X_CREATE,
-                J_X_DESTROY, J_X_OP };
+                J_X_DESTROY, J_X_OP, J_X_IMPORT, J_X_EXPORT };
 
 struct job {
     enum job_kind kind;
@@ -384,6 +393,13 @@ struct job {
     size_t chunk, rand_len;
     uint8_t *xout; size_t xout_len; /* what came out: wiped when freed */
     pkiops_handle new2;             /* the private key of a pair */
+    /* expert mode, stage 4: the file is in_path or out_path, the password
+     * `pin`, the label `label`, the object exported `object` */
+    int x_io;                       /* XI_P12, XI_CERT, XI_PUB */
+    uint8_t *xid; size_t xid_len;   /* CKA_ID typed; none: the key's SHA-1 */
+    int x_token, x_sens, x_extr;
+    struct pkiops_import_result xres;
+    const char *pem_label;
 };
 
 static void job_free(gpointer p) {
@@ -406,6 +422,7 @@ static void job_free(gpointer p) {
     if (j->data) { OPENSSL_cleanse(j->data, j->data_len); free(j->data); }
     if (j->sig)  { OPENSSL_cleanse(j->sig, j->sig_len); free(j->sig); }
     if (j->xout) { OPENSSL_cleanse(j->xout, j->xout_len); free(j->xout); }
+    free(j->xid);
     g_free(j->label);
     g_free(j->subject);
     g_free(j->san);
@@ -1113,6 +1130,56 @@ static void x_run_op(struct job *j) {
     }
 }
 
+/* --- expert mode, stage 4: import and export ------------------------------ */
+
+enum { XI_P12, XI_CERT, XI_PUB };
+
+#define X_IO_MAX (1024 * 1024)      /* a file to import: at most 1 MiB */
+
+static void x_run_import(struct job *j) {
+    gchar *buf = NULL;
+    gsize len = 0;
+    GError *ge = NULL;
+    if (!g_file_get_contents(j->in_path, &buf, &len, &ge)) {
+        j->rc = err_set(&j->e, 1, "cannot read %s: %s\n", j->in_path, ge->message);
+        g_error_free(ge);
+        return;
+    }
+    if (len > X_IO_MAX) {
+        j->rc = err_set(&j->e, 1, "%s is larger than 1 MiB: not a key or a certificate\n", j->in_path);
+    } else {
+        struct pkiops_import_opts o = {
+            .label = j->label, .id = j->xid, .id_len = j->xid_len,
+            .token = j->x_token, .sensitive = j->x_sens, .extractable = j->x_extr };
+        /* The password as a string, for OpenSSL; wiped with the job's copy. */
+        char *pass = g_malloc0(j->pin_len + 1);
+        if (j->pin_len) memcpy(pass, j->pin, j->pin_len);
+        switch (j->x_io) {
+        case XI_P12:
+            j->rc = pkiops_x_import_p12(j->target, (const uint8_t *)buf, len, pass, &o, &j->xres, &j->e);
+            break;
+        case XI_CERT:
+            j->rc = pkiops_x_import_cert(j->target, (const uint8_t *)buf, len, &o, &j->xres.cert, &j->e);
+            break;
+        default:
+            j->rc = pkiops_x_import_pubkey(j->target, (const uint8_t *)buf, len, &o, &j->xres.pub,
+                                           j->xres.what, sizeof j->xres.what, &j->e);
+            break;
+        }
+        OPENSSL_cleanse(pass, j->pin_len + 1);
+        g_free(pass);
+    }
+    /* A PKCS#12 file holds a private key, protected or not. */
+    OPENSSL_cleanse(buf, len);
+    g_free(buf);
+}
+
+static void x_run_export(struct job *j) {
+    j->rc = pkiops_x_export(j->target, j->object, &j->xout, &j->xout_len, &j->pem_label, &j->e);
+    if (!j->rc)
+        j->rc = write_out(j->out_path, j->xout, j->xout_len, j->pem, j->pem_label, &j->e);
+}
+
 static void run_job(GTask *task, gpointer src, gpointer data, GCancellable *c) {
     (void)task; (void)src; (void)c;
     struct job *j = data;
@@ -1326,6 +1393,12 @@ static void run_job(GTask *task, gpointer src, gpointer data, GCancellable *c) {
         break;
     case J_X_OP:
         x_run_op(j);
+        break;
+    case J_X_IMPORT:
+        x_run_import(j);
+        break;
+    case J_X_EXPORT:
+        x_run_export(j);
         break;
     }
 }
@@ -1592,6 +1665,7 @@ static void x_op_clear_out(void);
 static void clear_x(void) {
     x_op_clear_out();
     if (A.x_op_result) gtk_label_set_text(GTK_LABEL(A.x_op_result), "");
+    if (A.x_io_result) gtk_label_set_text(GTK_LABEL(A.x_io_result), "");
     A.n_x_sess = 0;
     A.x_quiet = 1;
     clear_list(A.x_sess_list);
@@ -1805,6 +1879,41 @@ static void x_op_done(struct job *j) {
     }
     gtk_label_set_text(GTK_LABEL(A.x_op_result), g->str);
     OPENSSL_cleanse(g->str, g->len);
+    g_string_free(g, TRUE);
+}
+
+/* --- expert mode, stage 4: import and export, on the main thread -------- */
+
+static void x_io_done(struct job *j) {
+    GString *g = g_string_new(NULL);
+    if (j->rc) {
+        g_string_append(g, j->e.msg);
+        status_err(j->kind == J_X_IMPORT ? "Import" : "Export", &j->e);
+    } else if (j->kind == J_X_EXPORT) {
+        g_string_append_printf(g, "Object %lu: %s, %zu bytes of DER, written to %s%s.\n",
+                               (unsigned long)j->object,
+                               !strcmp(j->pem_label, "CERTIFICATE") ? "a certificate" : "a public key",
+                               j->xout_len, j->out_path, j->pem ? " as PEM" : "");
+        status("Exported.");
+    } else {
+        const struct pkiops_import_result *r = &j->xres;
+        if (r->what[0]) g_string_append_printf(g, "The key: %s.\n", r->what);
+        if (r->priv) g_string_append_printf(g, "Private key: object %lu.\n", (unsigned long)r->priv);
+        if (r->pub)  g_string_append_printf(g, "Public key: object %lu.\n", (unsigned long)r->pub);
+        if (r->cert) g_string_append_printf(g, "Certificate: object %lu.\n", (unsigned long)r->cert);
+        if (r->id_len) {
+            g_string_append(g, "CKA_ID: ");
+            for (size_t i = 0; i < r->id_len; i++) g_string_append_printf(g, "%02x", r->id[i]);
+            g_string_append(g, j->xid_len ? " (typed)\n" : " (the SHA-1 of the public key)\n");
+        }
+        if (r->others)
+            g_string_append_printf(g, "The file holds %zu more certificate%s, of the chain: not "
+                                   "imported. Import each one as a certificate.\n",
+                                   r->others, r->others == 1 ? "" : "s");
+        g_string_append(g, "The Objects tab shows them after a search.\n");
+        status("Imported.");
+    }
+    gtk_label_set_text(GTK_LABEL(A.x_io_result), g->str);
     g_string_free(g, TRUE);
 }
 
@@ -2122,6 +2231,9 @@ static void job_done(GObject *src, GAsyncResult *res, gpointer ud) {
         break;
     case J_X_OP:
         x_op_done(j);
+        break;
+    case J_X_IMPORT: case J_X_EXPORT:
+        x_io_done(j);
         break;
     }
     if (j->kind == J_CRL) refresh_crl_status();
@@ -3119,6 +3231,7 @@ static void x_session_label(void) {
     else snprintf(t, sizeof t, "On session %lu, selected in the Sessions tab.", (unsigned long)s);
     gtk_label_set_text(GTK_LABEL(A.x_obj_session), t);
     if (A.x_op_session) gtk_label_set_text(GTK_LABEL(A.x_op_session), t);
+    if (A.x_io_session) gtk_label_set_text(GTK_LABEL(A.x_io_session), t);
 }
 
 static void on_x_sess_selected(GtkListBox *box, GtkListBoxRow *row, gpointer ud) {
@@ -3448,6 +3561,86 @@ static void on_x_op_save(GtkButton *b, gpointer ud) {
     g_object_unref(d);
 }
 
+/* --- expert mode, stage 4: import and export, actions -------------------- */
+
+static void on_x_io_kind(GObject *o, GParamSpec *ps, gpointer ud) {
+    (void)o; (void)ps; (void)ud;
+    int p12 = gtk_drop_down_get_selected(GTK_DROP_DOWN(A.x_io_kind)) == XI_P12;
+    gtk_widget_set_visible(A.x_io_pass_lbl, p12);
+    gtk_widget_set_visible(A.x_io_pass, p12);
+    gtk_widget_set_visible(A.x_io_sens, p12);
+    gtk_widget_set_visible(A.x_io_extr, p12);
+}
+
+static void on_x_import(GtkButton *b, gpointer ud) {
+    (void)b; (void)ud;
+    if (A.busy || !A.loaded) return;
+    pkiops_handle s;
+    if (x_selected(&s)) { status("Select a session in the Sessions tab first."); return; }
+    if (!A.x_io_path) { status("Choose the file to import first."); return; }
+    int kind = (int)gtk_drop_down_get_selected(GTK_DROP_DOWN(A.x_io_kind));
+    struct job *j = g_new0(struct job, 1);
+    j->kind = J_X_IMPORT;
+    j->target = s;
+    j->x_io = kind;
+    j->in_path = g_strdup(A.x_io_path);
+    const char *id_text = gtk_editable_get_text(GTK_EDITABLE(A.x_io_id));
+    if (id_text && *id_text) {
+        char err[300];
+        if (p11_bytes_parse(id_text, &j->xid, &j->xid_len, err, sizeof err)) {
+            char msg[400];
+            snprintf(msg, sizeof msg, "CKA_ID: %s", err);
+            status(msg);
+            job_free(j);
+            return;
+        }
+    }
+    const char *label = gtk_editable_get_text(GTK_EDITABLE(A.x_io_label));
+    j->label = g_strdup(label ? label : "");
+    j->x_token = gtk_check_button_get_active(GTK_CHECK_BUTTON(A.x_io_token));
+    j->x_sens = gtk_check_button_get_active(GTK_CHECK_BUTTON(A.x_io_sens));
+    j->x_extr = gtk_check_button_get_active(GTK_CHECK_BUTTON(A.x_io_extr));
+    if (kind == XI_P12) j->pin = x_take_pin(A.x_io_pass, &j->pin_len);
+    static const char *const what[3] = {
+        "C_CreateObject, three times: a private key, a public key, a certificate?",
+        "C_CreateObject: a certificate?", "C_CreateObject: a public key?" };
+    char det[300];
+    snprintf(det, sizeof det, "%s, under the label \"%s\". %s",
+             j->x_token ? "On the token" : "For as long as the session lasts (CKA_TOKEN false)",
+             j->label, kind == XI_P12 && !j->x_sens
+             ? "The private key not sensitive: its values can be read back." : "");
+    x_confirm(j, what[kind < 0 || kind > 2 ? 0 : kind], det, "Import");
+}
+
+static void on_x_export_picked(GObject *src, GAsyncResult *res, gpointer data) {
+    struct job *j = data;
+    GFile *f = gtk_file_dialog_save_finish(GTK_FILE_DIALOG(src), res, NULL);
+    char *path = f ? g_file_get_path(f) : NULL;
+    if (f) g_object_unref(f);
+    if (!path || A.closing || A.busy || !A.loaded) { g_free(path); job_free(j); return; }
+    j->out_path = path;
+    status("Exporting...");
+    start(j);
+}
+
+static void on_x_export(GtkButton *b, gpointer ud) {
+    (void)b; (void)ud;
+    if (A.busy || !A.loaded) return;
+    pkiops_handle s, o;
+    if (x_selected(&s)) { status("Select a session in the Sessions tab first."); return; }
+    if (x_handle_of(A.x_io_obj, "The object to export", &o)) return;
+    struct job *j = g_new0(struct job, 1);
+    j->kind = J_X_EXPORT;
+    j->target = s;
+    j->object = o;
+    j->pem = gtk_check_button_get_active(GTK_CHECK_BUTTON(A.x_io_pem));
+    GtkFileDialog *d = gtk_file_dialog_new();
+    gtk_file_dialog_set_title(d, "Export to");
+    gtk_file_dialog_set_initial_name(d, j->pem ? "exported.pem" : "exported.der");
+    gtk_file_dialog_save(d, GTK_WINDOW(A.win), NULL, on_x_export_picked, j);
+    g_object_unref(d);
+}
+
 /* --- operator mode ------------------------------------------------------- */
 
 /* Exploration, operator, expert: the selector at the top. Expert mode keeps
@@ -3466,6 +3659,7 @@ static void on_mode(GObject *o, GParamSpec *ps, gpointer ud) {
     gtk_widget_set_visible(A.page_x_sessions, ex);
     gtk_widget_set_visible(A.page_x_objects, ex);
     gtk_widget_set_visible(A.page_x_ops, ex);
+    gtk_widget_set_visible(A.page_x_io, ex);
     gtk_window_set_title(GTK_WINDOW(A.win), op ? "fhsm-gui \xe2\x80\x94 operator"
                                           : ex ? "fhsm-gui \xe2\x80\x94 expert"
                                                : "fhsm-gui \xe2\x80\x94 exploration");
@@ -3473,7 +3667,8 @@ static void on_mode(GObject *o, GParamSpec *ps, gpointer ud) {
     status(op ? "Operator mode: guided steps for one CA, and refusals where the "
                 "command line trusts its user. The command-line tools are unchanged."
          : ex ? "Expert mode: the module's own answers, call by call, in the Module, "
-                "Sessions, Objects and Operations tabs. Nothing is refused on the module's behalf."
+                "Sessions, Objects, Operations and Import / export tabs. Nothing is refused "
+                "on the module's behalf."
               : "Exploration mode: every operation, with the command line's defaults "
                 "and none of operator mode's refusals.");
 }
@@ -4492,6 +4687,77 @@ static GtkWidget *x_ops_tab(void) {
     return scrolled_page(page);
 }
 
+/* Expert mode, stage 4: import and export. */
+static GtkWidget *x_io_tab(void) {
+    GtkWidget *page = op_page();
+    A.x_io_box = page;
+    A.x_io_session = note_label("No session: select one in the Sessions tab.");
+    gtk_box_append(GTK_BOX(page), A.x_io_session);
+
+    gtk_box_append(GTK_BOX(page), heading("Import"));
+    GtkWidget *g = form();
+    const char *const kinds[] = { "A PKCS#12 file: a key pair and its certificate",
+                                  "A certificate, DER or PEM", "A public key, DER or PEM", NULL };
+    A.x_io_kind = gtk_drop_down_new_from_strings(kinds);
+    g_signal_connect(A.x_io_kind, "notify::selected", G_CALLBACK(on_x_io_kind), NULL);
+    form_row(g, 0, "What", A.x_io_kind);
+    A.x_io_file = file_button("The file to import", &A.x_io_path);
+    form_row(g, 1, "File", A.x_io_file);
+    A.x_io_pass = gtk_password_entry_new();
+    gtk_password_entry_set_show_peek_icon(GTK_PASSWORD_ENTRY(A.x_io_pass), TRUE);
+    gtk_widget_set_hexpand(A.x_io_pass, TRUE);
+    A.x_io_pass_lbl = gtk_label_new("Password");
+    gtk_label_set_xalign(GTK_LABEL(A.x_io_pass_lbl), 1.0f);
+    gtk_grid_attach(GTK_GRID(g), A.x_io_pass_lbl, 0, 2, 1, 1);
+    gtk_grid_attach(GTK_GRID(g), A.x_io_pass, 1, 2, 1, 1);
+    A.x_io_label = entry_with("CKA_LABEL, the same on every object imported");
+    form_row(g, 3, "Label", A.x_io_label);
+    A.x_io_id = entry_with("CKA_ID in hex; empty: the SHA-1 of the public key");
+    form_row(g, 4, "ID", A.x_io_id);
+    GtkWidget *checks = gtk_box_new(GTK_ORIENTATION_HORIZONTAL, 12);
+    A.x_io_token = gtk_check_button_new_with_label("On the token");
+    gtk_check_button_set_active(GTK_CHECK_BUTTON(A.x_io_token), TRUE);
+    gtk_widget_set_tooltip_text(A.x_io_token, "CKA_TOKEN. Unticked: the objects last as long as the session.");
+    A.x_io_sens = gtk_check_button_new_with_label("Sensitive");
+    gtk_check_button_set_active(GTK_CHECK_BUTTON(A.x_io_sens), TRUE);
+    gtk_widget_set_tooltip_text(A.x_io_sens, "The private key's CKA_SENSITIVE: its values cannot be read back.");
+    A.x_io_extr = gtk_check_button_new_with_label("Extractable");
+    gtk_widget_set_tooltip_text(A.x_io_extr, "The private key's CKA_EXTRACTABLE: it can be wrapped.");
+    gtk_box_append(GTK_BOX(checks), A.x_io_token);
+    gtk_box_append(GTK_BOX(checks), A.x_io_sens);
+    gtk_box_append(GTK_BOX(checks), A.x_io_extr);
+    form_row(g, 5, "", checks);
+    gtk_box_append(GTK_BOX(page), g);
+    GtkWidget *row = gtk_box_new(GTK_ORIENTATION_HORIZONTAL, 6);
+    gtk_box_append(GTK_BOX(row), button_to("Import", G_CALLBACK(on_x_import), NULL));
+    gtk_box_append(GTK_BOX(page), row);
+    gtk_box_append(GTK_BOX(page), note_label(
+        "Keys go in as the standard writes them: RSA by its components, EC by its curve and "
+        "scalar, Ed25519, Ed448 and ML-DSA by their bytes. All the objects or none: when the "
+        "module refuses one, those made before it are destroyed again. The password and the "
+        "key never reach the call log."));
+
+    gtk_box_append(GTK_BOX(page), heading("Export"));
+    GtkWidget *g2 = form();
+    form_row(g2, 0, "Object", x_key_field(&A.x_io_obj));
+    A.x_io_pem = gtk_check_button_new_with_label("Write PEM (otherwise DER)");
+    gtk_check_button_set_active(GTK_CHECK_BUTTON(A.x_io_pem), TRUE);
+    form_row(g2, 1, "", A.x_io_pem);
+    gtk_box_append(GTK_BOX(page), g2);
+    GtkWidget *row2 = gtk_box_new(GTK_ORIENTATION_HORIZONTAL, 6);
+    gtk_box_append(GTK_BOX(row2), button_to("Export\xe2\x80\xa6", G_CALLBACK(on_x_export), NULL));
+    gtk_box_append(GTK_BOX(page), row2);
+    gtk_box_append(GTK_BOX(page), note_label(
+        "A certificate, as its CKA_VALUE; a public key, as a SubjectPublicKeyInfo built from "
+        "its attributes. A private or a secret key leaves a module wrapped: the Operations "
+        "tab's Wrap a key."));
+
+    gtk_box_append(GTK_BOX(page), heading("What the module answered"));
+    gtk_box_append(GTK_BOX(page), scrolled(x_text(&A.x_io_result), 120));
+    on_x_io_kind(NULL, NULL, NULL);
+    return scrolled_page(page);
+}
+
 /* Stage 5, operator mode: the CA every other step works for. */
 static GtkWidget *op_ca_tab(void) {
     GtkWidget *page = op_page();
@@ -4743,6 +5009,8 @@ static void activate(GtkApplication *app, gpointer ud) {
     gtk_notebook_append_page(GTK_NOTEBOOK(tabs), A.page_x_objects, gtk_label_new("Objects"));
     A.page_x_ops = x_ops_tab();
     gtk_notebook_append_page(GTK_NOTEBOOK(tabs), A.page_x_ops, gtk_label_new("Operations"));
+    A.page_x_io = x_io_tab();
+    gtk_notebook_append_page(GTK_NOTEBOOK(tabs), A.page_x_io, gtk_label_new("Import / export"));
     gtk_notebook_append_page(GTK_NOTEBOOK(tabs), token_page, gtk_label_new("Token"));
     A.page_certs = cert_tab();       /* first: it creates the key list the others share */
     gtk_notebook_append_page(GTK_NOTEBOOK(tabs), A.page_certs, gtk_label_new("Certificates"));
@@ -4765,6 +5033,7 @@ static void activate(GtkApplication *app, gpointer ud) {
     gtk_widget_set_visible(A.page_x_sessions, FALSE);
     gtk_widget_set_visible(A.page_x_objects, FALSE);
     gtk_widget_set_visible(A.page_x_ops, FALSE);
+    gtk_widget_set_visible(A.page_x_io, FALSE);
     g_signal_connect(mode_switch, "notify::selected", G_CALLBACK(on_mode), NULL);
     gtk_paned_set_start_child(GTK_PANED(paned), tabs);
 

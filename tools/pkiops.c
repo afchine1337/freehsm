@@ -3408,3 +3408,533 @@ int pkiops_x_random(pkiops_handle session, size_t n, uint8_t **out, struct p11_e
     *out = buf;
     return 0;
 }
+
+/* --- expert mode, stage 4: import and export (docs/fhsm-gui-expert-plan.md) --
+ *
+ * A key is imported as the standard writes it -- PKCS#11 v3.2 §6 -- not in a
+ * module's own form: an RSA key by its eight components, an EC key by
+ * CKA_EC_PARAMS and its scalar, an Edwards key by its RFC 8032 bytes, an
+ * ML-DSA key by its FIPS 204 encoding and CKA_PARAMETER_SET. Any module that
+ * takes C_CreateObject for keys takes these. */
+#include <openssl/objects.h>
+#include <openssl/pkcs12.h>
+
+#define XI_CKA_PRIVATE          0x00000002UL
+#define XI_CKA_CERTIFICATE_TYPE 0x00000080UL
+#define XI_CKA_ISSUER           0x00000081UL
+#define XI_CKA_SERIAL_NUMBER    0x00000082UL
+#define XI_CKA_SUBJECT          0x00000101UL
+#define XI_CKA_ID               0x00000102UL
+#define XI_CKA_SENSITIVE        0x00000103UL
+#define XI_CKA_ENCRYPT          0x00000104UL
+#define XI_CKA_DECRYPT          0x00000105UL
+#define XI_CKA_SIGN             0x00000108UL
+#define XI_CKA_VERIFY           0x0000010AUL
+#define XI_CKA_DERIVE           0x0000010CUL
+#define XI_CKA_PUBLIC_KEY_INFO  0x00000129UL
+#define XI_CKA_EXTRACTABLE      0x00000162UL
+#define XI_CKC_X_509            0x00000000UL
+
+static const uint8_t XI_OID_ED25519[] = { 0x06, 0x03, 0x2B, 0x65, 0x70 };
+static const uint8_t XI_OID_ED448[]   = { 0x06, 0x03, 0x2B, 0x65, 0x71 };
+
+/* One key, as the standard's attributes. Every buffer is malloc'd; the
+ * private ones are wiped when freed. */
+struct xi_key {
+    CK_ULONG ckk;
+    char what[48];
+    uint8_t *params; size_t params_len;     /* CKA_EC_PARAMS */
+    uint8_t *point; size_t point_len;       /* CKA_EC_POINT, a DER OCTET STRING */
+    uint8_t *pubval; size_t pubval_len;     /* ML-DSA: the public CKA_VALUE */
+    CK_ULONG pset;                          /* ML-DSA: CKA_PARAMETER_SET */
+    uint8_t *rsa[8]; size_t rsa_len[8];     /* n, e, then d p q dp dq qinv */
+    uint8_t *priv; size_t priv_len;         /* EC scalar, Edwards or ML-DSA bytes */
+    uint8_t ski[20];                        /* the SHA-1 of the public key */
+};
+
+static void xi_key_free(struct xi_key *k) {
+    free(k->params); free(k->point); free(k->pubval);
+    for (int i = 0; i < 8; i++) {
+        if (k->rsa[i]) { OPENSSL_cleanse(k->rsa[i], k->rsa_len[i]); free(k->rsa[i]); }
+    }
+    if (k->priv) { OPENSSL_cleanse(k->priv, k->priv_len); free(k->priv); }
+    memset(k, 0, sizeof *k);
+}
+
+static uint8_t *xi_dup(const void *p, size_t n) {
+    uint8_t *b = malloc(n ? n : 1);
+    if (b && n) memcpy(b, p, n);
+    return b;
+}
+
+/* A DER OCTET STRING around `p`: CKA_EC_POINT as the standard writes it. */
+static uint8_t *xi_octets(const uint8_t *p, size_t n, size_t *out_len) {
+    ASN1_OCTET_STRING *o = ASN1_OCTET_STRING_new();
+    uint8_t *der = NULL, *b = NULL;
+    int l = 0;
+    if (o && ASN1_OCTET_STRING_set(o, p, (int)n) == 1) l = i2d_ASN1_OCTET_STRING(o, &der);
+    if (l > 0) { b = xi_dup(der, (size_t)l); *out_len = (size_t)l; }
+    OPENSSL_free(der);
+    ASN1_OCTET_STRING_free(o);
+    return b;
+}
+
+static int xi_bn(const EVP_PKEY *k, const char *name, uint8_t **out, size_t *len, size_t pad) {
+    BIGNUM *bn = NULL;
+    if (EVP_PKEY_get_bn_param(k, name, &bn) != 1 || !bn) return 0;
+    size_t n = pad ? pad : (size_t)BN_num_bytes(bn);
+    uint8_t *b = malloc(n ? n : 1);
+    int ok = b && (pad ? BN_bn2binpad(bn, b, (int)n) == (int)n : BN_bn2bin(bn, b) == (int)n);
+    BN_clear_free(bn);
+    if (!ok) { free(b); return 0; }
+    *out = b; *len = n;
+    return 1;
+}
+
+static int xi_raw(const EVP_PKEY *k, int priv, uint8_t **out, size_t *len) {
+    size_t n = 0;
+    int ok = priv ? EVP_PKEY_get_raw_private_key(k, NULL, &n) : EVP_PKEY_get_raw_public_key(k, NULL, &n);
+    if (ok != 1 || n == 0) return 0;
+    uint8_t *b = malloc(n);
+    if (!b) return 0;
+    ok = priv ? EVP_PKEY_get_raw_private_key(k, b, &n) : EVP_PKEY_get_raw_public_key(k, b, &n);
+    if (ok != 1) { OPENSSL_cleanse(b, n); free(b); return 0; }
+    *out = b; *len = n;
+    return 1;
+}
+
+/* The key's attributes; its private ones with `with_priv`. */
+static int xi_key_of(EVP_PKEY *k, int with_priv, struct xi_key *x, struct p11_err *e) {
+    memset(x, 0, sizeof *x);
+    if (!ski_of(k, x->ski)) return p11_fail(e, 1, "the key's public half does not encode\n");
+    if (EVP_PKEY_is_a(k, "RSA")) {
+        static const char *const nm[8] = {
+            OSSL_PKEY_PARAM_RSA_N, OSSL_PKEY_PARAM_RSA_E, OSSL_PKEY_PARAM_RSA_D,
+            OSSL_PKEY_PARAM_RSA_FACTOR1, OSSL_PKEY_PARAM_RSA_FACTOR2,
+            OSSL_PKEY_PARAM_RSA_EXPONENT1, OSSL_PKEY_PARAM_RSA_EXPONENT2,
+            OSSL_PKEY_PARAM_RSA_COEFFICIENT1 };
+        x->ckk = CKK_RSA_;
+        snprintf(x->what, sizeof x->what, "RSA %d bits", EVP_PKEY_get_bits(k));
+        for (int i = 0; i < (with_priv ? 8 : 2); i++) {
+            /* d is needed; the five CRT values the module can derive. */
+            if (!xi_bn(k, nm[i], &x->rsa[i], &x->rsa_len[i], 0) && i < 3) {
+                xi_key_free(x);
+                return p11_fail(e, 1, "the RSA key has no %s\n", nm[i]);
+            }
+        }
+        return 0;
+    }
+    if (EVP_PKEY_is_a(k, "EC")) {
+        char group[80] = "";
+        if (EVP_PKEY_get_utf8_string_param(k, OSSL_PKEY_PARAM_GROUP_NAME, group, sizeof group, NULL) != 1)
+            return p11_fail(e, 1, "the EC key names no curve: an explicit curve is not imported\n");
+        int nid = OBJ_txt2nid(group);
+        if (nid == NID_undef) nid = EC_curve_nist2nid(group);
+        ASN1_OBJECT *obj = nid == NID_undef ? NULL : OBJ_nid2obj(nid);
+        uint8_t *der = NULL;
+        int l = obj ? i2d_ASN1_OBJECT(obj, &der) : 0;
+        if (l <= 0) return p11_fail(e, 1, "the curve %s has no object identifier here\n", group);
+        x->params = xi_dup(der, (size_t)l);
+        x->params_len = (size_t)l;
+        OPENSSL_free(der);
+        x->ckk = CKK_EC_;
+        snprintf(x->what, sizeof x->what, "EC %s", group);
+        uint8_t pt[200]; size_t pl = 0;
+        EVP_PKEY_set_utf8_string_param(k, OSSL_PKEY_PARAM_EC_POINT_CONVERSION_FORMAT,
+                                       OSSL_PKEY_EC_POINT_CONVERSION_FORMAT_UNCOMPRESSED);
+        if (!x->params
+            || EVP_PKEY_get_octet_string_param(k, OSSL_PKEY_PARAM_PUB_KEY, pt, sizeof pt, &pl) != 1
+            || !(x->point = xi_octets(pt, pl, &x->point_len))) {
+            xi_key_free(x);
+            return p11_fail(e, 1, "the EC public point does not encode\n");
+        }
+        if (with_priv && !xi_bn(k, OSSL_PKEY_PARAM_PRIV_KEY, &x->priv, &x->priv_len,
+                                (size_t)(EVP_PKEY_get_bits(k) + 7) / 8)) {
+            xi_key_free(x);
+            return p11_fail(e, 1, "the EC key has no private scalar\n");
+        }
+        return 0;
+    }
+    int ed25519 = EVP_PKEY_is_a(k, "ED25519"), ed448 = EVP_PKEY_is_a(k, "ED448");
+    if (ed25519 || ed448) {
+        x->ckk = CKK_EC_EDWARDS_;
+        snprintf(x->what, sizeof x->what, "%s", ed25519 ? "Ed25519" : "Ed448");
+        const uint8_t *oid = ed25519 ? XI_OID_ED25519 : XI_OID_ED448;
+        x->params = xi_dup(oid, sizeof XI_OID_ED25519);
+        x->params_len = sizeof XI_OID_ED25519;
+        uint8_t *pub = NULL; size_t pl = 0;
+        if (!x->params || !xi_raw(k, 0, &pub, &pl)
+            || !(x->point = xi_octets(pub, pl, &x->point_len))) {
+            free(pub);
+            xi_key_free(x);
+            return p11_fail(e, 1, "the Edwards public key does not encode\n");
+        }
+        free(pub);
+        if (with_priv && !xi_raw(k, 1, &x->priv, &x->priv_len)) {
+            xi_key_free(x);
+            return p11_fail(e, 1, "the Edwards key has no private bytes\n");
+        }
+        return 0;
+    }
+    static const char *const mldsa[3] = { "ML-DSA-44", "ML-DSA-65", "ML-DSA-87" };
+    for (int i = 0; i < 3; i++) {
+        if (!EVP_PKEY_is_a(k, mldsa[i])) continue;
+        x->ckk = CKK_ML_DSA_;
+        x->pset = (CK_ULONG)(i + 1);            /* CKP_ML_DSA_44, _65, _87 */
+        snprintf(x->what, sizeof x->what, "%s", mldsa[i]);
+        if (!xi_raw(k, 0, &x->pubval, &x->pubval_len)
+            || (with_priv && !xi_raw(k, 1, &x->priv, &x->priv_len))) {
+            xi_key_free(x);
+            return p11_fail(e, 1, "the %s key does not encode: its private half may be a seed only\n",
+                            mldsa[i]);
+        }
+        return 0;
+    }
+    return p11_fail(e, 1, "a %s key: this window imports RSA, EC, Ed25519, Ed448 and ML-DSA keys\n",
+                    EVP_PKEY_get0_type_name(k) ? EVP_PKEY_get0_type_name(k) : "an unnamed");
+}
+
+#define XI_MAX 24
+struct xi_t { CK_ATTRIBUTE a[XI_MAX]; CK_ULONG n; };
+
+static void xi_add(struct xi_t *t, CK_ULONG type, const void *v, size_t len) {
+    if (t->n < XI_MAX) t->a[t->n++] = (CK_ATTRIBUTE){ type, (void *)(uintptr_t)v, (CK_ULONG)len };
+}
+
+static const unsigned char XI_TRUE = 1, XI_FALSE = 0;
+static const CK_ULONG XI_CLS_CERT = CKO_CERTIFICATE, XI_CLS_PUB = CKO_PUBLIC_KEY,
+                      XI_CLS_PRIV = CKO_PRIVATE_KEY, XI_CERT_X509 = XI_CKC_X_509;
+
+static void xi_head(struct xi_t *t, const CK_ULONG *cls, const struct pkiops_import_opts *o,
+                    const uint8_t *id, size_t id_len) {
+    xi_add(t, CKA_CLASS, cls, sizeof *cls);
+    xi_add(t, CKA_TOKEN, o->token ? &XI_TRUE : &XI_FALSE, 1);
+    if (o->label && *o->label) xi_add(t, CKA_LABEL, o->label, strlen(o->label));
+    if (id_len) xi_add(t, XI_CKA_ID, id, id_len);
+}
+
+static void xi_pub_attrs(struct xi_t *t, const struct xi_key *x) {
+    xi_add(t, CKA_KEY_TYPE_, &x->ckk, sizeof x->ckk);
+    xi_add(t, XI_CKA_VERIFY, &XI_TRUE, 1);
+    if (x->ckk == CKK_RSA_) {
+        xi_add(t, XI_CKA_ENCRYPT, &XI_TRUE, 1);
+        xi_add(t, CKA_MODULUS_, x->rsa[0], x->rsa_len[0]);
+        xi_add(t, CKA_PUBLIC_EXPONENT_, x->rsa[1], x->rsa_len[1]);
+    } else if (x->ckk == CKK_ML_DSA_) {
+        xi_add(t, CKA_PARAMETER_SET_, &x->pset, sizeof x->pset);
+        xi_add(t, CKA_VALUE, x->pubval, x->pubval_len);
+    } else {
+        xi_add(t, CKA_EC_PARAMS_, x->params, x->params_len);
+        xi_add(t, CKA_EC_POINT_, x->point, x->point_len);
+    }
+}
+
+static void xi_priv_attrs(struct xi_t *t, const struct xi_key *x, const struct pkiops_import_opts *o) {
+    static const CK_ULONG rsa_type[8] = { CKA_MODULUS_, CKA_PUBLIC_EXPONENT_, 0x123, 0x124, 0x125,
+                                          0x126, 0x127, 0x128 };   /* CKA_PRIVATE_EXPONENT .. COEFFICIENT */
+    xi_add(t, CKA_KEY_TYPE_, &x->ckk, sizeof x->ckk);
+    xi_add(t, XI_CKA_PRIVATE, &XI_TRUE, 1);
+    xi_add(t, XI_CKA_SENSITIVE, o->sensitive ? &XI_TRUE : &XI_FALSE, 1);
+    xi_add(t, XI_CKA_EXTRACTABLE, o->extractable ? &XI_TRUE : &XI_FALSE, 1);
+    xi_add(t, XI_CKA_SIGN, &XI_TRUE, 1);
+    if (x->ckk == CKK_RSA_) {
+        xi_add(t, XI_CKA_DECRYPT, &XI_TRUE, 1);
+        for (int i = 0; i < 8; i++)
+            if (x->rsa[i]) xi_add(t, rsa_type[i], x->rsa[i], x->rsa_len[i]);
+    } else if (x->ckk == CKK_ML_DSA_) {
+        xi_add(t, CKA_PARAMETER_SET_, &x->pset, sizeof x->pset);
+        xi_add(t, CKA_VALUE, x->priv, x->priv_len);
+    } else {
+        if (x->ckk == CKK_EC_) xi_add(t, XI_CKA_DERIVE, &XI_TRUE, 1);
+        xi_add(t, CKA_EC_PARAMS_, x->params, x->params_len);
+        xi_add(t, CKA_VALUE, x->priv, x->priv_len);
+    }
+}
+
+static int xi_create(CK_SESSION_HANDLE s, struct xi_t *t, const char *what, CK_OBJECT_HANDLE *h,
+                     struct p11_err *e) {
+    CK_RV rv = p11.CreateObject(s, t->a, t->n, h);
+    if (rv == CKR_OK) return 0;
+    char fn[80];
+    snprintf(fn, sizeof fn, "C_CreateObject, the %s", what);
+    return fail_rv(e, fn, rv);
+}
+
+/* The key (its two halves) and the certificate, either of which may be
+ * missing; all of them, or none: what was created is destroyed again when a
+ * later object is refused. */
+static int xi_import(CK_SESSION_HANDLE s, EVP_PKEY *k, X509 *c, const struct pkiops_import_opts *o,
+                     struct pkiops_import_result *r, struct p11_err *e) {
+    struct xi_key x;
+    uint8_t ski[20];
+    const uint8_t *id = o->id;
+    size_t id_len = o->id_len;
+    int have_key = 0, rc = 0;
+    if (!p11.CreateObject) return missing(e, "C_CreateObject");
+    if (k) {
+        if (xi_key_of(k, 1, &x, e)) return e->code;
+        have_key = 1;
+        snprintf(r->what, sizeof r->what, "%s", x.what);
+        if (!id_len) { id = x.ski; id_len = sizeof x.ski; }
+    } else if (c) {
+        EVP_PKEY *ck = X509_get0_pubkey(c);
+        if (!id_len && ck && ski_of(ck, ski)) { id = ski; id_len = sizeof ski; }
+    }
+    CK_OBJECT_HANDLE hv = 0, hp = 0, hc = 0;
+    uint8_t *subj = NULL, *iss = NULL, *ser = NULL, *der = NULL;
+    if (have_key) {
+        struct xi_t t = { .n = 0 };
+        xi_head(&t, &XI_CLS_PRIV, o, id, id_len);
+        xi_priv_attrs(&t, &x, o);
+        if ((rc = xi_create(s, &t, "private key", &hv, e))) goto out;
+        struct xi_t u = { .n = 0 };
+        xi_head(&u, &XI_CLS_PUB, o, id, id_len);
+        xi_pub_attrs(&u, &x);
+        if ((rc = xi_create(s, &u, "public key", &hp, e))) goto out;
+    }
+    if (c) {
+        int ls = i2d_X509_NAME(X509_get_subject_name(c), &subj);
+        int li = i2d_X509_NAME(X509_get_issuer_name(c), &iss);
+        int lr = i2d_ASN1_INTEGER(X509_get0_serialNumber(c), &ser);
+        int ld = i2d_X509(c, &der);
+        if (ls <= 0 || li <= 0 || lr <= 0 || ld <= 0) {
+            rc = p11_fail(e, 1, "the certificate does not encode\n");
+            goto out;
+        }
+        struct xi_t t = { .n = 0 };
+        xi_head(&t, &XI_CLS_CERT, o, id, id_len);
+        xi_add(&t, XI_CKA_CERTIFICATE_TYPE, &XI_CERT_X509, sizeof XI_CERT_X509);
+        xi_add(&t, XI_CKA_SUBJECT, subj, (size_t)ls);
+        xi_add(&t, XI_CKA_ISSUER, iss, (size_t)li);
+        xi_add(&t, XI_CKA_SERIAL_NUMBER, ser, (size_t)lr);
+        xi_add(&t, CKA_VALUE, der, (size_t)ld);
+        if ((rc = xi_create(s, &t, "certificate", &hc, e))) goto out;
+    }
+    r->priv = (pkiops_handle)hv;
+    r->pub = (pkiops_handle)hp;
+    r->cert = (pkiops_handle)hc;
+    r->id_len = id_len < sizeof r->id ? id_len : sizeof r->id;
+    if (id_len) memcpy(r->id, id, r->id_len);
+out:
+    if (rc) {
+        if (hp && p11.DestroyObject) p11.DestroyObject(s, hp);
+        if (hv && p11.DestroyObject) p11.DestroyObject(s, hv);
+    }
+    OPENSSL_free(subj); OPENSSL_free(iss); OPENSSL_free(ser); OPENSSL_free(der);
+    if (have_key) xi_key_free(&x);
+    return rc;
+}
+
+int pkiops_x_import_p12(pkiops_handle session, const uint8_t *in, size_t len, const char *password,
+                        const struct pkiops_import_opts *o, struct pkiops_import_result *r,
+                        struct p11_err *e) {
+    memset(r, 0, sizeof *r);
+    const unsigned char *p = in;
+    PKCS12 *p12 = len ? d2i_PKCS12(NULL, &p, (long)len) : NULL;
+    if (!p12) return p11_fail(e, 1, "this is not a PKCS#12 file\n");
+    EVP_PKEY *k = NULL;
+    X509 *c = NULL;
+    STACK_OF(X509) *ca = NULL;
+    int ok = PKCS12_parse(p12, password ? password : "", &k, &c, &ca);
+    PKCS12_free(p12);
+    if (!ok)
+        return p11_fail(e, 1, "the PKCS#12 file does not open: the password is wrong, or it is "
+                              "encrypted with RC2 or 3DES, which OpenSSL 3 keeps in its legacy "
+                              "provider\n");
+    r->others = ca ? (size_t)sk_X509_num(ca) : 0;
+    sk_X509_pop_free(ca, X509_free);
+    int rc = (k || c) ? xi_import((CK_SESSION_HANDLE)session, k, c, o, r, e)
+                      : p11_fail(e, 1, "the PKCS#12 file holds neither a key nor a certificate\n");
+    EVP_PKEY_free(k);
+    X509_free(c);
+    return rc;
+}
+
+/* DER, or the first PEM block of the kind. */
+static int xi_is_pem(const uint8_t *in, size_t len) {
+    for (size_t i = 0; i + 5 <= len && i < 4096; i++)
+        if (!memcmp(in + i, "-----", 5)) return 1;
+    return 0;
+}
+
+int pkiops_x_import_cert(pkiops_handle session, const uint8_t *in, size_t len,
+                         const struct pkiops_import_opts *o, pkiops_handle *cert, struct p11_err *e) {
+    X509 *c = NULL;
+    if (xi_is_pem(in, len)) {
+        BIO *b = BIO_new_mem_buf(in, (int)len);
+        c = b ? PEM_read_bio_X509(b, NULL, NULL, NULL) : NULL;
+        BIO_free(b);
+    } else {
+        const unsigned char *p = in;
+        c = d2i_X509(NULL, &p, (long)len);
+    }
+    if (!c) return p11_fail(e, 1, "this is not an X.509 certificate, DER or PEM\n");
+    struct pkiops_import_result r = { 0 };
+    int rc = xi_import((CK_SESSION_HANDLE)session, NULL, c, o, &r, e);
+    X509_free(c);
+    if (!rc) *cert = r.cert;
+    return rc;
+}
+
+int pkiops_x_import_pubkey(pkiops_handle session, const uint8_t *in, size_t len,
+                           const struct pkiops_import_opts *o, pkiops_handle *pub,
+                           char *what, size_t what_cap, struct p11_err *e) {
+    EVP_PKEY *k = NULL;
+    if (xi_is_pem(in, len)) {
+        BIO *b = BIO_new_mem_buf(in, (int)len);
+        k = b ? PEM_read_bio_PUBKEY(b, NULL, NULL, NULL) : NULL;
+        BIO_free(b);
+    } else {
+        const unsigned char *p = in;
+        k = d2i_PUBKEY(NULL, &p, (long)len);
+    }
+    if (!k) return p11_fail(e, 1, "this is not a public key (SubjectPublicKeyInfo), DER or PEM\n");
+    if (!p11.CreateObject) { EVP_PKEY_free(k); return missing(e, "C_CreateObject"); }
+    struct xi_key x;
+    int rc = xi_key_of(k, 0, &x, e);
+    EVP_PKEY_free(k);
+    if (rc) return rc;
+    if (what && what_cap) snprintf(what, what_cap, "%s", x.what);
+    const uint8_t *id = o->id_len ? o->id : x.ski;
+    size_t id_len = o->id_len ? o->id_len : sizeof x.ski;
+    struct xi_t t = { .n = 0 };
+    xi_head(&t, &XI_CLS_PUB, o, id, id_len);
+    xi_pub_attrs(&t, &x);
+    CK_OBJECT_HANDLE h = 0;
+    rc = xi_create((CK_SESSION_HANDLE)session, &t, "public key", &h, e);
+    xi_key_free(&x);
+    if (!rc) *pub = (pkiops_handle)h;
+    return rc;
+}
+
+/* One attribute, or nothing when the module has none: no error. */
+static int xi_try_attr(CK_SESSION_HANDLE s, CK_OBJECT_HANDLE h, CK_ULONG type,
+                       uint8_t **val, size_t *len) {
+    struct p11_err ignored;
+    *val = NULL; *len = 0;
+    if (get_attr(s, h, type, val, len, &ignored)) return 0;
+    if (*len == 0) { free(*val); *val = NULL; return 0; }
+    return 1;
+}
+
+static EVP_PKEY *xi_from_params(const char *type, OSSL_PARAM_BLD *b) {
+    EVP_PKEY *k = NULL;
+    OSSL_PARAM *pa = OSSL_PARAM_BLD_to_param(b);
+    EVP_PKEY_CTX *c = EVP_PKEY_CTX_new_from_name(NULL, type, NULL);
+    if (!pa || !c || EVP_PKEY_fromdata_init(c) != 1
+        || EVP_PKEY_fromdata(c, &k, EVP_PKEY_PUBLIC_KEY, pa) != 1) k = NULL;
+    OSSL_PARAM_free(pa);
+    EVP_PKEY_CTX_free(c);
+    return k;
+}
+
+/* A public key's SubjectPublicKeyInfo, from the standard's attributes. */
+static int xi_spki(CK_SESSION_HANDLE s, CK_OBJECT_HANDLE h, uint8_t **der, size_t *der_len,
+                   struct p11_err *e) {
+    CK_ULONG kt = 0;
+    if (get_ulong(s, h, CKA_KEY_TYPE_, &kt, e)) return e->code;
+    uint8_t *v1 = NULL, *v2 = NULL; size_t n1 = 0, n2 = 0;
+    EVP_PKEY *k = NULL;
+    int rc = 0;
+    if (kt == CKK_RSA_) {
+        if (get_attr(s, h, CKA_MODULUS_, &v1, &n1, e) || get_attr(s, h, CKA_PUBLIC_EXPONENT_, &v2, &n2, e)) {
+            rc = e->code; goto out;
+        }
+        BIGNUM *bn_n = BN_bin2bn(v1, (int)n1, NULL), *bn_e = BN_bin2bn(v2, (int)n2, NULL);
+        OSSL_PARAM_BLD *b = OSSL_PARAM_BLD_new();
+        if (bn_n && bn_e && b && OSSL_PARAM_BLD_push_BN(b, OSSL_PKEY_PARAM_RSA_N, bn_n)
+            && OSSL_PARAM_BLD_push_BN(b, OSSL_PKEY_PARAM_RSA_E, bn_e))
+            k = xi_from_params("RSA", b);
+        OSSL_PARAM_BLD_free(b); BN_free(bn_n); BN_free(bn_e);
+    } else if (kt == CKK_EC_ || kt == CKK_EC_EDWARDS_) {
+        if (get_attr(s, h, CKA_EC_PARAMS_, &v1, &n1, e) || get_attr(s, h, CKA_EC_POINT_, &v2, &n2, e)) {
+            rc = e->code; goto out;
+        }
+        const uint8_t *pt = NULL;
+        if (kt == CKK_EC_EDWARDS_) {
+            /* The OID, or the PrintableString "edwards448" v3.0 also allows. */
+            int is448 = (n1 == sizeof XI_OID_ED448 && !memcmp(v1, XI_OID_ED448, n1))
+                     || (n1 == 12 && v1[0] == 0x13 && !memcmp(v1 + 2, "edwards448", 10));
+            size_t raw = is448 ? 57 : 32;
+            if (point_of(v2, n2, raw, &pt))
+                k = EVP_PKEY_new_raw_public_key_ex(NULL, is448 ? "ED448" : "ED25519", NULL, pt, raw);
+        } else {
+            const unsigned char *p = v1;
+            ASN1_OBJECT *obj = d2i_ASN1_OBJECT(NULL, &p, (long)n1);
+            int nid = obj ? OBJ_obj2nid(obj) : NID_undef;
+            ASN1_OBJECT_free(obj);
+            EC_GROUP *g = nid != NID_undef ? EC_GROUP_new_by_curve_name(nid) : NULL;
+            size_t raw = g ? 1 + 2 * (((size_t)EC_GROUP_get_degree(g) + 7) / 8) : 0;
+            EC_GROUP_free(g);
+            if (!raw) { rc = p11_fail(e, 1, "CKA_EC_PARAMS names no curve OpenSSL knows\n"); goto out; }
+            OSSL_PARAM_BLD *b = OSSL_PARAM_BLD_new();
+            if (point_of(v2, n2, raw, &pt) && b
+                && OSSL_PARAM_BLD_push_utf8_string(b, OSSL_PKEY_PARAM_GROUP_NAME, OBJ_nid2sn(nid), 0)
+                && OSSL_PARAM_BLD_push_octet_string(b, OSSL_PKEY_PARAM_PUB_KEY, pt, raw))
+                k = xi_from_params("EC", b);
+            OSSL_PARAM_BLD_free(b);
+        }
+    } else if (kt == CKK_ML_DSA_) {
+        CK_ULONG ps = 0;
+        if (get_ulong(s, h, CKA_PARAMETER_SET_, &ps, e) || get_attr(s, h, CKA_VALUE, &v1, &n1, e)) {
+            rc = e->code; goto out;
+        }
+        const char *nm = ps == 1 ? "ML-DSA-44" : ps == 2 ? "ML-DSA-65" : ps == 3 ? "ML-DSA-87" : NULL;
+        if (nm) k = EVP_PKEY_new_raw_public_key_ex(NULL, nm, NULL, v1, n1);
+    } else {
+        const char *nm = p11_ckk_name((unsigned long)kt);
+        rc = p11_fail(e, 1, "a %s key: export builds RSA, EC, Edwards and ML-DSA public keys\n",
+                      nm ? nm : "vendor");
+        goto out;
+    }
+    if (!k) { rc = p11_fail(e, 1, "the public key's attributes do not make a key\n"); goto out; }
+    {
+        uint8_t *d = NULL;
+        int dl = i2d_PUBKEY(k, &d);
+        if (dl <= 0 || !(*der = xi_dup(d, (size_t)dl))) {
+            OPENSSL_free(d);
+            rc = p11_fail(e, 2, "the public key does not encode\n");
+            goto out;
+        }
+        *der_len = (size_t)dl;
+        OPENSSL_free(d);
+    }
+out:
+    EVP_PKEY_free(k); free(v1); free(v2);
+    return rc;
+}
+
+int pkiops_x_export(pkiops_handle session, pkiops_handle object, uint8_t **out, size_t *len,
+                    const char **pem_label, struct p11_err *e) {
+    CK_SESSION_HANDLE s = (CK_SESSION_HANDLE)session;
+    CK_OBJECT_HANDLE h = (CK_OBJECT_HANDLE)object;
+    *out = NULL; *len = 0; *pem_label = NULL;
+    CK_ULONG cls = 0;
+    if (get_ulong(s, h, CKA_CLASS, &cls, e)) return e->code;
+    if (cls == CKO_CERTIFICATE) {
+        if (get_attr(s, h, CKA_VALUE, out, len, e)) return e->code;
+        *pem_label = "CERTIFICATE";
+        return 0;
+    }
+    if (cls == CKO_PUBLIC_KEY || cls == CKO_PRIVATE_KEY) {
+        /* CKA_PUBLIC_KEY_INFO, when the module keeps it: on a private key,
+         * the one way to its public half. */
+        uint8_t *v = NULL; size_t n = 0;
+        if (xi_try_attr(s, h, XI_CKA_PUBLIC_KEY_INFO, &v, &n)) {
+            const unsigned char *p = v;
+            EVP_PKEY *k = d2i_PUBKEY(NULL, &p, (long)n);
+            EVP_PKEY_free(k);
+            if (k) { *out = v; *len = n; *pem_label = "PUBLIC KEY"; return 0; }
+            free(v);
+        }
+        if (cls == CKO_PRIVATE_KEY)
+            return p11_fail(e, 1, "a private key leaves a module wrapped, not exported; and this "
+                                  "one has no CKA_PUBLIC_KEY_INFO: export its public key object\n");
+        int rc = xi_spki(s, h, out, len, e);
+        if (!rc) *pem_label = "PUBLIC KEY";
+        return rc;
+    }
+    const char *nm = p11_cko_name((unsigned long)cls);
+    return p11_fail(e, 1, "a %s: export takes a certificate or a public key; a secret key leaves "
+                          "the module wrapped (Operations tab)\n", nm ? nm : "vendor object");
+}
