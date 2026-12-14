@@ -3538,7 +3538,7 @@ static int xi_key_of(EVP_PKEY *k, int with_priv, struct xi_key *x, struct p11_er
         x->params_len = (size_t)l;
         OPENSSL_free(der);
         x->ckk = CKK_EC_;
-        snprintf(x->what, sizeof x->what, "EC %s", group);
+        snprintf(x->what, sizeof x->what, "EC %.40s", group);
         uint8_t pt[200]; size_t pl = 0;
         EVP_PKEY_set_utf8_string_param(k, OSSL_PKEY_PARAM_EC_POINT_CONVERSION_FORMAT,
                                        OSSL_PKEY_EC_POINT_CONVERSION_FORMAT_UNCOMPRESSED);

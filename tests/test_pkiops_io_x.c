@@ -159,7 +159,7 @@ int main(void) {
     int publ = der_of_pub(rk, &pubder), certl = der_of_cert(rx, &certder);
     uint8_t ski[20]; unsigned int skl = 0;
     {
-        X509_PUBKEY *xp = X509_get_X509_PUBKEY(rx);
+        const X509_PUBKEY *xp = X509_get_X509_PUBKEY(rx);
         const unsigned char *pk = NULL; int pkl = 0;
         X509_PUBKEY_get0_param(NULL, &pk, &pkl, NULL, xp);
         EVP_Digest(pk, (size_t)pkl, ski, &skl, EVP_sha1(), NULL);
@@ -226,10 +226,11 @@ int main(void) {
            "a typed CKA_ID is the objects'");
     }
 
-    /* (5) */
-    ok(pkiops_x_import_p12(S, p12, p12_len, "wrong", &o, &r, &E) != 0 && strstr(E.msg, "password"),
+    /* (5) -- in their own result: an import clears the one it is given */
+    struct pkiops_import_result r5;
+    ok(pkiops_x_import_p12(S, p12, p12_len, "wrong", &o, &r5, &E) != 0 && strstr(E.msg, "password"),
        "a wrong password: refused, before the module is asked");
-    ok(pkiops_x_import_p12(S, certder, (size_t)certl, P12_PASS, &o, &r, &E) != 0
+    ok(pkiops_x_import_p12(S, certder, (size_t)certl, P12_PASS, &o, &r5, &E) != 0
        && strstr(E.msg, "not a PKCS#12"), "a certificate given as PKCS#12: refused");
     {
         BIO *b = BIO_new(BIO_s_mem());
