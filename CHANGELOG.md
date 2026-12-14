@@ -76,6 +76,13 @@ project adheres to [Semantic Versioning](https://semver.org/).
   loop's `vec_idx` counter, never read, into a build failure.
   pkcs11-provider's CI built FreeHSM with
   `-Wno-error=unused-but-set-variable` for it. The counter is removed.
+* **`CKR_DEVICE_MEMORY` was returned as `0x131`.** PKCS#11 defines it as
+  `0x31`. The module's constant, which it returns to the application
+  unchanged, has been `0x131` since 1.5.0, a value PKCS#11 does not
+  define: a full object store or a full secure heap reached the
+  application as an unknown error (305 in pkcs11-provider's logs), so
+  nothing told it the token was out of space. It is `0x31` now. Reported
+  and fixed by Jakub Jelen (#52).
 
 ## [2.10.0] --- 2026-12-12
 
