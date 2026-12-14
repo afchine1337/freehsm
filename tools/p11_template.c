@@ -123,7 +123,9 @@ static int parse_hex(const char *s, struct buf *b, struct perr *pe) {
     for (; *s; s++) {
         if (isspace((unsigned char)*s) || *s == ':') continue;
         int v = hexval((unsigned char)*s);
-        if (v < 0) return fail(pe, "'%c' is not a hex digit", *s);
+        /* Most often text typed bare: say how text is written. */
+        if (v < 0) return fail(pe, "'%c' is not a hex digit: text goes in double quotes, "
+                                   "\"like this\"", *s);
         if (hi < 0) hi = v;
         else { unsigned char c = (unsigned char)(hi << 4 | v); put(b, &c, 1); hi = -1; }
     }

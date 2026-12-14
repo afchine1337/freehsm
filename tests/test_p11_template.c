@@ -114,7 +114,7 @@ int main(int argc, char **argv) {
         { "CKA_LABEL\n",                             "no '='" },
         { "CKA_CLASS = CKO_NOPE\n",                  "neither" },
         { "CKA_ID = abc\n",                          "odd number" },
-        { "CKA_ID = zz\n",                           "not a hex digit" },
+        { "CKA_ID = zz\n",                           "not a hex digit: text goes in double quotes" },
         { "CKA_START_DATE = 14/12/2026\n",           "not a date" },
         { "CKA_ALLOWED_MECHANISMS = CKM_NOPE\n",     "not a mechanism" },
         { "CKA_EC_PARAMS = no-such-curve\n",         "not a curve" },
