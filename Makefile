@@ -1990,10 +1990,10 @@ tests: $(TEST_BINS) tools/fhsm-token tools/fhsm-csr tools/fhsm-ca tools/fhsm-sig
 	./tests/test_p11_names include/fhsm_pkcs11_mechanisms.h
 	FHSM_INTEGRITY_ALLOW_UNSIGNED=1 FHSM_TOKENS_DIR=$$(mktemp -d) OPENSSL_CONF=/dev/null \
 		$(TEST_LD) ./tests/test_pkiops_objects_x
-	./tests/test_p11_template tests/test_p11_template.c
+	$(TEST_LD) ./tests/test_p11_template tests/test_p11_template.c
 	FHSM_INTEGRITY_ALLOW_UNSIGNED=1 FHSM_TOKENS_DIR=$$(mktemp -d) OPENSSL_CONF=/dev/null \
 		$(TEST_LD) ./tests/test_pkiops_ops_x
-	./tests/test_p11_mech
+	$(TEST_LD) ./tests/test_p11_mech
 # fhsm-crypt list and delete, as an operator would type them; the script
 # sets up its own token, as pki_tools_algs.sh does.
 	$(TEST_LD) sh tests/fhsm_crypt_cli.sh
