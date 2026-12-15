@@ -58,6 +58,7 @@ static _Thread_local fhsm_api_mode_t tl_mode = FHSM_API_NONE;
 
 static OSSL_LIB_CTX     *g_libctx      = NULL;
 static pthread_once_t    g_libctx_once = PTHREAD_ONCE_INIT;
+static int               g_libctx_released = 0;
 
 static void libctx_init(void) {
     g_libctx = OSSL_LIB_CTX_new();
@@ -68,13 +69,26 @@ OSSL_LIB_CTX *fhsm_libctx(void) {
     return g_libctx;
 }
 
-__attribute__((destructor))
-static void libctx_cleanup(void) {
+/* Called once, by the destructor below, as the process unloads the module.
+ * From then on the module makes no OpenSSL call (see fhsm_libctx_released in
+ * the header for why a call can still arrive). */
+void fhsm_libctx_release(void) {
+    if (g_libctx_released) return;
+    g_libctx_released = 1;
     if (g_libctx != NULL) {
         fhsm_crypto_cleanup();
         OSSL_LIB_CTX_free(g_libctx);
         g_libctx = NULL;
     }
+}
+
+int fhsm_libctx_released(void) {
+    return g_libctx_released;
+}
+
+__attribute__((destructor))
+static void libctx_cleanup(void) {
+    fhsm_libctx_release();
 }
 
 static void release_now(void *p, size_t len, int secure) {
@@ -151,12 +165,17 @@ void fhsm_api_enter(fhsm_api_guard_t *g, fhsm_api_mode_t mode) {
     pthread_once(&g_api_once, api_once);
     if (mode == FHSM_API_EXCLUSIVE) {
         pthread_rwlock_wrlock(&g_api_rw);
-        drain_retired();
+        /* Releasing a value may free it on OpenSSL's secure heap. */
+        if (!g_libctx_released) drain_retired();
     } else {
         pthread_rwlock_rdlock(&g_api_rw);
     }
     tl_mode = mode;
     g->taken = 1;
+    /* A call after the module's context was released, at process exit: no
+     * error mark and no context switch, both OpenSSL calls. The only such
+     * call expected is C_Finalize, which then makes no OpenSSL call either. */
+    if (g_libctx_released) return;
     /* OpenSSL's error queue belongs to the thread, so to the application that
      * called us: what the module's OpenSSL calls leave there, it sees. Trial
      * decodes fail by design -- C_DeriveKey reads an ECDH peer key with

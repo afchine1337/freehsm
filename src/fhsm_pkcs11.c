@@ -482,6 +482,15 @@ static void fhsm_reset_after_fork(void);   /* defined below, next to the state i
  * beside fhsm_reset_after_fork, for the same reason: it clears globals
  * declared between here and there. */
 static void fhsm_finalize_release(void);
+/* Defined after C_Finalize, which it calls; registered by C_Initialize.
+ * Through __cxa_atexit with this object's handle, which is what atexit()
+ * compiles to in a shared object on glibc and musl, spelled out: the handler
+ * belongs to the module, runs at dlclose if the module is unloaded before
+ * exit, and is never left pointing into an unmapped library. */
+static void fhsm_finalize_at_exit(void *unused);
+static int  g_atexit_registered = 0;
+extern void *__dso_handle;
+extern int __cxa_atexit(void (*fn)(void *), void *arg, void *dso);
 
 /* Defined with the slot registry further down; needed here to place the
  * audit log beside the tokens. */
@@ -504,6 +513,13 @@ CK_RV C_Initialize(CK_VOID_PTR pInitArgs) {
         fhsm_state_latch_error("OpenSSL library context creation failed");
         return FHSM_RV_HOST_MEMORY;
     }
+    /* After fhsm_libctx(), which initialized OpenSSL: exit handlers run last
+     * registered first, so ours runs before OpenSSL 3's own cleanup handler,
+     * and before any library destructor, which is where OpenSSL 4 cleans up.
+     * Under the exclusive lock, so registered once. See fhsm_finalize_at_exit. */
+    if (!g_atexit_registered
+        && __cxa_atexit(fhsm_finalize_at_exit, NULL, &__dso_handle) == 0)
+        g_atexit_registered = 1;
 
     /* Already initialized in this process: CKR_CRYPTOKI_ALREADY_INITIALIZED
      * (§5.4), and nothing is touched. The transition table refused
@@ -648,6 +664,18 @@ CK_RV C_Initialize(CK_VOID_PTR pInitArgs) {
 CK_RV C_Finalize(CK_VOID_PTR pReserved) {
     FHSM_API_EXCLUSIVE(); FHSM_REQUIRE_INITIALIZED();
     (void)pReserved;
+    /* Called after the module's OpenSSL context was released, at unload
+     * (include/fhsm_apilock.h). fhsm_finalize_at_exit normally got here first
+     * and this call is refused above as not initialized; a module latched in
+     * the error state is the one it cannot power off. OpenSSL may be half torn
+     * down, so no audit event, which is an HMAC, and no release of OpenSSL
+     * objects: the memory goes with the process. The audit file is closed and
+     * its key wiped, neither of which calls OpenSSL. */
+    if (fhsm_libctx_released()) {
+        fhsm_audit_close();
+        fhsm_state_set(FHSM_STATE_POWER_OFF);
+        return FHSM_RV_OK;
+    }
     (void)fhsm_audit_event(FHSM_EV_MODULE_FINALIZE, -1, -1,
                             FHSM_ROLE_NONE, FHSM_RV_OK, FHSM_AUDIT_END);
     /* Release before the crypto layer goes down: the operation contexts being
@@ -658,6 +686,32 @@ CK_RV C_Finalize(CK_VOID_PTR pReserved) {
     fhsm_audit_close();
     fhsm_state_set(FHSM_STATE_POWER_OFF);
     return FHSM_RV_OK;
+}
+
+/* A process that exits without calling C_Finalize: the module finalizes
+ * itself, while OpenSSL is still whole.
+ *
+ * Without it, the last calls into the module came from OpenSSL's own cleanup.
+ * pkcs11-provider is unloaded there, and its teardown closes its sessions and
+ * calls C_Finalize. The last C_CloseSession logs the user out and C_Finalize
+ * records the finalization: two audit events, two HMACs, computed through an
+ * OpenSSL that was being torn down. OpenSSL 3 cleans up in an exit handler,
+ * before the module's destructor frees its context, and got away with it.
+ * OpenSSL 4 cleans up in a library destructor, after the module's (the module
+ * depends on libcrypto): the context was gone, the fetch went to the default
+ * context being freed, and the process crashed on its way out
+ * (pkcs11-provider's pem_encoder and uri tests, OpenSSL 4.1.1).
+ *
+ * Now the module is finalized first, by an exit handler that runs before
+ * either cleanup, with a finalize event in the audit log like any other. The
+ * calls that come later find it not initialized and return before touching
+ * OpenSSL. Only in the process that initialized it: a forked child that
+ * exits must not write its parent's chain. */
+static void fhsm_finalize_at_exit(void *unused) {
+    (void)unused;
+    if (g_init_pid != getpid()) return;
+    if (fhsm_state_get() == FHSM_STATE_POWER_OFF) return;
+    (void)C_Finalize(NULL);
 }
 
 /* PKCS#11 v3.2 §C.6.5.4 --- C_WaitForSlotEvent
