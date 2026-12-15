@@ -136,6 +136,22 @@ project adheres to [Semantic Versioning](https://semver.org/).
   application as an unknown error (305 in pkcs11-provider's logs), so
   nothing told it the token was out of space. It is `0x31` now. Reported
   and fixed by Jakub Jelen (#52).
+* **A process using the module through pkcs11-provider crashed at exit with
+  OpenSSL 4.** OpenSSL 4 cleans up in a library destructor, which runs after
+  the module's own (the module depends on libcrypto) and frees the providers
+  of its default context. pkcs11-provider's teardown then closed its
+  sessions and called `C_Finalize`: the last `C_CloseSession` logged the
+  user out and `C_Finalize` recorded the finalization, two audit HMACs
+  computed through that half-freed context, and a SIGSEGV after the work
+  was done. pkcs11-provider's `pem_encoder` and `uri` tests hit it
+  against OpenSSL 4.1.1; OpenSSL 3.5, which cleans up earlier, did not. A
+  process that exits without `C_Finalize` is now finalized by the module
+  itself, from an exit handler that runs before either OpenSSL's cleanup,
+  and its audit log ends with `module_finalize` like any other; the calls
+  that arrive later return `CKR_CRYPTOKI_NOT_INITIALIZED` without touching
+  OpenSSL. A forked child that exits writes nothing to its parent's log. And
+  once the module's destructor has released its OpenSSL context, no call
+  makes an OpenSSL call. `tests/test_finalize_after_release.c`.
 
 ## [2.10.0] --- 2026-12-12
 

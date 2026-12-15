@@ -82,6 +82,20 @@ typedef struct {
 /* Returns the module's private library context, creating it if needed. */
 OSSL_LIB_CTX *fhsm_libctx(void);
 
+/* The context is released by a library destructor when the process unloads
+ * the module, normally at exit. Calls can still arrive after that: with
+ * OpenSSL 4, libcrypto cleans up in its own destructor, which runs after this
+ * module's (the module depends on libcrypto), and freeing its default context
+ * frees the providers loaded into it; pkcs11-provider's teardown then closes
+ * its sessions and calls C_Finalize. The module has normally finalized itself
+ * by then (fhsm_finalize_at_exit in src/fhsm_pkcs11.c) and those calls return
+ * CKR_CRYPTOKI_NOT_INITIALIZED. After the release, fhsm_libctx_released() is
+ * true and the API guard makes no OpenSSL call, so neither does a call that
+ * returns early. fhsm_libctx_release() is exposed for the test that stages
+ * this order. */
+void fhsm_libctx_release(void);
+int  fhsm_libctx_released(void);
+
 void fhsm_api_enter(fhsm_api_guard_t *g, fhsm_api_mode_t mode);
 void fhsm_api_leave(fhsm_api_guard_t *g);
 
