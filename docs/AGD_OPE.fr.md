@@ -82,7 +82,7 @@ Après `C_Finalize`, le processus ne doit appeler aucun autre `C_*` avant un nou
 | Dérivation KEK par mot de passe          | `CKM_PKCS5_PBKD2` avec ≥ 200 000 itér.     |
 | Dérivation de clé protocole              | `CKM_HKDF_DERIVE` (SHA-256+)               |
 
-Tout mécanisme hors liste approuvée (`CKM_MD5`, `CKM_DES3_CBC`, `CKM_RSA_PKCS`...) est **rejeté au dispatch** et retourne `FHSM_RV_FIPS_NOT_APPROVED (0x80000003)`.
+Un module construit avec `PROFILE=nist-approved-only` n'offre pas du tout les mécanismes non approuvés (`CKM_MD5`, `CKM_DES3_CBC`, `CKM_RSA_PKCS`...) : ils sont absents de `C_GetMechanismList`, et tout appel qui en nomme un répond `CKR_MECHANISM_INVALID (0x70)`. Les versions précédentes de ce guide indiquaient `FHSM_RV_FIPS_NOT_APPROVED (0x80000003)` ; aucun appel PKCS#11 ne rend ce code pour un mécanisme. Le mode d'exécution (§7bis) ne change pas les mécanismes offerts.
 
 ### 3.1 Approuvé ne veut pas dire adapté à votre usage
 
@@ -154,9 +154,9 @@ tableau ; `docs/P11_KIT_REMOTING.md` contient la mesure et la mise en place.
 
 ### 4.1 Gestion des PIN
 
-- Longueur minimale : **8 octets**. Recommandation pour HVA : ≥ 12 caractères, mixité.
+- Le module accepte des PIN de **4 à 64 octets** (`FHSM_PIN_MIN_LEN` et `FHSM_PIN_MAX_LEN`, à la compilation ; `C_GetTokenInfo` annonce les mêmes bornes dans `ulMinPinLen` et `ulMaxPinLen`). Quatre est un plancher, pas un conseil : au moins 8, et pour un déploiement HVA au moins 12, avec majuscules, minuscules, chiffres et ponctuation. Les versions précédentes de ce guide disaient que le module imposait 8 ; il ne l'a jamais fait.
 - Jamais réutiliser un PIN entre slots. Le throttle est par-slot.
-- Après **5 échecs consécutifs**, le rôle est verrouillé. Le PIN USER est déverrouillé par le SO via `C_InitPIN`. Le PIN SO n'est déverrouillé que par `C_InitToken`, **ce qui détruit tous les objets du slot**.
+- Après **5 échecs consécutifs**, le rôle est verrouillé. Le PIN USER est déverrouillé par le SO via `C_InitPIN`. **Un PIN SO verrouillé ne se déverrouille pas :** `C_InitToken` sur un token initialisé demande le PIN SO actuel et répond lui aussi `CKR_PIN_LOCKED` (`fhsm-token init --force` passe par le même appel). Le retour possible est une sauvegarde de `{tokens_dir}/slot{N}.tok` faite avant le verrouillage (§4.5), ou la suppression de ce fichier et l'initialisation d'un token neuf, vide. Organiser la garde du PIN SO en conséquence.
 
 ### 4.2 Gestion du throttle
 
@@ -214,6 +214,18 @@ mesure la même chose à travers le module si vous voulez aussi le coût propre 
 log, mais l'outil de plancher est celui à lancer en premier : il n'échoue que
 pour une seule raison.
 
+**Un flux n'a aucune barrière, à dessein.** Si `FHSM_AUDIT_LOG` désigne autre
+chose qu'un fichier ordinaire — `/dev/null`, un FIFO lu par un collecteur de
+journaux — le module y écrit chaque ligne telle quelle et ne rend rien durable ;
+`C_Initialize` le signale sur stderr. La durabilité est alors l'affaire du
+lecteur. Jusqu'à la 2.10.0, le module prenait quand même une barrière sur le
+flux, `fdatasync` y échouait, et le module s'arrêtait à son premier événement.
+
+**Désactiver le journal**, c'est `FHSM_AUDIT=off`, et seul un module compilé
+avec `-DFHSM_AUDIT_MANDATORY=0` l'accepte ; la construction par défaut refuse
+de démarrer (`docs/AUDIT_DURABILITY.md`). Le §8 l'interdit dans la
+configuration certifiée.
+
 La même prudence vaut pour un hyperviseur qui acquitte les barrières sans les
 honorer ; le cache d'E/S hôte de VirtualBox fait exactement cela, et **aucun
 outil ici ne peut voir au travers.** Un hyperviseur qui ment produit un chiffre
@@ -261,6 +273,14 @@ Deux conséquences à anticiper :
 > module en `ERREUR`, et les deux vérificateurs détectent une entrée modifiée,
 > supprimée, insérée ou réordonnée.
 >
+> Depuis la 2.11.0, un résultat ne quitte pas le module avant que sa ligne soit
+> durable : si l'écriture ou son `fdatasync` échoue, l'appel qui l'a écrite
+> échoue avec `CKR_FUNCTION_FAILED` et ne rend rien (ni signature, ni texte
+> clair, ni valeur de clé, ni `CKR_OK` pour une vérification), et le module
+> passe en `ERREUR`. Tout appel qui rend un résultat écrit une ligne, y compris
+> les opérations en plusieurs appels et les vérifications de MAC ; la lecture
+> d'une valeur de clé en clair écrit `key_value_read`.
+>
 > Trois limites subsistent, à connaître avant de s'appuyer sur ce contrôle :
 >
 > 1. **Un journal tronqué à la fin n'est pas détecté**, et ne peut pas l'être
@@ -280,17 +300,25 @@ Deux conséquences à anticiper :
 >    démarrage ; elle est descellée en mémoire du processus pour servir. Voir
 >    §4.4.
 
-Le journal vit dans `{tokens_dir}/audit.log`, ou là où pointe
-`FHSM_AUDIT_LOG`. Le SO DOIT :
+Les journaux vivent dans `{tokens_dir}/audit.log.NNNNNN`, un par ouverture du
+module (§4.2c), ou dans `$FHSM_AUDIT_LOG.NNNNNN` quand cette variable désigne
+un fichier ordinaire ; chacun est chaîné par HMAC. Le SO DOIT :
 
 1. Périodiquement (recommandé : hebdomadaire) vérifier la chaîne. Attention à
    la syntaxe : `verify` est une sous-commande et la clé d'audit de 32 octets
    est un argument obligatoire — le binaire s'appelle `freehsm-audit`, et
    `freehsm-audit-verify` n'existe pas.
    ```bash
-   freehsm-audit verify /var/lib/freehsm/audit/slot0.audit.log <audit_key_hex_64>
+   freehsm-audit verify /var/lib/freehsm <audit_key_hex_64>
    ```
-2. Investiguer tout `login_fail`, `login_locked`, `login_throttled`, `integrity_fail`.
+2. Investiguer tout `login_fail` et `login_locked`, tout `state_transition`
+   avec `"to":"ERROR"` (son `reason` dit ce qui a verrouillé le module), tout
+   `key_value_read`, et les séries de lignes `verify` refusées avec
+   `CKR_SIGNATURE_INVALID` (`0xc0`) : des MAC ou signatures falsifiées qu'on
+   essaie. `login_throttled` et `integrity_fail` sont définis mais ne sont plus
+   écrits : une tentative de PIN attend la fin du délai au lieu d'être refusée
+   (§4.2), et un échec d'intégrité au démarrage survient avant l'ouverture du
+   journal (limite 2 ci-dessus).
 3. Archiver mensuellement vers stockage immuable.
 
 Une chaîne brisée est un **événement de sécurité critique** : le journal sur
@@ -303,9 +331,9 @@ Prendre le système hors ligne et suivre la procédure d'incident (`SECURITY.md`
 
 La chaîne est authentifiée par une clé de 32 octets, provisionnée au premier
 démarrage puis récupérée. Elle n'est **pas** dérivée de la DEK du token : le
-journal ne serait alors écrivable qu'une fois connecté, et `login_fail`,
-`login_locked` et `integrity_fail` — les trois événements que l'étape 2
-demande d'investiguer — ne seraient jamais enregistrés.
+journal ne serait alors écrivable qu'une fois connecté, et `login_fail` et
+`login_locked` — des événements que l'étape 2 demande d'investiguer — ne
+seraient jamais enregistrés.
 
 | Emplacement | Quand |
 |---|---|
@@ -333,7 +361,7 @@ Les fichiers token sont chiffrés au repos sous PIN(s). Backups sûres seulement
 
 - Utiliser `cp --preserve=mode,ownership,timestamps` (ou `rsync -a`).
 - Stocker sur média chiffré (LUKS, tar GCM-chiffré, envelope KMS).
-- Ne jamais copier le log d'audit sans le token correspondant.
+- Sauvegarder les journaux d'audit avec les fichiers token, et la clé d'audit (§4.4) à part des deux : la chaîne est authentifiée par cette clé, non par quoi que ce soit dans le fichier token, donc un journal n'est vérifiable que tant que sa clé existe.
 
 ### 4.6 Discipline de logout
 
@@ -394,7 +422,7 @@ p11->C_Sign(s, msg, msg_len, sig, &sig_len);
 |---------------|---------------------------------|-----------------------------------------------------------------|
 | `0x00`        | `CKR_OK`                        | continuer                                                       |
 | `0x05`        | `CKR_GENERAL_ERROR`             | vérifier syslog ; si récurrent, contacter vendor                |
-| `0x06`        | `CKR_FUNCTION_FAILED`           | réessayer une fois                                              |
+| `0x06`        | `CKR_FUNCTION_FAILED`           | si tous les appels répondent désormais ceci, le module est en état ERROR (ci-dessous) : ne pas réessayer, lire le dernier `state_transition` du journal et redémarrer. Sinon, réessayer une fois |
 | `0x60`        | `CKR_KEY_HANDLE_INVALID`        | handle expiré ; relancer la séquence                            |
 | `0x70`        | `CKR_MECHANISM_INVALID`         | pas dans `C_GetMechanismList` ; choisir mécanisme approuvé      |
 | `0xA0`        | `CKR_PIN_INCORRECT`             | retry avec bon PIN ; attention au throttle                      |
@@ -405,12 +433,12 @@ p11->C_Sign(s, msg, msg_len, sig, &sig_len);
 | `0x80000001`  | `FHSM_RV_KAT_FAILED`            | **Critique** : module halted ; ne pas réutiliser ; réinstaller  |
 | `0x80000002`  | `FHSM_RV_INTEGRITY_FAILED`      | **Critique** : binaire altéré ; réinstaller depuis bundle vérifié |
 | `0x80000003`  | `FHSM_RV_FIPS_NOT_APPROVED`     | bascule sur mécanisme approuvé                                  |
-| `0x80000004`  | `FHSM_RV_PIN_THROTTLED`         | attendre les ms indiquées, retry une fois                       |
-| `0x80000007`  | `FHSM_RV_SECURE_HEAP_EXHAUSTED` | réduire l'inventaire de clés ou augmenter `secure_heap_kb`      |
+| `0x31`        | `CKR_DEVICE_MEMORY`             | tas sécurisé ou magasin d'objets plein : réduire l'inventaire de clés ou augmenter `secure_heap_kb` (AGD_PRE). Jusqu'à la 2.10.0, c'était `0x131` |
+| `0x80000004`  | `FHSM_RV_PIN_THROTTLED`         | plus rendu par une tentative de PIN depuis la 2.5.1 : la tentative attend la fin du délai (§4.2). Avec une version plus ancienne, attendre et réessayer une fois |
 | `0x80000008`  | `FHSM_RV_RNG_FAILURE`           | **Critique** : DRBG échoue auto-test ; redémarrer le processus  |
 | `0x80000009`  | `FHSM_RV_PROVIDER_UNAVAILABLE`  | depuis `C_Initialize` seulement : un fournisseur OpenSSL requis n'a pas pu être chargé. Le module écrit la raison et la pile d'erreurs OpenSSL sur stderr. Après une mise à jour d'OpenSSL, voir AGD_PRE 3.3.1 |
 
-Les erreurs critiques verrouillent l'état module ERROR. Dès lors, tout appel rend `CKR_FUNCTION_FAILED` (`0x6`), sauf `C_Finalize` et les requêtes d'état (`C_GetInfo`, `C_GetSlotList`, `C_GetSlotInfo`, `C_GetTokenInfo`, `C_GetMechanismList`, `C_GetMechanismInfo`). La seule récupération est de redémarrer le processus (per FIPS 140-3 §7.10.5).
+Les erreurs critiques verrouillent l'état module ERROR : auto-test en échec, alarme d'un test de santé du DRBG, test de cohérence par paire en échec, ou ligne d'audit qui n'a pas pu être écrite ou rendue durable. Dès lors, tout appel rend `CKR_FUNCTION_FAILED` (`0x6`), sauf `C_Finalize` et les requêtes d'état (`C_GetInfo`, `C_GetSlotList`, `C_GetSlotInfo`, `C_GetTokenInfo`, `C_GetMechanismList`, `C_GetMechanismInfo`), et une opération déjà commencée ne se termine pas. La seule récupération est de redémarrer le processus (per FIPS 140-3 §7.10.5). L'opérateur DOIT aussi examiner le journal d'audit pour trouver la cause avant de relancer : la ligne `state_transition` vers `ERROR` porte la raison, sauf si c'est l'écriture d'audit elle-même qui a échoué, auquel cas regarder d'abord le stockage.
 
 ## 7. Maintenance routinière
 
@@ -422,16 +450,21 @@ Les erreurs critiques verrouillent l'état module ERROR. Dès lors, tout appel r
 | Trimestriel | Tester `make repro` contre un checkout neuf                        |
 | Annuel    | Re-lancer pen-testing ; mettre à jour pins OE.OS / OE.OPENSSL        |
 
-## 7bis. Modes runtime (v1.1.0)
+## 7bis. Modes d'exécution
 
-Le module choisit entre **legacy** (défaut) et **FIPS strict** au runtime via `FHSM_MODE` ou la directive `mode =` dans `/etc/freehsm/freehsm.conf`.
+Deux réglages décident de ce que fait le module, et ce n'est pas la même chose :
+
+* le **profil de construction** décide quels mécanismes existent. `PROFILE=nist-approved-only` ne compile que l'ensemble approuvé ; `PROFILE=all-mechanisms` les compile tous. `make show-profile` le nomme ;
+* le **mode d'exécution** décide avec quelle rigueur un mécanisme existant est utilisé. Il est lu dans la variable d'environnement `FHSM_MODE`, sinon dans `mode =` de `/etc/freehsm/freehsm.conf`, et mis en cache à la première lecture : le changer après `C_Initialize` n'a aucun effet.
 
 | Mode | Activation | Comportement |
 |---|---|---|
-| `legacy` (défaut) | rien, ou `FHSM_MODE=legacy` | Tous les mécanismes appelables. MD5 et SHA-1 (digest) routés vers `fhsm_legacy_dispatch`. DES, 3DES, RC4 retournent `CKR_MECHANISM_INVALID`. |
-| `fips` (strict) | `FHSM_MODE=fips` ou `mode = fips` dans la conf | Tout mécanisme non-FIPS-approuvé retourne `CKR_MECHANISM_INVALID`. Conforme SP 800-131A Rev. 3. |
+| `permissive` (défaut) | rien, ou `FHSM_MODE=permissive` | Les seules règles du profil. |
+| `strict` | `FHSM_MODE=strict` ou `mode = strict` dans la conf | Resserre ce qu'accepte une construction `all-mechanisms` : tailles de clé minimales approuvées (RSA et DH 2048 bits), clés privées toujours privées et sensibles, valeur d'une clé privée jamais lue en clair. Une construction `nist-approved-only` applique les tailles minimales quel que soit le mode ; les règles sur les clés privées ne suivent que le mode, donc y mettre aussi `strict`. |
 
-Pour une éval FIPS 140-3, l'opérateur DOIT poser `FHSM_MODE=fips` AVANT tout `C_Initialize`. Le mode est mis en cache au premier lookup.
+Le mode ne retire aucun mécanisme : un mécanisme non approuvé compilé dans une construction `all-mechanisms` reste offert en mode strict. Les versions précédentes de ce guide disaient que le mode strict refusait tout mécanisme non approuvé avec `CKR_MECHANISM_INVALID` ; seul le profil de construction le fait. Les anciennes graphies `fips` (= `strict`) et `legacy` / `default` (= `permissive`) sont encore acceptées, avec un avertissement qui nomme la nouvelle.
+
+Pour une évaluation FIPS 140-3, l'opérateur DOIT utiliser une construction `PROFILE=nist-approved-only` **et** poser `FHSM_MODE=strict` (ou `mode = strict` dans la conf) avant tout `C_Initialize` (AGD_PRE, point 6 de la liste de contrôle).
 
 ### Sealing matériel (opt-in)
 
@@ -525,7 +558,7 @@ soit vous re-scellez le token sous les nouvelles mesures. Perdre le seul fichier
 consommait une, et le throttle s'aggravait avec, si bien qu'une simple mise à jour
 de firmware verrouillait définitivement le token d'un opérateur qui n'avait rien
 fait de mal. C'était un déni de service, il est corrigé. Un PIN réellement faux
-compte, throttle et verrouille toujours comme documenté au §5.
+compte, throttle et verrouille toujours comme documenté au §4.1.
 
 **Faites une sauvegarde avant d'activer `FHSM_TPM_SEALING` sur un token qui
 compte.**
@@ -536,18 +569,17 @@ compte.**
 
 ### Pair-wise consistency check
 
-Chaque `C_GenerateKeyPair` (RSA, EC, ML-KEM, ML-DSA, SLH-DSA) est suivi d'un sign-verify (ou encap-decap) automatique avec la clé fraîchement générée. Échec → ERROR latché. ~5 ms RSA-2048, sub-ms EC, ~50 ms SLH-DSA-128s.
+Chaque `C_GenerateKeyPair` est suivi d'un test de cohérence par paire avec la clé fraîchement générée, avant tout enregistrement : un aller-retour chiffrement-déchiffrement pour RSA, signature-vérification pour EC, EdDSA, ML-DSA et SLH-DSA, encapsulation-décapsulation pour ML-KEM, et un recalcul de la clé publique pour X25519/X448 et DH. Échec → ERROR latché et la clé n'est pas enregistrée. ~5 ms RSA-2048, sub-ms EC, ~50 ms SLH-DSA-128s.
 
 ## 8. Actions interdites
 
 Les actions suivantes **invalident** la configuration certifiée et **font perdre** le certificat FIPS / CC :
 
-- Laisser `FHSM_MODE` non défini (= mode legacy) pour un déploiement réclamant la conformité FIPS 140-3.
+- Faire tourner en mode `permissive` un déploiement réclamant la conformité FIPS 140-3 (`mode = permissive`, `FHSM_MODE` non défini sans `mode =`, ou l'ancienne graphie `legacy`), ou avec un module qui n'est pas construit avec `PROFILE=nist-approved-only`.
 - Définir `FHSM_INTEGRITY_ALLOW_UNSIGNED=1` en production.
-- Définir `fips_strict=false` dans `freehsm.conf`.
 - Remplacer `libfreehsm.so` par tout autre binaire, même patché.
 - Modifier tout fichier dans `/opt/freehsm/etc/`.
 - Charger un provider OpenSSL autre que le provider FIPS validé.
 - Désactiver la capacité `mlock` sur l'hôte.
-- Désactiver l'audit (`audit_mandatory=false`).
+- Désactiver l'audit : `FHSM_AUDIT=off`, ou une construction avec `-DFHSM_AUDIT_MANDATORY=0` (§4.2b), ou un journal d'audit sur `/dev/null`, un FIFO ou `tmpfs`.
 - Opérer l'hôte sans accès physique contrôlé (viole OE.PHYS).
