@@ -54,7 +54,7 @@ Every OpenSSL call the module makes with a NULL library context goes to a privat
 | `fhsm_memory.c` | Secure heap wrappers, `fhsm_zeroize`, `fhsm_ct_memcmp` | internal |
 | `fhsm_crypto.c` | EVP wrappers, KAT runner, provider load/unload | internal |
 | `fhsm_drbg.c` | Health-tested front-end to OpenSSL's DRBG (`docs/RNG.md`) | internal |
-| `fhsm_audit.c` | Append-only HMAC-chained log | internal |
+| `fhsm_audit.c` | Append-only log, chained by HMAC | internal |
 | `fhsm_token.c` | Fixed-layout binary token file (`docs/TOKEN_STORE_FORMAT.md`), PIN derivation, DEK wrap/unwrap, object store, throttle, lockout | internal |
 | `fhsm_token_tpm.c`, `fhsm_tpm.c` | Optional TPM 2.0 sealing of the DEK (§11.3) | internal |
 | `fhsm_session.c` | Bounded session table (128), slot↔token attach, role tracking | internal |
