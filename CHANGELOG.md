@@ -185,6 +185,16 @@ project adheres to [Semantic Versioning](https://semver.org/).
   put in place once the token file is written; a TPM that cannot seal
   refuses the re-initialisation and leaves the token as it was. Only tokens
   created with `FHSM_TPM_SEALING=1` were affected. `tests/test_tpm.c` [G].
+* **An operation whose audit record could not be written still returned
+  its result.** When the audit line or its `fdatasync` failed, the module
+  latched its error state, but the call that wrote the event ignored the
+  failure, and so did every call after it: `C_Sign` returned its signature,
+  `C_Decrypt` its plaintext, `C_UnwrapKey` its new key, with no durable
+  record of them. Signing, verifying, encrypting, decrypting, wrapping,
+  unwrapping, deriving, encapsulating and decapsulating now fail with
+  `CKR_FUNCTION_FAILED` in that case: the output is wiped and its length set
+  to 0, and a key the call created is destroyed. `docs/AUDIT_DURABILITY.md`,
+  `tests/test_audit_failure_op.c`.
 
 ## [2.10.0] --- 2026-12-12
 

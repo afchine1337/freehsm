@@ -134,14 +134,19 @@ of not sharing the barrier.** The code then held the audit mutex across the
    does not care about a fraction of a millisecond; a service serving eight
    clients cares about 242 → 674 sig/s.
 
-**What happens when the barrier fails is not yet what point 1 says.** A failed
-write or `fdatasync` latches the module's error state, so every later call is
-refused. But the call that wrote the event does not see the failure: every
-`fhsm_audit_event` call in `src/fhsm_pkcs11.c` discards its result, and
-`C_Sign` returns its signature anyway. One signature can therefore reach a
-client with no durable record of it — the case this page calls the one the
-log exists to prevent — before the module stops. Found reviewing this page on
-2026-12-17; not yet fixed.
+**What a failed barrier does to the call that took it.** A failed write or
+`fdatasync` latches the module's error state, and a failed barrier stays
+failed, so every later event fails too. (The error state itself is not
+checked by most entry points, `C_SignInit` and `C_Sign` among them; that is
+a separate fix.) Until 2.11.0 the call that wrote the event did not see the failure:
+every `fhsm_audit_event` call in `src/fhsm_pkcs11.c` discarded its result,
+and `C_Sign` returned its signature anyway, one delivery with no durable
+record, the case this page exists to rule out. Found reviewing this page on
+2026-12-17. Now an operation that succeeded and could not be recorded fails
+with `CKR_FUNCTION_FAILED`: its output is wiped and its length set to 0, and
+a key it created (unwrap, derive, encapsulate, decapsulate) is destroyed.
+`tests/test_audit_failure_op.c` fails the barrier of one call and checks
+sign, encrypt, decrypt, wrap and unwrap.
 
 ### Built, and what it did to the module
 

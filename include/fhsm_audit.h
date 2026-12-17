@@ -224,6 +224,12 @@ size_t fhsm_audit_current_path(char *out, size_t cap);
 
 void fhsm_audit_barrier_stats(uint64_t *events, uint64_t *barriers);
 
+#ifdef FHSM_AUDIT_TEST_HOOKS
+/* Test seam: fail the next barrier. Compiled only into the object the test
+ * rule for tests/test_audit_failure_op builds; absent from the library. */
+void fhsm_audit_test_fail_next_sync(void);
+#endif
+
 /* Emit one event line. The variadic part is a NULL-terminated list of
  * (const char *key, const char *value) pairs that will be serialized
  * into the JSON "params" object. Values must be safe-ASCII (the
