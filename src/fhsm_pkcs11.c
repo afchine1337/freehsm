@@ -3093,6 +3093,10 @@ typedef struct fhsm_op_s {
      * when the slot is initialised. The single-part call may not finish an
      * operation that has taken a part: see op_single_part_refused. */
     int         multi;
+    /* Set once the operation has written its audit event: a multi-part
+     * operation records itself once, at the first call that hands data over
+     * (audit_op_output). Cleared when the slot is initialised. */
+    int         audited;
     /* CKM_TLS_MAC (2.8.0): the PRF's hash mechanism, or CKM_TLS_PRF, and
      * the label, 1 "server finished" or 2 "client finished". The length is
      * mac_out_len. */
@@ -8131,6 +8135,50 @@ static CK_RV audit_settle_key(fhsm_rv_t audit_rv, fhsm_token_t *t,
     return FHSM_RV_FUNCTION_FAILED;
 }
 
+/* A multi-part operation records itself once, before its first output.
+ *
+ * C_EncryptUpdate, C_DecryptUpdate, their Finals and the MAC branches of
+ * C_SignFinal wrote no audit event at all: a message decrypted in parts left
+ * no trace, where the same message decrypted in one call did. Now the
+ * operation writes one event at the first call that hands data over -- an
+ * Update that outputs something, or the Final -- under the rule above: if
+ * the record cannot be made durable, nothing is handed over and the
+ * operation ends. A Final after a recorded Update does not record again; a
+ * Final that ends in an error records that error if nothing was recorded
+ * before. One event per operation, as for the single-part calls, rather than
+ * one barrier per part. */
+static CK_RV audit_op_output(fhsm_op_t *op, fhsm_audit_event_t ev,
+                             CK_SESSION_HANDLE hSession, CK_RV rv,
+                             unsigned char *out, CK_ULONG *out_len, int final) {
+    if (op->audited) return rv;
+    /* A length query hands nothing over. */
+    if (!final && (rv != FHSM_RV_OK || !out || !out_len || *out_len == 0)) return rv;
+    op->audited = 1;
+    fhsm_rv_t audit_rv = fhsm_audit_event(ev, -1, (int)hSession,
+                                          fhsm_session_role(hSession),
+                                          (fhsm_rv_t)rv, "mode", "multipart",
+                                          FHSM_AUDIT_END);
+    CK_RV r = audit_settle(audit_rv, rv, out, out_len);
+    if (r != rv) op->active = 0;
+    return r;
+}
+
+/* A MAC verification records its answer, as an asymmetric one does
+ * (verify_asymmetric). The MAC branches of C_Verify and C_VerifyFinal
+ * returned without a line, so a run of forged MACs left nothing to see. A
+ * verification hands over only its decision; if the line cannot be made
+ * durable, CKR_OK becomes CKR_FUNCTION_FAILED, and a refusal stays one. */
+static CK_RV audit_verify(CK_SESSION_HANDLE hSession, CK_RV rv, int multipart) {
+    fhsm_rv_t audit_rv = multipart
+        ? fhsm_audit_event(FHSM_EV_VERIFY, -1, (int)hSession,
+                           fhsm_session_role(hSession), (fhsm_rv_t)rv,
+                           "mode", "multipart", FHSM_AUDIT_END)
+        : fhsm_audit_event(FHSM_EV_VERIFY, -1, (int)hSession,
+                           fhsm_session_role(hSession), (fhsm_rv_t)rv,
+                           FHSM_AUDIT_END);
+    return audit_settle(audit_rv, rv, NULL, NULL);
+}
+
 CK_RV C_DeriveKey(CK_SESSION_HANDLE hSession, CK_MECHANISM *pMechanism,
                    CK_OBJECT_HANDLE hBaseKey, CK_ATTRIBUTE *pTemplate,
                    CK_ULONG ulCount, CK_OBJECT_HANDLE *phKey) {
@@ -12544,6 +12592,12 @@ CK_RV C_GetAttributeValue(CK_SESSION_HANDLE hSession, CK_OBJECT_HANDLE hObject,
     int fhsm_buf_too_small = 0;
     int fhsm_type_invalid  = 0;   /* an attribute this object does not have */
     int fhsm_sensitive     = 0;   /* a value that may not be revealed was requested */
+    /* Which entries received a private or secret key's value in clear: one
+     * audit line for the call, and the values withdrawn if it cannot be
+     * written. FHSM_MAX_TEMPLATE_ATTRS bounds ulCount above. */
+    unsigned char fhsm_revealed[FHSM_MAX_TEMPLATE_ATTRS];
+    int fhsm_n_revealed = 0;
+    memset(fhsm_revealed, 0, sizeof fhsm_revealed);
     for (CK_ULONG i = 0; i < ulCount; ++i) {
         const void *src = NULL; size_t src_len = 0;
         unsigned char bval = 0;
@@ -13163,8 +13217,28 @@ CK_RV C_GetAttributeValue(CK_SESSION_HANDLE hSession, CK_OBJECT_HANDLE hObject,
         } else {
             memcpy(pTemplate[i].pValue, src, src_len);
             pTemplate[i].ulValueLen = (CK_ULONG)src_len;
+            if (priv_used || (pTemplate[i].type == CKA_VALUE
+                              && cko_class == CKO_SECRET_KEY)) {
+                fhsm_revealed[i] = 1;
+                fhsm_n_revealed++;
+            }
         }
         if (priv_used) OPENSSL_cleanse(priv_raw, sizeof priv_raw);
+    }
+    /* A key value that left in clear is recorded, as one that leaves wrapped
+     * is; if the line cannot be made durable, the values are withdrawn. */
+    if (fhsm_n_revealed) {
+        fhsm_rv_t audit_rv = fhsm_audit_event(FHSM_EV_KEY_VALUE_READ, -1, (int)hSession,
+                                              fhsm_session_role(hSession), FHSM_RV_OK,
+                                              FHSM_AUDIT_END);
+        if (audit_rv != FHSM_RV_OK) {
+            for (CK_ULONG i = 0; i < ulCount; ++i) {
+                if (!fhsm_revealed[i]) continue;
+                OPENSSL_cleanse(pTemplate[i].pValue, (size_t)pTemplate[i].ulValueLen);
+                pTemplate[i].ulValueLen = (CK_ULONG)-1;
+            }
+            return FHSM_RV_FUNCTION_FAILED;
+        }
     }
     /* PKCS#11 v3.2 C_GetAttributeValue : if any requested attribute did
      * not fit the supplied buffer, return CKR_BUFFER_TOO_SMALL (#125). */
@@ -15042,6 +15116,7 @@ static fhsm_rv_t op_init(fhsm_op_t *op, CK_SESSION_HANDLE hSession,
     op->enc_pending = 0;
     op->dec_tail_len = 0;
     op->multi = 0;
+    op->audited = 0;
     /* CKA_ALWAYS_AUTHENTICATE, read once here rather than at each entry point
      * (§5.6). Every C_*Init reaches op_init, so the flag is carried by every
      * operation that holds a key handle, whether or not that operation is one
@@ -18785,7 +18860,7 @@ CK_RV C_Verify(CK_SESSION_HANDLE hSession, unsigned char *pData,
                           ? op->mac_out_len : mac_len;
         int vok = ulSigLen == want_len && fhsm_ct_memcmp(mac, pSig, want_len) == 0;
         OPENSSL_cleanse(mac, sizeof mac);
-        return vok ? FHSM_RV_OK : FHSM_RV_SIGNATURE_INVALID;
+        return audit_verify(hSession, vok ? FHSM_RV_OK : FHSM_RV_SIGNATURE_INVALID, 0);
     }
 
     if (op->mechanism == 0x00001228UL /* CKM_POLY1305 */) {
@@ -18796,7 +18871,7 @@ CK_RV C_Verify(CK_SESSION_HANDLE hSession, unsigned char *pData,
         int vok = rv == FHSM_RV_OK && ulSigLen == 16 && fhsm_ct_memcmp(mac, pSig, 16) == 0;
         OPENSSL_cleanse(mac, sizeof mac);
         if (rv != FHSM_RV_OK) return rv;
-        return vok ? FHSM_RV_OK : FHSM_RV_SIGNATURE_INVALID;
+        return audit_verify(hSession, vok ? FHSM_RV_OK : FHSM_RV_SIGNATURE_INVALID, 0);
     }
 
     if (mech_is_cbcmac(op->mechanism)) {
@@ -18807,7 +18882,7 @@ CK_RV C_Verify(CK_SESSION_HANDLE hSession, unsigned char *pData,
                && fhsm_ct_memcmp(mac, pSig, op->mac_out_len) == 0;
         OPENSSL_cleanse(mac, sizeof mac);
         if (rv != FHSM_RV_OK) return rv;
-        return vok ? FHSM_RV_OK : FHSM_RV_SIGNATURE_INVALID;
+        return audit_verify(hSession, vok ? FHSM_RV_OK : FHSM_RV_SIGNATURE_INVALID, 0);
     }
 
     if (mech_is_cmac(op->mechanism) || op->mechanism == CKM_AES_GMAC) {
@@ -18835,9 +18910,13 @@ CK_RV C_Verify(CK_SESSION_HANDLE hSession, unsigned char *pData,
         size_t mac_len = (op->mechanism == CKM_AES_GMAC && op->gcm_tag_len)
                          ? op->gcm_tag_len
                          : (op->mechanism == CKM_AES_GMAC) ? 16 : cmac_tag_len(op);
-        if (ulSigLen != mac_len) { OPENSSL_cleanse(mac, sizeof mac); return FHSM_RV_SIGNATURE_INVALID; }
-        return (fhsm_ct_memcmp(mac, pSig, mac_len) == 0) ? FHSM_RV_OK
-                                                          : FHSM_RV_SIGNATURE_INVALID;
+        if (ulSigLen != mac_len) {
+            OPENSSL_cleanse(mac, sizeof mac);
+            return audit_verify(hSession, FHSM_RV_SIGNATURE_INVALID, 0);
+        }
+        const int cok = fhsm_ct_memcmp(mac, pSig, mac_len) == 0;
+        OPENSSL_cleanse(mac, sizeof mac);
+        return audit_verify(hSession, cok ? FHSM_RV_OK : FHSM_RV_SIGNATURE_INVALID, 0);
     }
 
     /* Asymmetric: one implementation, reached from here and from
@@ -19809,7 +19888,7 @@ CK_RV C_SignFinal(CK_SESSION_HANDLE hSession, unsigned char *pSig,
         OPENSSL_cleanse(bm, sizeof bm);
         *pulSigLen = br == FHSM_RV_OK ? bl : 0;
         op->active = 0;
-        return br;
+        return audit_op_output(op, FHSM_EV_SIGN, hSession, br, pSig, pulSigLen, 1);
     }
     /* CBC-MAC: the chain C_SignUpdate built, or the empty message. The
      * length is checked before the chain is finished, so a
@@ -19829,7 +19908,7 @@ CK_RV C_SignFinal(CK_SESSION_HANDLE hSession, unsigned char *pSig,
         OPENSSL_cleanse(cm, sizeof cm);
         *pulSigLen = cr == FHSM_RV_OK ? cml : 0;
         op->active = 0;
-        return cr;
+        return audit_op_output(op, FHSM_EV_SIGN, hSession, cr, pSig, pulSigLen, 1);
     }
     const size_t fmac = mac_stream_len(op);
     if (fmac == 0) {
@@ -19859,7 +19938,7 @@ CK_RV C_SignFinal(CK_SESSION_HANDLE hSession, unsigned char *pSig,
     if (op->mac_ctx) { EVP_MAC_CTX_free(op->mac_ctx); op->mac_ctx = NULL; }
     *pulSigLen = rv == FHSM_RV_OK ? fmac : 0;
     op->active = 0;
-    return rv;
+    return audit_op_output(op, FHSM_EV_SIGN, hSession, rv, pSig, pulSigLen, 1);
 }
 
 /* PKCS#11 v3.2 §C.6.13.6 / §C.6.13.7 : C_VerifyUpdate and C_VerifyFinal.
@@ -20033,7 +20112,7 @@ CK_RV C_VerifyFinal(CK_SESSION_HANDLE hSession, unsigned char *pSig,
         int bok = br == FHSM_RV_OK && ulSigLen == bl && fhsm_ct_memcmp(bm, pSig, bl) == 0;
         OPENSSL_cleanse(bm, sizeof bm);
         if (br != FHSM_RV_OK) return br;
-        return bok ? FHSM_RV_OK : FHSM_RV_SIGNATURE_INVALID;
+        return audit_verify(hSession, bok ? FHSM_RV_OK : FHSM_RV_SIGNATURE_INVALID, 1);
     }
     /* CBC-MAC: as in C_SignFinal. */
     if (mech_is_cbcmac(op->mechanism)) {
@@ -20049,7 +20128,7 @@ CK_RV C_VerifyFinal(CK_SESSION_HANDLE hSession, unsigned char *pSig,
                && fhsm_ct_memcmp(cm, pSig, op->mac_out_len) == 0;
         OPENSSL_cleanse(cm, sizeof cm);
         if (cr != FHSM_RV_OK) return cr;
-        return cok ? FHSM_RV_OK : FHSM_RV_SIGNATURE_INVALID;
+        return audit_verify(hSession, cok ? FHSM_RV_OK : FHSM_RV_SIGNATURE_INVALID, 1);
     }
     const size_t fmac = mac_stream_len(op);
     if (fmac == 0) {
@@ -20079,7 +20158,7 @@ CK_RV C_VerifyFinal(CK_SESSION_HANDLE hSession, unsigned char *pSig,
     int ok = (ulSigLen == fmac) && (mac_len >= fmac) &&
              (fhsm_ct_memcmp(mac, pSig, fmac) == 0);
     OPENSSL_cleanse(mac, sizeof mac);
-    return ok ? FHSM_RV_OK : FHSM_RV_SIGNATURE_INVALID;
+    return audit_verify(hSession, ok ? FHSM_RV_OK : FHSM_RV_SIGNATURE_INVALID, 1);
 }
 
 /* ---------------------------------------------------------------------------
@@ -20223,7 +20302,12 @@ CK_RV C_SignRecover(CK_SESSION_HANDLE hSession, unsigned char *pData, CK_ULONG u
     /* A raw block not below the modulus is not a value RSA can sign. */
     if (!ok) return raw ? 0x00000020UL /* CKR_DATA_INVALID */ : FHSM_RV_FUNCTION_FAILED;
     *pulSignatureLen = (CK_ULONG)sl;
-    return FHSM_RV_OK;
+    /* A signature like C_Sign's, and recorded like one: this returned
+     * without a line. */
+    fhsm_rv_t audit_rv = fhsm_audit_event(FHSM_EV_SIGN, -1, (int)hSession,
+                                          fhsm_session_role(hSession), FHSM_RV_OK,
+                                          "mode", "recover", FHSM_AUDIT_END);
+    return audit_settle(audit_rv, FHSM_RV_OK, pSignature, pulSignatureLen);
 }
 
 CK_RV C_VerifyRecover(CK_SESSION_HANDLE hSession, unsigned char *pSignature,
@@ -20249,7 +20333,14 @@ CK_RV C_VerifyRecover(CK_SESSION_HANDLE hSession, unsigned char *pSignature,
           && EVP_PKEY_verify_recover(c, out, &ol, pSignature, ulSignatureLen) > 0;
     EVP_PKEY_CTX_free(c);
     EVP_PKEY_free(pk);
-    if (!ok) { r->active = 0; return FHSM_RV_SIGNATURE_INVALID; }
+    if (!ok) {
+        r->active = 0;
+        fhsm_rv_t audit_rv = fhsm_audit_event(FHSM_EV_VERIFY, -1, (int)hSession,
+                                              fhsm_session_role(hSession),
+                                              FHSM_RV_SIGNATURE_INVALID,
+                                              "mode", "recover", FHSM_AUDIT_END);
+        return audit_settle(audit_rv, FHSM_RV_SIGNATURE_INVALID, NULL, NULL);
+    }
     if (raw && ol < k) {                       /* the whole block, leading zeros kept */
         memmove(out + (k - ol), out, ol);
         memset(out, 0, k - ol);
@@ -20260,7 +20351,10 @@ CK_RV C_VerifyRecover(CK_SESSION_HANDLE hSession, unsigned char *pSignature,
     memcpy(pData, out, ol);
     *pulDataLen = (CK_ULONG)ol;
     r->active = 0;
-    return FHSM_RV_OK;
+    fhsm_rv_t audit_rv = fhsm_audit_event(FHSM_EV_VERIFY, -1, (int)hSession,
+                                          fhsm_session_role(hSession), FHSM_RV_OK,
+                                          "mode", "recover", FHSM_AUDIT_END);
+    return audit_settle(audit_rv, FHSM_RV_OK, pData, pulDataLen);
 }
 
 static void vsig_end(CK_SESSION_HANDLE hSession) {
@@ -21192,7 +21286,8 @@ static CK_RV cts_final(CK_SESSION_HANDLE hSession, fhsm_op_t *op, int enc,
     *pulLastLen = rv == FHSM_RV_OK ? (CK_ULONG)n : 0;
     op_free_multipart(op);
     op->active = 0;
-    return rv;
+    return audit_op_output(op, enc ? FHSM_EV_ENCRYPT : FHSM_EV_DECRYPT, hSession,
+                           rv, pLast, pulLastLen, 1);
 }
 
 CK_RV C_EncryptUpdate(CK_SESSION_HANDLE hSession, unsigned char *pPart,
@@ -21249,7 +21344,8 @@ CK_RV C_EncryptUpdate(CK_SESSION_HANDLE hSession, unsigned char *pPart,
     }
     if (block) op->enc_pending = (uint32_t)((op->enc_pending + ulPartLen) % bs);
     *pulEncLen = (CK_ULONG)out_len;
-    return FHSM_RV_OK;
+    return audit_op_output(op, FHSM_EV_ENCRYPT, hSession, FHSM_RV_OK,
+                           pEnc, pulEncLen, 0);
 }
 
 CK_RV C_EncryptFinal(CK_SESSION_HANDLE hSession, unsigned char *pLast,
@@ -21309,7 +21405,8 @@ CK_RV C_EncryptFinal(CK_SESSION_HANDLE hSession, unsigned char *pLast,
     *pulLastLen = (CK_ULONG)total;
     EVP_CIPHER_CTX_free(op->cipher_ctx); op->cipher_ctx = NULL;
     op->active = 0;
-    return FHSM_RV_OK;
+    return audit_op_output(op, FHSM_EV_ENCRYPT, hSession, FHSM_RV_OK,
+                           pLast, pulLastLen, 1);
 }
 
 /* How many bytes will this C_DecryptUpdate actually produce?
@@ -21476,7 +21573,8 @@ CK_RV C_DecryptUpdate(CK_SESSION_HANDLE hSession, unsigned char *pEnc,
         op->dec_tail_len = (uint32_t)(total - emit);
         OPENSSL_free(in);
         *pulPartLen = (CK_ULONG)gout;
-        return FHSM_RV_OK;
+        return audit_op_output(op, FHSM_EV_DECRYPT, hSession, FHSM_RV_OK,
+                               pPart, pulPartLen, 0);
     }
     { int dk = op_cipher_kind(op->mechanism);
       size_t bound = (dk == 2 || dk == 3) ? ulEncLen + op_block_len(op->mechanism) : ulEncLen;
@@ -21499,7 +21597,8 @@ CK_RV C_DecryptUpdate(CK_SESSION_HANDLE hSession, unsigned char *pEnc,
         op->active = 0; return FHSM_RV_FUNCTION_FAILED;
     }
     *pulPartLen = (CK_ULONG)out_len;
-    return FHSM_RV_OK;
+    return audit_op_output(op, FHSM_EV_DECRYPT, hSession, FHSM_RV_OK,
+                           pPart, pulPartLen, 0);
 }
 
 CK_RV C_DecryptFinal(CK_SESSION_HANDLE hSession, unsigned char *pLast,
@@ -21563,7 +21662,8 @@ CK_RV C_DecryptFinal(CK_SESSION_HANDLE hSession, unsigned char *pLast,
             EVP_CIPHER_CTX_free(op->cipher_ctx); op->cipher_ctx = NULL;
             *pulLastLen = 0;
             op->active = 0;
-            return FHSM_RV_ENCRYPTED_DATA_INVALID;
+            return audit_op_output(op, FHSM_EV_DECRYPT, hSession,
+                                   FHSM_RV_ENCRYPTED_DATA_INVALID, pLast, pulLastLen, 1);
         }
         if (erv != FHSM_RV_OK) { op->active = 0; return erv; }
         if (*pulLastLen < exact) {
@@ -21585,8 +21685,10 @@ CK_RV C_DecryptFinal(CK_SESSION_HANDLE hSession, unsigned char *pLast,
             op->dec_tail_len = 0;
             *pulLastLen = 0;
             op->active = 0;
-            return short_ct ? FHSM_RV_ENCRYPTED_DATA_LEN_RANGE
-                            : FHSM_RV_FUNCTION_FAILED;
+            return audit_op_output(op, FHSM_EV_DECRYPT, hSession,
+                                   short_ct ? FHSM_RV_ENCRYPTED_DATA_LEN_RANGE
+                                            : FHSM_RV_FUNCTION_FAILED,
+                                   pLast, pulLastLen, 1);
         }
         op->dec_tail_len = 0;
     }
@@ -21598,7 +21700,10 @@ CK_RV C_DecryptFinal(CK_SESSION_HANDLE hSession, unsigned char *pLast,
     op->active = 0;
     /* Final fails if tag verification fails. PKCS#11 maps this to
      * CKR_ENCRYPTED_DATA_INVALID. */
-    return ok == 1 ? FHSM_RV_OK : FHSM_RV_ENCRYPTED_DATA_INVALID;
+    if (ok != 1) *pulLastLen = 0;
+    return audit_op_output(op, FHSM_EV_DECRYPT, hSession,
+                           ok == 1 ? FHSM_RV_OK : FHSM_RV_ENCRYPTED_DATA_INVALID,
+                           pLast, pulLastLen, 1);
 }
 
 /* ---------------------------------------------------------------------------

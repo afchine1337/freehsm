@@ -148,6 +148,30 @@ a key it created (unwrap, derive, encapsulate, decapsulate) is destroyed.
 `tests/test_audit_failure_op.c` fails the barrier of one call and checks
 sign, encrypt, decrypt, wrap and unwrap.
 
+**Which calls write a line.** The same review counted the calls that hand a
+result over and found some that wrote none: encryption and decryption in
+several calls, the MAC branches of `C_SignFinal`, `C_Verify` and
+`C_VerifyFinal`, `C_SignRecover`, `C_VerifyRecover`, and
+`C_GetAttributeValue` handing a key's value over in clear. Since 2.11.0:
+
+- a multi-part operation writes one line, with `"mode":"multipart"`, at the
+  first call that hands data over: the first `Update` that outputs
+  something, or the `Final`. One barrier per operation, not one per part. A
+  `Final` that ends in an error writes that error if nothing was written
+  before;
+- a verification writes its answer, `CKR_SIGNATURE_INVALID` included, so
+  forged MACs cannot be tried without a trace;
+- a private or secret key's value read in clear writes `key_value_read`, as
+  a key leaving wrapped writes `wrap`.
+
+Each takes the rule above: no durable line, no result. The data a failed
+`Update` would have handed over is wiped and the operation ends; a
+verification that cannot be recorded answers `CKR_FUNCTION_FAILED`, not
+`CKR_OK`; a key value is withdrawn. `tests/test_audit_coverage.c` counts the
+lines each of these adds and fails the barrier of each kind of call. Not
+written yet: `C_DigestKey`, and key generation, which is recorded as the
+object it creates rather than as an event of its own.
+
 ### Built, and what it did to the module
 
 | threads | before | after | with no durable write at all |

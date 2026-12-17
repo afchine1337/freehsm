@@ -213,6 +213,21 @@ project adheres to [Semantic Versioning](https://semver.org/).
   event latched the error state: `C_InitToken`, `C_OpenSession` and, with
   the fix above, every operation failed. A stream now gets its lines and no barrier.
   `tests/audit_switch.sh`, `tests/test_audit_fsync.c`.
+* **Some results left the module with no audit line at all.** A message
+  encrypted or decrypted in several calls (`C_EncryptUpdate`,
+  `C_EncryptFinal`, `C_DecryptUpdate`, `C_DecryptFinal`), a MAC computed in
+  several calls (`C_SignFinal` with HMAC, CMAC, CBC-MAC or BLAKE2b), a MAC
+  verification (`C_Verify` and `C_VerifyFinal`), `C_SignRecover`,
+  `C_VerifyRecover` and a key's value read in clear by
+  `C_GetAttributeValue` wrote nothing to the log, where the same operations
+  done in one call, or a key leaving wrapped, did. A run of forged MACs, or
+  a key read out in clear, left no trace. A multi-part operation now writes
+  one line, at the first call that hands data over; a verification writes
+  its answer, refusals included; a key value read in clear writes a
+  `key_value_read` line. Each follows the rule above: if the line cannot be
+  made durable, nothing is handed over and the call fails with
+  `CKR_FUNCTION_FAILED`. `docs/AUDIT_DURABILITY.md`,
+  `tests/test_audit_coverage.c`.
 
 ## [2.10.0] --- 2026-12-12
 
