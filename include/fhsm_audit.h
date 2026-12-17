@@ -136,7 +136,13 @@ typedef enum fhsm_audit_event_e {
      * it was. At the end, as the comment at the top of this list asks, though
      * 50 and 51, beside UNWRAP and DERIVE, are free. */
     FHSM_EV_ENCAPSULATE      = 86,
-    FHSM_EV_DECAPSULATE      = 87
+    FHSM_EV_DECAPSULATE      = 87,
+    /* C_GetAttributeValue handed over a private or secret key's value in
+     * clear: CKA_VALUE of a secret key, or a private key's value or RSA
+     * components, from a key that is neither sensitive nor unextractable.
+     * C_WrapKey writes a line when a key leaves wrapped; leaving in clear
+     * wrote none. */
+    FHSM_EV_KEY_VALUE_READ   = 88
 } fhsm_audit_event_t;
 
 /* Open the audit log for a given token. Creates the file if absent,

@@ -149,6 +149,7 @@ static const char *event_name(fhsm_audit_event_t ev) {
         case FHSM_EV_IDENTITY_LIMITED: return "identity_limited";
         case FHSM_EV_ENCAPSULATE:      return "encapsulate";
         case FHSM_EV_DECAPSULATE:      return "decapsulate";
+        case FHSM_EV_KEY_VALUE_READ:   return "key_value_read";
         default:                       return "unknown";
     }
 }
