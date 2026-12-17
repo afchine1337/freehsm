@@ -164,7 +164,7 @@ struct pkiops_key {
     int           is_private;
     unsigned long key_type;     /* CKA_KEY_TYPE */
     char          label[65];    /* truncated if longer */
-    char          alg[16];      /* pkiops_alg_name of its algorithm, or "" for
+    char          alg[32];      /* pkiops_alg_name of its algorithm, or "" for
                                  * a key these tools do not sign with or whose
                                  * label is not unique */
 };
@@ -199,7 +199,7 @@ struct pkiops_object {
     unsigned long         key_type;   /* CKA_KEY_TYPE; 0 for a certificate */
     char                  label[65];  /* truncated if longer; "" if none */
     char                  id[41];     /* CKA_ID in hex, first 20 bytes; "" if none */
-    char                  alg[16];    /* a secret key's kind: "aes256", "hmac"; else "" */
+    char                  alg[32];    /* a secret key's kind: "aes256", "hmac"; else "" */
 };
 /* The objects of the classes in `classes` a session can see -- private and
  * secret keys only once logged in -- certificates first, in a malloc'd array
