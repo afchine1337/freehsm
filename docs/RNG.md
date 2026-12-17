@@ -73,12 +73,16 @@ Six identical bytes in a row raise the alarm.
 
 ### 3.2 Adaptive Proportion Test (APT)
 
-| Parameter | Value in the code |
+| Parameter | Value |
 |---|---|
+| α | 2^-40 |
+| H | 8 |
 | W (window, bytes) | 512 |
-| Cutoff | alarm when the window's first byte value occurs more than 51 times, i.e. at the 52nd occurrence |
+| Cutoff C = 1 + CRITBINOM(512, 2^-8, 1 − α) | 19 |
 
-**This cutoff is not the one SP 800-90B gives.** The code comment cites Appendix C for 51, but the cutoff for W = 512 and H = 8 is C = 1 + CRITBINOM(512, 2^-8, 1 − α): 13 for α = 2^-20 (the value in SP 800-90B's table), 19 for α = 2^-40. With 51 the test still fires on a grossly biased output, but it is far less sensitive than its stated α. A fix belongs in `src/fhsm_drbg.c`, not here.
+The window's first byte value is counted, itself included; the alarm fires when the count reaches 19. (α = 2^-20, the value SP 800-90B tabulates, would give 13.)
+
+Up to 2.10.0 the cutoff was 51, attributed to an SP 800-90B table that gives no such value, and the alarm fired at the 52nd occurrence: a test far less sensitive than its stated α. `tests/test_drbg_health.c` checks both sides of both cutoffs: 5 and 6 identical bytes for the RCT, 18 and 19 occurrences for the APT, a window boundary, a window split over two calls.
 
 ### 3.3 Continuous test (CRNGT)
 
@@ -131,7 +135,7 @@ What an operator can watch from outside:
 
 In a FIPS-conformant run, the DRBG is the OpenSSL FIPS provider's CTR_DRBG, and its seed comes from that provider's entropy source; both are covered by the provider's own validation, for the provider version in use. The module adds nothing to that boundary and claims nothing beyond it.
 
-The module's layer (its sources, the SHA-384 conditioning, the RCT, APT and CRNGT on output) is its own code. What a reviewer would look at: `src/fhsm_drbg.c`; whether the RCT and the APT fire on an artificially biased stream (no test in `tests/` does this yet); and the APT cutoff in §3.2.
+The module's layer (its sources, the SHA-384 conditioning, the RCT, APT and CRNGT on output) is its own code. What a reviewer would look at: `src/fhsm_drbg.c`; and whether the RCT and the APT fire on an artificially biased stream, which `tests/test_drbg_health.c` shows through `fhsm_drbg_health_check()`, an internal entry point that runs the tests on bytes the caller supplies.
 
 ---
 

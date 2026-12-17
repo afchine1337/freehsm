@@ -18,22 +18,26 @@
 /* ===========================================================================
  * fhsm_drbg.h --- Hardened DRBG front-end for FreeHSM C.
  *
- * Wraps OpenSSL's FIPS-validated CTR_DRBG-AES-256 with :
- *   - Multi-source entropy seed (getrandom + RDRAND + /dev/urandom +
- *     CPU TSC jitter), SHA-256 conditioned per SP 800-90C.
- *   - NIST SP 800-90B health tests on every byte produced :
- *       * RCT : Repetition Count Test (cutoff C=6 for H=8, α=2^-40)
- *       * APT : Adaptive Proportion Test (W=512, C=51, α=2^-40)
+ * Wraps OpenSSL's CTR_DRBG-AES-256 (the FIPS provider's in a FIPS run)
+ * with :
+ *   - Additional input from several sources (getrandom + RDRAND +
+ *     /dev/urandom + clock jitter), SHA-384 conditioned, given to
+ *     RAND_add with an entropy estimate of 0. OpenSSL seeds the DRBG.
+ *   - The SP 800-90B health tests, applied to every byte returned by
+ *     fhsm_drbg_bytes (not to key generation, which OpenSSL draws for
+ *     directly) :
+ *       * RCT : Repetition Count Test (C=6 for H=8, α=2^-40)
+ *       * APT : Adaptive Proportion Test (W=512, C=19 for H=8, α=2^-40)
  *   - Continuous test (CRNGT) : compare 16-byte blocks across calls.
- *   - Auto-reseed every 1,000,000 bytes OR every 3600 seconds, whichever
- *     comes first (SP 800-90A §10.2.1.5 conservative interpretation).
+ *   - Additional-input refresh every 1 MiB OR every 3600 seconds,
+ *     whichever comes first.
  *
- * On any health-test failure the module is latched into ERROR state
- * and every subsequent fhsm_rng_bytes call returns FHSM_RV_RNG_FAILURE.
- * This is intentional --- a failed DRBG is a Category 1 incident and
- * the operator MUST restart the service after diagnostics.
+ * On any health-test failure the module is latched into ERROR state;
+ * the failing call returns FHSM_RV_RNG_FAILURE and every later
+ * fhsm_drbg_bytes call FHSM_RV_FUNCTION_FAILED. The operator restarts
+ * the service. See docs/RNG.md.
  *
- * Thread-safety : all state is guarded by a pthread mutex (fhsm_drbg_mtx).
+ * Thread-safety : all state is guarded by a pthread mutex (g_mtx).
  * ========================================================================= */
 
 #ifndef FHSM_DRBG_H
@@ -75,6 +79,12 @@ typedef struct fhsm_drbg_stats_s {
 } fhsm_drbg_stats_t;
 
 void fhsm_drbg_get_stats(fhsm_drbg_stats_t *out);
+
+/* Runs the health tests on caller-supplied bytes, with the module's own
+ * state and cutoffs: FHSM_RV_OK, or FHSM_RV_RNG_FAILURE and the module
+ * latched into ERROR, as for DRBG output. For tests/test_drbg_health.c;
+ * not exported. */
+fhsm_rv_t fhsm_drbg_health_check(const uint8_t *buf, size_t n);
 
 #ifdef __cplusplus
 }

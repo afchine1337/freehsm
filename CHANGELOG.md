@@ -152,6 +152,18 @@ project adheres to [Semantic Versioning](https://semver.org/).
   OpenSSL. A forked child that exits writes nothing to its parent's log. And
   once the module's destructor has released its OpenSSL context, no call
   makes an OpenSSL call. `tests/test_finalize_after_release.c`.
+* **The DRBG's Adaptive Proportion Test fired far later than SP 800-90B
+  says.** Its cutoff was 51, attributed to an SP 800-90B table that gives
+  no such value, and the alarm came at the 52nd occurrence of the window's
+  first byte value. For W = 512, H = 8 and α = 2^-40, SP 800-90B §4.4.2
+  gives C = 1 + CRITBINOM(512, 2^-8, 1 − α) = 19, reached now. The test
+  runs on the output of `C_GenerateRandom` and the module's internal draws;
+  a healthy DRBG trips it with probability 2^-40 per 512-byte window, as
+  intended. Nothing had ever fed the health tests a biased stream:
+  `tests/test_drbg_health.c` does, through an internal entry point, and
+  checks both sides of the RCT and APT cutoffs, the window boundary, the
+  CRNGT, and 4 MiB of real output without a false alarm. `docs/RNG.md`
+  rewritten from the code.
 
 ## [2.10.0] --- 2026-12-12
 
