@@ -44,7 +44,7 @@
  *  All state is module-static and guarded by g_mtx. The DRBG is reseed-
  *  every-1M-bytes-or-1h conservative; the SP 800-90A maximum is
  *  2^48 generate calls but few systems get close to that, and the
- *  cost (one extra SHA-256 + a few syscalls) is negligible.
+ *  cost (one extra SHA-384 + a few syscalls) is negligible.
  *
  *  Errors are fatal : on any health-test failure the module is latched
  *  into ERROR state via fhsm_state_latch_error and every subsequent
@@ -86,13 +86,20 @@
  *  and H = 8 (full byte entropy, our nominal post-conditioning), this
  *  gives C = 6.
  *
- *  APT cutoff C uses the critical value of a binomial distribution
- *  with W=512 trials, p=2^-H = 2^-8, α=2^-40. NIST's reference table
- *  in SP 800-90B Appendix C gives C = 51 for these parameters.
+ *  APT cutoff, SP 800-90B §4.4.2: C = 1 + CRITBINOM(W, 2^-H, 1 - α),
+ *  the count of the window's first value, first sample included, at
+ *  which the test fails. W = 512, H = 8, α = 2^-40: C = 19. (α = 2^-20,
+ *  the value SP 800-90B tabulates, gives 13.)
+ *
+ *  This was 51, attributed to "Appendix C", which gives no such value,
+ *  and the alarm fired one occurrence later still, at 52: a test some
+ *  three times less sensitive than the α it claimed. Found reviewing
+ *  docs/RNG.md, 2026-12-17. tests/test_drbg_health.c now checks both
+ *  sides of both cutoffs.
  * ----------------------------------------------------------------------- */
-#define FHSM_RCT_CUTOFF   6      /* successive identical bytes */
+#define FHSM_RCT_CUTOFF   6      /* fail at this many successive identical bytes */
 #define FHSM_APT_WINDOW   512    /* sample window size */
-#define FHSM_APT_CUTOFF   51     /* max times any single byte may appear in window */
+#define FHSM_APT_CUTOFF   19     /* fail when the first value reaches this count in a window */
 
 /* Reseed thresholds : whichever fires first triggers a reseed. */
 #define FHSM_RESEED_BYTES_MAX  (1024UL * 1024UL)    /* 1 MiB output */
@@ -137,7 +144,7 @@ static fhsm_drbg_stats_t g_stats;
  *
  * Each source writes its bytes into the caller-supplied buffer at
  * `dst+offset` and returns the number of bytes written (0 = source
- * unavailable). The final mix is SHA-256(union of all sources).
+ * unavailable). The final mix is SHA-384(union of all sources).
  * ----------------------------------------------------------------------- */
 static size_t entropy_getrandom(uint8_t *dst, size_t cap) {
 #if defined(SYS_getrandom)
@@ -320,7 +327,7 @@ static fhsm_rv_t health_rct_apt(const uint8_t *buf, size_t n) {
             g_apt_window_count++;
             if (b == g_apt_window_byte) {
                 g_apt_seen_in_window++;
-                if (g_apt_seen_in_window > FHSM_APT_CUTOFF) {
+                if (g_apt_seen_in_window >= FHSM_APT_CUTOFF) {
                     g_stats.apt_failures++;
                     fhsm_state_latch_error("DRBG APT alarm");
                     return FHSM_RV_RNG_FAILURE;
@@ -468,4 +475,18 @@ void fhsm_drbg_get_stats(fhsm_drbg_stats_t *out) {
     pthread_mutex_lock(&g_mtx);
     *out = g_stats;
     pthread_mutex_unlock(&g_mtx);
+}
+
+/* The health tests on bytes the caller supplies, exactly as fhsm_drbg_bytes
+ * runs them on DRBG output: same state, same cutoffs, same latching. A DRBG
+ * cannot be made to emit a biased stream on demand, so without this the
+ * tests could only ever be seen passing. Not exported (the library is built
+ * with -fvisibility=hidden); tests/test_drbg_health.c links the objects. */
+fhsm_rv_t fhsm_drbg_health_check(const uint8_t *buf, size_t n) {
+    if (!buf) return FHSM_RV_ARGUMENTS_BAD;
+    pthread_mutex_lock(&g_mtx);
+    fhsm_rv_t rv = health_rct_apt(buf, n);
+    if (rv == FHSM_RV_OK) rv = health_crngt(buf, n);
+    pthread_mutex_unlock(&g_mtx);
+    return rv;
 }
