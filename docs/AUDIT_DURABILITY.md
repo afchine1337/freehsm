@@ -136,9 +136,9 @@ of not sharing the barrier.** The code then held the audit mutex across the
 
 **What a failed barrier does to the call that took it.** A failed write or
 `fdatasync` latches the module's error state, and a failed barrier stays
-failed, so every later event fails too. (The error state itself is not
-checked by most entry points, `C_SignInit` and `C_Sign` among them; that is
-a separate fix.) Until 2.11.0 the call that wrote the event did not see the failure:
+failed, so every later event fails too, and the error state makes every
+later call but `C_Finalize` and the status queries fail
+(`tests/test_error_state.c`). Until 2.11.0 the call that wrote the event did not see the failure:
 every `fhsm_audit_event` call in `src/fhsm_pkcs11.c` discarded its result,
 and `C_Sign` returned its signature anyway, one delivery with no durable
 record, the case this page exists to rule out. Found reviewing this page on

@@ -410,7 +410,7 @@ p11->C_Sign(s, msg, msg_len, sig, &sig_len);
 | `0x80000008`  | `FHSM_RV_RNG_FAILURE`           | **Critique** : DRBG échoue auto-test ; redémarrer le processus  |
 | `0x80000009`  | `FHSM_RV_PROVIDER_UNAVAILABLE`  | depuis `C_Initialize` seulement : un fournisseur OpenSSL requis n'a pas pu être chargé. Le module écrit la raison et la pile d'erreurs OpenSSL sur stderr. Après une mise à jour d'OpenSSL, voir AGD_PRE 3.3.1 |
 
-Les erreurs critiques verrouillent l'état module ERROR. La seule récupération est de redémarrer le processus (per FIPS 140-3 §7.10.5).
+Les erreurs critiques verrouillent l'état module ERROR. Dès lors, tout appel rend `CKR_FUNCTION_FAILED` (`0x6`), sauf `C_Finalize` et les requêtes d'état (`C_GetInfo`, `C_GetSlotList`, `C_GetSlotInfo`, `C_GetTokenInfo`, `C_GetMechanismList`, `C_GetMechanismInfo`). La seule récupération est de redémarrer le processus (per FIPS 140-3 §7.10.5).
 
 ## 7. Maintenance routinière
 

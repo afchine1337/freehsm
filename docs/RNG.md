@@ -113,7 +113,7 @@ A health-test alarm, or `RAND_bytes` failing:
 
 1. latches the module into the error state (`fhsm_state_latch_error`, with "DRBG RCT alarm", "DRBG APT alarm", "DRBG CRNGT repeated block" or "RAND_bytes failed"), which the audit log records;
 2. wipes everything the failing call had produced so far, not only the failing chunk (`OPENSSL_cleanse`), and returns `FHSM_RV_RNG_FAILURE` (`0x80000008`, a vendor-defined code) to that call;
-3. makes every later call that checks the state return `CKR_FUNCTION_FAILED`, `C_GenerateRandom` included.
+3. makes every later call return `CKR_FUNCTION_FAILED`, except `C_Finalize` and the status queries (`C_GetInfo`, `C_GetSlotList`, `C_GetSlotInfo`, `C_GetTokenInfo`, `C_GetMechanismList`, `C_GetMechanismInfo`). Before 2.11.0 only 24 entry points checked the state, and signing, encryption, decryption, verification and digests went on working; `tests/test_error_state.c`.
 
 A draw that fails, in the call that raised the alarm or in one already past the state check when another thread raised it, ends the operation that asked for it. A token is not created or re-initialized, a PIN is not set or changed, the store is not written, an object is not made, a GCM encryption does not run: nothing goes ahead with a salt, nonce, IV or key the generator did not fill. `tests/test_rng_failure_paths.c` latches the module and checks each of these.
 
