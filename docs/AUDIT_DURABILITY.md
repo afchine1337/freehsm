@@ -21,7 +21,7 @@ not symmetric:
 
 | | what is lost |
 |---|---|
-| **Today** — `fsync` before returning | At worst a record of an operation whose result the caller never received. A record with no delivery. |
+| **Built** — durable before returning | At worst a record of an operation whose result the caller never received. A record with no delivery. |
 | **Batched** — return, sync later | At worst a signature the client is holding, with no record that it was ever made. A delivery with no record. |
 
 The first is harmless and self-evident on inspection: an entry exists for
@@ -109,8 +109,8 @@ something when there is nobody to share with. Worth stating plainly: this helps
 a concurrent service and mildly penalises a single-threaded tool.
 
 **So the ~250 sig/s plateau was never the price of durability. It was the price
-of not sharing the barrier.** The current code holds the audit mutex across the
-`fsync`, which is what serialises every other writer behind it.
+of not sharing the barrier.** The code then held the audit mutex across the
+`fsync`, which is what serialised every other writer behind it.
 
 ---
 
@@ -133,6 +133,15 @@ of not sharing the barrier.** The current code holds the audit mutex across the
 5. The single-writer regression is accepted. A tool signing one certificate
    does not care about a fraction of a millisecond; a service serving eight
    clients cares about 242 → 674 sig/s.
+
+**What happens when the barrier fails is not yet what point 1 says.** A failed
+write or `fdatasync` latches the module's error state, so every later call is
+refused. But the call that wrote the event does not see the failure: every
+`fhsm_audit_event` call in `src/fhsm_pkcs11.c` discards its result, and
+`C_Sign` returns its signature anyway. One signature can therefore reach a
+client with no durable record of it — the case this page calls the one the
+log exists to prevent — before the module stops. Found reviewing this page on
+2026-12-17; not yet fixed.
 
 ### Built, and what it did to the module
 
@@ -273,23 +282,26 @@ the first of those against the old single-file behaviour.
 
 ---
 
-## Still open, and deliberately separate
+## Switching the log off — built since
 
-**Whether the audit log should be optional at all.** The cost measured here is
-real — a durable line costs more than the signature it records — and an
-operator whose threat model does not include "who asked for this" is paying for
-nothing. `FHSM_AUDIT_MANDATORY` already exists in `include/fhsm_common.h` as a
-constant set to 1, referenced in three comments and **enforced nowhere**;
-`docs/ROADMAP.md` calls it "a constant a comment describes as aspirational".
+**Whether the audit log should be optional at all** was left open here, with
+`FHSM_AUDIT_MANDATORY` a constant set to 1 that nothing enforced, and
+`FHSM_AUDIT_LOG=/dev/null` switching the log off silently. It has been built
+since, as **optional, and explicit**:
 
-Meanwhile `FHSM_AUDIT_LOG=/dev/null` switches the log off today: silently,
-undocumented, with the module still claiming a guarantee it is not providing.
-That is the worst of both.
+* `FHSM_AUDIT=off` (or `0`) in the environment asks for no log. A build with
+  `FHSM_AUDIT_MANDATORY=1` — the default, in both profiles — refuses it:
+  `C_Initialize` prints why and the module latches its error state. A build
+  compiled with `-DFHSM_AUDIT_MANDATORY=0` accepts it and says at start-up, on
+  stderr, that nothing will be recorded. `fhsm_audit_mandatory()` reports the
+  build's decision; `docs/AGD_PRE.md` documents the setting.
+* A target that is not a regular file (`/dev/null`, a FIFO) is no longer
+  silent either: `C_Initialize` prints a note that it is a stream, not a log.
+  `tests/test_audit_switch.c` covers both.
 
-Making the switch real is a separate task, and its shape is already decided:
-**optional, and explicit.** Off must be loud — announced at start-up, visible
-in the token's flags, and never the accidental result of a path. The default
-stays on for `nist-approved-only`; whether `all-mechanisms` differs is an open question.
+Not built: the "visible in the token's flags" part. Nothing in
+`C_GetTokenInfo` says whether the log is on; the start-up message is the
+only sign.
 
 ---
 
@@ -332,7 +344,7 @@ make tests/bench_fsync_floor
 
 It names the filesystem it measured, prints the distribution, and **exits
 non-zero if the barrier returned too fast to have reached stable storage** —
-the tmpfs trap below, turned from a warning in prose into a failure the tool
+the tmpfs trap above, turned from a warning in prose into a failure the tool
 reports.
 
 ~~**Whether the module's own signing path can proceed during a barrier.**~~
