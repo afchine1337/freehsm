@@ -164,6 +164,18 @@ project adheres to [Semantic Versioning](https://semver.org/).
   checks both sides of the RCT and APT cutoffs, the window boundary, the
   CRNGT, and 4 MiB of real output without a false alarm. `docs/RNG.md`
   rewritten from the code.
+* **A failed random draw was used as if it had succeeded.** Sixteen calls
+  to the module's generator ignored its result, and once the module is in
+  its error state the generator writes nothing. An RNG alarm during
+  `C_InitToken` therefore wrote a token whose data-encryption key was all
+  zeros, wrapped under a zero salt and nonce; `C_InitPIN`, `C_SetPIN` and
+  every store write went ahead with a salt or GCM nonce left as it was; a
+  GCM encryption without an IV used whatever the operation held; and
+  creating a token object before a login looped for ever, holding the
+  token's lock. Each draw is now checked and a failure ends the operation,
+  leaving the token as it was. Reaching any of this took an RNG alarm, or
+  another thread raising one at the wrong moment.
+  `tests/test_rng_failure_paths.c`.
 
 ## [2.10.0] --- 2026-12-12
 
