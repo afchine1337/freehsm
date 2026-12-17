@@ -123,7 +123,7 @@ static CK_RV dec(CK_ULONG m, CK_ULONG n, CK_ULONG *ol) {
 
 /* A secret key of type kt holding n bytes. */
 static CK_RV import(CK_ULONG kt, CK_ULONG n, CK_OBJECT_HANDLE *h) {
-    static CK_BYTE v[32] = "0123456789abcdef0123456789abcdef";
+    static CK_BYTE v[32] __attribute__((nonstring)) = "0123456789abcdef0123456789abcdef";
     CK_ULONG cls = CKO_SECRET_KEY;
     CK_ATTRIBUTE t[] = { { CKA_CLASS, &cls, sizeof cls }, { CKA_KEY_TYPE, &kt, sizeof kt },
                          { CKA_TOKEN, &no, 1 }, { CKA_VALUE, v, n }, { CKA_ENCRYPT, &yes, 1 } };
