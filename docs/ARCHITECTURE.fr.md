@@ -208,7 +208,7 @@ Un TPM qui ne peut pas desceller, ou une DEK scellée différente de celle du to
 
 ### 11.4 Mode d'exécution (`src/fhsm_mode.c`)
 
-`FHSM_MODE` dans l'environnement, sinon `mode =` dans `/etc/freehsm/freehsm.conf` : `strict` ou `permissive` (les anciennes graphies `fips`, `legacy`, `default` sont acceptées avec un avertissement). La réponse est mise en cache après la première lecture. Le mode strict resserre ce qu'accepte un build `all-mechanisms` — tailles de clé minimales, clés privées toujours privées et sensibles — et s'applique dans tout `fhsm_pkcs11.c` sous la forme `fhsm_build_fips_strict || fhsm_mode_is_fips()`.
+`FHSM_MODE` dans l'environnement, sinon `mode =` dans `/etc/freehsm/freehsm.conf` : `strict` ou `permissive` (les anciennes graphies `fips`, `legacy`, `default` sont acceptées avec un avertissement). La réponse est mise en cache après la première lecture. Le mode strict resserre ce qu'accepte un build `all-mechanisms` — tailles de clé minimales, clés privées toujours privées et sensibles, valeur d'une clé privée jamais lue en clair. Il ne retire aucun mécanisme ; seul le profil de construction le fait. Les règles de taille de clé s'écrivent `fhsm_build_fips_strict || fhsm_mode_is_fips()`, donc un build `nist-approved-only` les applique dans les deux modes ; les règles sur les clés privées ne testent que `fhsm_mode_is_fips()`, donc elles suivent le mode dans tout build.
 
 ### 11.5 Gâteau en couches mis à jour
 

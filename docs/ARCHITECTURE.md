@@ -204,7 +204,7 @@ A TPM that cannot unseal, or a sealed DEK that differs from the token's, is a de
 
 ### 11.4 Runtime mode (`src/fhsm_mode.c`)
 
-`FHSM_MODE` in the environment, else `mode =` in `/etc/freehsm/freehsm.conf`: `strict` or `permissive` (the older spellings `fips`, `legacy`, `default` are accepted with a warning). The answer is cached after the first lookup. Strict mode tightens what an `all-mechanisms` build accepts — minimum key sizes, private keys always private and sensitive — and applies throughout `fhsm_pkcs11.c` as `fhsm_build_fips_strict || fhsm_mode_is_fips()`.
+`FHSM_MODE` in the environment, else `mode =` in `/etc/freehsm/freehsm.conf`: `strict` or `permissive` (the older spellings `fips`, `legacy`, `default` are accepted with a warning). The answer is cached after the first lookup. Strict mode tightens what an `all-mechanisms` build accepts — minimum key sizes, private keys always private and sensitive, a private key's value never read in clear. It does not remove mechanisms; only the build profile does. The key-size rules are written `fhsm_build_fips_strict || fhsm_mode_is_fips()`, so a `nist-approved-only` build applies them in either mode; the private-key rules test `fhsm_mode_is_fips()` alone, so they follow the mode in every build.
 
 ### 11.5 Updated layer cake
 
