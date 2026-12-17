@@ -16749,7 +16749,12 @@ CK_RV C_Encrypt(CK_SESSION_HANDLE hSession, unsigned char *pData,
         int exl = 0;
         size_t eproduced = 0;
         if (!op->gcm_iv_len && !op->have_iv) {
-            fhsm_rng_bytes(op->iv, 12); eiv_ptr = op->iv; eiv_len = 12;
+            /* Checked: an IV the RNG did not fill is whatever op->iv held,
+             * and a repeated GCM IV under one key gives the key stream and
+             * the authentication key away. */
+            fhsm_rv_t irv = fhsm_rng_bytes(op->iv, 12);
+            if (irv != FHSM_RV_OK) { op->active = 0; return irv; }
+            eiv_ptr = op->iv; eiv_len = 12;
         }
         if (cpoly) {
             if (kvl != 32) { op->active = 0; return FHSM_RV_KEY_SIZE_RANGE; }
