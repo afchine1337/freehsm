@@ -4,215 +4,226 @@
 
 This document describes the internal architecture of the C reimplementation of FreeHSM. The primary goal is to make the cryptographic boundary auditable in isolation, which is required by both FIPS 140-3 (single boundary, well-defined interfaces) and CC EAL4+ (ADV_TDS.3 basic modular design, ADV_FSP.4 complete functional specification).
 
+It was reviewed against the code on 2026-12-17. Where the code and an earlier version of this text disagreed, the code was taken as the reference, and the sections below say what changed.
+
 The Python POC remains the *reference implementation* for behavioural conformance at the **API** level: the C suite re-runs the same PKCS#11 traces. It is **not** an on-disk format reference — the POC used JSON, this module uses a fixed-layout binary store, and a POC `.tok` file does not open here. `docs/TOKEN_STORE_FORMAT.md` is authoritative on that, and said so while this line claimed byte-for-byte interop enforced by a `tests/test_token_interop.c` that has never existed.
 
 ## 2. Layer cake
 
 ```
-                          ┌──────────────────┐
-   ABI / TSFI ───────────►│  PKCS#11 C_* ABI │
-                          │  fhsm_pkcs11.c   │
-                          └─────────┬────────┘
-                                    │ thin dispatch
-        ┌───────────────────────────┼───────────────────────────┐
-        ▼                           ▼                           ▼
-   ┌──────────┐              ┌────────────┐              ┌──────────┐
-   │ Sessions │              │   Tokens   │              │  Crypto  │
-   │ fhsm_    │              │  fhsm_     │              │  fhsm_   │
-   │ session  │              │  token     │              │  crypto  │
-   └────┬─────┘              └─────┬──────┘              └────┬─────┘
-        │                          │                          │
-        ▼                          ▼                          ▼
-        ┌───────────────────────────────────────────────────────┐
-        │  Cross-cut : state machine, secure memory, audit log  │
-        │   fhsm_state, fhsm_memory, fhsm_audit                 │
-        └───────────────────────────────────────────────────────┘
-                                    │
-                                    ▼
-                          ┌──────────────────┐
-                          │ OpenSSL 3.x FIPS │
-                          │     provider     │
-                          └──────────────────┘
+                          ┌──────────────────────────┐
+   ABI / TSFI ───────────►│  PKCS#11 C_* ABI         │
+                          │  fhsm_pkcs11.c           │
+                          │  (entry lock: apilock)   │
+                          └────────────┬─────────────┘
+                                       │ per-mechanism code
+        ┌──────────────────────────────┼──────────────────────────────┐
+        ▼                              ▼                              ▼
+   ┌──────────┐                 ┌────────────┐                 ┌───────────┐
+   │ Sessions │                 │   Tokens   │                 │  Crypto   │
+   │ fhsm_    │                 │  fhsm_     │                 │  fhsm_    │
+   │ session  │                 │  token     │                 │  crypto,  │
+   └────┬─────┘                 └─────┬──────┘                 │  drbg     │
+        │                             │                        └─────┬─────┘
+        ▼                             ▼                              ▼
+        ┌─────────────────────────────────────────────────────────────┐
+        │  Cross-cut : state machine, secure memory, audit log        │
+        │   fhsm_state, fhsm_memory, fhsm_audit                       │
+        └─────────────────────────────────────────────────────────────┘
+                                       │
+                                       ▼
+                     ┌───────────────────────────────────────┐
+                     │ OpenSSL 3.5 or later (4.x included),  │
+                     │ in the module's own library context:  │
+                     │ the FIPS provider in a signed build,  │
+                     │ the default provider otherwise        │
+                     └───────────────────────────────────────┘
 ```
 
 The arrows are one-way : the higher layers depend on the lower, never the reverse. Cross-cuts (state, memory, audit) are linked into every translation unit and have no caller-specific state.
 
+Every OpenSSL call the module makes with a NULL library context goes to a private `OSSL_LIB_CTX`, which the entry lock makes the calling thread's default for the duration of each `C_*` call (`include/fhsm_apilock.h`). The application's own OpenSSL configuration — its providers, including pkcs11-provider pointed at this module — therefore never serves the module's operations.
+
 ## 3. Module responsibilities
 
-| Module              | Responsibility                                                                 | TSFI       |
-|---------------------|--------------------------------------------------------------------------------|------------|
-| `fhsm_state.c`      | Module state machine (FIPS 140-3 §7.4.2). Pthread-locked.                       | internal   |
-| `fhsm_memory.c`     | Secure heap wrappers, `fhsm_zeroize`, `fhsm_ct_memcmp`.                         | internal   |
-| `fhsm_crypto.c`     | EVP_* wrappers, KAT runner, FIPS provider load/unload.                          | internal   |
-| `fhsm_audit.c`      | Append-only HMAC-chained log.                                                   | internal   |
-| `fhsm_token.c`      | Token JSON file I/O, PIN derivation, DEK wrap/unwrap, throttle, lockout.        | internal   |
-| `fhsm_session.c`    | Bounded session table, slot↔token attach, role tracking.                        | internal   |
-| `fhsm_pkcs11.c`     | C_* entry points: validate args, emit audit, dispatch.                          | **TSFI**   |
-| `fhsm_integrity.c`  | Boot integrity self-test (FIPS 140-3 §7.10.2).                                  | internal   |
-| `kat/fhsm_kat_*.c`  | CAVP-derived KAT vectors and runner.                                            | internal   |
+| Module | Responsibility | TSFI |
+|---|---|---|
+| `fhsm_pkcs11.c` | `C_*` entry points: validate arguments, check the mechanism, run the operation, emit the audit event | **TSFI** |
+| `fhsm_apilock.c` | The module-wide entry lock, the private OpenSSL library context, deferred release of values a running call may still read | internal |
+| `fhsm_state.c` | Module state machine (FIPS 140-3 §7.4.2). Pthread-locked | internal |
+| `fhsm_memory.c` | Secure heap wrappers, `fhsm_zeroize`, `fhsm_ct_memcmp` | internal |
+| `fhsm_crypto.c` | EVP wrappers, KAT runner, provider load/unload | internal |
+| `fhsm_drbg.c` | Health-tested front-end to OpenSSL's DRBG (`docs/RNG.md`) | internal |
+| `fhsm_audit.c` | Append-only HMAC-chained log | internal |
+| `fhsm_token.c` | Fixed-layout binary token file (`docs/TOKEN_STORE_FORMAT.md`), PIN derivation, DEK wrap/unwrap, object store, throttle, lockout | internal |
+| `fhsm_token_tpm.c`, `fhsm_tpm.c` | Optional TPM 2.0 sealing of the DEK (§11.3) | internal |
+| `fhsm_session.c` | Bounded session table (128), slot↔token attach, role tracking | internal |
+| `fhsm_integrity.c` | Boot integrity self-test (FIPS 140-3 §7.10.2) | internal |
+| `fhsm_pairwise.c` | Pair-wise consistency test after key-pair generation (§11.2) | internal |
+| `fhsm_mode.c`, `fhsm_conf.c` | Runtime mode, strict or permissive (§11.4), and the configuration file it reads | internal |
+| `fhsm_composite.c` | Composite ML-DSA signatures | internal |
+| `fhsm_create_attrs.c`, `fhsm_pq_params.c`, `fhsm_ecdsa_raw.c` | Parsers for `C_CreateObject` templates and ML-DSA/SLH-DSA parameters; ECDSA signature format conversion | internal |
+| `src/gen/fhsm_dispatch.c`, `src/dispatch/*.c` | The generated mechanism table and the reference handlers it points at (§4) | internal |
+| `kat/fhsm_kat_vectors.c`, `kat/cavp_extended.c` | Known-answer test vectors and runner | internal |
 
-Only `fhsm_pkcs11.c` exports symbols; all other modules are `static`-or-`hidden`-linked by the linker version script and `-fvisibility=hidden`.
+`src/fhsm_revocation.c` (the revocation database and OCSP responder body) belongs to the `fhsm-ca` tool, not to the library.
 
-## 4. Mechanism dispatch table
+The library is compiled with `-fvisibility=hidden`. What it exports is the PKCS#11 API in `fhsm_pkcs11.c`, plus `fhsm_kat_results()` in `fhsm_crypto.c`, which the test harness reads; everything else is hidden.
 
-The full PKCS#11 mechanism set is fed by a code-generated table (script `scripts/gen_p11_thunks.py`, output `src/gen/fhsm_dispatch.c`). Each entry is:
+## 4. Mechanism table
 
-```c
-{ CKM_AES_GCM, FHSM_FIPS_APPROVED, &dispatch_aes_gcm },
-{ CKM_RSA_PKCS_PSS, FHSM_FIPS_APPROVED, &dispatch_rsa_pss },
-{ CKM_ML_KEM_KEM_KEY_GEN, FHSM_FIPS_APPROVED, &dispatch_ml_kem_keygen },
-{ CKM_DES3_CBC, FHSM_FIPS_NOT_APPROVED, NULL },           /* legacy ; rejected */
-{ CKM_MD5_HMAC, FHSM_FIPS_NOT_APPROVED, NULL },           /* legacy ; rejected */
-...
+`scripts/gen_p11_thunks.py` is the single list of the mechanisms the module knows, each with its FIPS status, family, operation and handler. `make generate` writes three files from it, for the build profile given:
+
+- `include/fhsm_pkcs11_mechanisms.h` — `CKM_*` constants and declarations;
+- `src/gen/fhsm_dispatch.c` — `fhsm_mechanism_table[]`, sorted, with `fhsm_mechanism_lookup()`;
+- `docs/MECHANISMS.md` — the reference.
+
+In the `nist-approved-only` profile every non-approved mechanism's handler is `dispatch_reject_fips`.
+
+**What the table is used for.** `C_GetMechanismList` and `C_GetMechanismInfo` are derived from it: a mechanism is advertised when its handler is a real one in the active profile and the loaded provider can perform it. Some entry points also refuse a mechanism the table does not advertise.
+
+**What it is not.** It is not how operations are dispatched. Nothing in the module calls `fhsm_mechanism_table[].handler`: `C_EncryptInit`, `C_SignInit`, `C_DeriveKey` and their siblings switch on the mechanism by hand, and the `dispatch_*` functions in `src/dispatch/` are reference implementations. An earlier version of this section showed a table of `{ CKM_..., FHSM_FIPS_APPROVED, &dispatch_... }` entries consulted by a dispatcher before each call; that dispatcher does not exist. A mechanism can therefore be advertised and still be refused by every entry point; `tests/test_advertised_operational` lists those that are, and fails on any other.
+
+## 5. Data flow for a typical operation (`C_Encrypt`, AES-GCM)
+
+```
+C_Encrypt(hSession, pData, ulDataLen, pEnc, pulEncLen)
+       │
+       │  1. Entry lock taken SHARED; the module's library context made the
+       │     thread's default
+       │  2. Module initialised and not in the error state ? else refused
+       │  3. Session valid, an encryption operation active on it ? else refused
+       │  4. Size query (pEnc == NULL) or buffer too small: answer the size
+       ▼
+per-mechanism code in fhsm_pkcs11.c
+       │
+       │  5. Key value from the object store (token or session object); a
+       │     sensitive value lives in the secure heap
+       │  6. IV: the caller's, or 12 bytes from fhsm_rng_bytes (a failed draw
+       │     ends the call)
+       │  7. EVP_CIPHER_CTX: EncryptInit / Update / Final / GET_TAG, freed
+       ▼
+operation ended; one audit event "encrypt" (session, role, return value)
+       │
+       ▼
+lock released, caller's library context restored; return
 ```
 
-The dispatcher checks the FIPS-only flag and the operator role before invoking the handler. Unapproved mechanisms return `FHSM_RV_FIPS_NOT_APPROVED` when `FHSM_FIPS_ONLY = 1`.
-
-## 5. Data flow for a typical operation (C_Encrypt)
-
-```
-C_Encrypt(session, pData, len, pOut, *pulOutLen)
-       │
-       │  1. State == INITIALIZED or AUTHENTICATED ? else fail
-       │  2. Session handle valid ? else fail
-       │  3. Mechanism in approved list ? else FIPS_NOT_APPROVED
-       │  4. Audit "encrypt" event with (slot, session, role, mech_id, len)
-       ▼
-fhsm_dispatch_aes_gcm(...)
-       │
-       │  5. Lookup key handle in session.objects → fetch CKA_VALUE
-       │  6. SSP material is already in the secure heap (from C_GenerateKey)
-       ▼
-fhsm_aes_gcm_encrypt(key_slice, iv_slice, aad_slice, pt_slice, ct, *len, tag)
-       │
-       │  7. EVP_CIPHER_CTX_new / EncryptInit / Update / Final / GET_TAG
-       │  8. Zeroize ctx via EVP_CIPHER_CTX_free (also clears the internal key)
-       ▼
-return CKR_OK
-```
-
-Every step is logged in chronological order:
-- Entry to `C_Encrypt` (params length only)
-- `dispatch_aes_gcm` selected
-- `fhsm_aes_gcm_encrypt` returned OK
-- Exit from `C_Encrypt` (rv = CKR_OK, output length)
-
-Sensitive bytes (`pData`, `pOut`, `key.data`) never appear in the log.
+One audit event per call, written once the result is known. It carries no data, no key and no lengths. (An earlier version of this section described four events per call, at entry, dispatch, primitive return and exit; the module never wrote them.)
 
 ## 6. Build & reproducibility
 
-The reproducible build target is `make dist`, which invokes a `Dockerfile.build` pinned to Debian 12 + OpenSSL 3.2 + the FIPS provider matching CMVP cert #4825 (placeholder until our cert is issued). The image digest is recorded in `docs/REPRODUCIBLE_BUILD.md` and is the authoritative input to ALC_CMC.4.
+`scripts/build_reproducible.sh` builds the library twice in `Dockerfile.build` — Debian 13 (trixie), pinned by image digest, with Debian's OpenSSL — and compares the two digests. `docs/REPRODUCIBLE_BUILD.md` describes the procedure and what is pinned. `make dist` produces the source tarball, with fixed mtimes and ownership.
+
+An earlier version of this section named Debian 12, OpenSSL 3.2 and a CMVP certificate number; none of them was in use.
 
 ## 7. Threading
 
-| Lock                    | Scope                                  | Held duration         |
-|-------------------------|-----------------------------------------|----------------------|
-| `g_state_mu` (state.c)  | Process global                          | Microseconds         |
-| `g_audit_mu` (audit.c)  | Process global                          | One write+fsync      |
-| `g_sess_mu` (session.c) | Process global                          | Table walk           |
-| `t->mu` (per token)     | Per slot                                | Login / wrap / unwrap |
+| Lock | Scope | Held |
+|---|---|---|
+| `g_api_rw` (apilock.c) | Every `C_*` call. SHARED for most; EXCLUSIVE for `C_Initialize`, `C_Finalize`, `C_InitToken`, `C_DestroyObject`, `C_CloseSession`, `C_CloseAllSessions` | The whole call |
+| `g_state_mu` (state.c) | Module state | Microseconds |
+| `g_sess_mu` (session.c) | Session table | Table walk |
+| `g_slots_mu` (pkcs11.c) | Slot table | Slot lookup |
+| `t->mu` (per token) | One token | Login, PIN change, object store change, file write — including the PBKDF2 and AES-GCM they need |
+| `g_audit_mu` (audit.c) | Audit log | One write + fsync |
+| `g_mtx` (drbg.c) | Health-test state | One draw |
+| `g_mtx` (mode.c) | Mode lookup | Once, then cached |
 
-No lock is held across the OpenSSL provider boundary. The OpenSSL FIPS provider is itself reentrant per its own validation.
+OpenSSL is called with locks held: the entry lock throughout every call, and a token's lock around the key derivation and encryption that protect its DEK. The writer-preferring entry lock is what keeps a destroy from freeing a value another session is reading (`include/fhsm_apilock.h`). An earlier version of this section said no lock was held across the OpenSSL boundary; that was not so.
 
 ## 8. Code-generation pipeline
 
 ```
-include/fhsm_pkcs11.in.h       (template, one source of truth)
+scripts/gen_p11_thunks.py --profile=... (the mechanism list)
         │
-        ▼
-scripts/gen_p11_thunks.py
-        │
-        ├──►  include/fhsm_pkcs11.h    (public ABI header)
-        ├──►  src/gen/fhsm_dispatch.c (mechanism dispatch table)
-        └──►  docs/MECHANISMS.md      (auto-generated reference)
+        ├──►  include/fhsm_pkcs11_mechanisms.h
+        ├──►  src/gen/fhsm_dispatch.c
+        └──►  docs/MECHANISMS.md
 ```
 
-Re-running the generator with a different `--profile=nist-approved-only` flag emits a build that rejects every non-approved mechanism at link time --- no runtime branching is involved, which simplifies the AVA_VAN.5 analysis.
+`make generate PROFILE=nist-approved-only` or `PROFILE=all-mechanisms` (the default is `nist-approved-only`). The profile is fixed at build time and recorded in the library as `fhsm_build_fips_strict`. In the `nist-approved-only` build a non-approved mechanism is not advertised, and the entry points that consult the table refuse it. The runtime mode (§11.4) can make an `all-mechanisms` build strict; it cannot make a `nist-approved-only` build permissive.
+
+There is no `include/fhsm_pkcs11.in.h` template and no generated public header: `fhsm_pkcs11.c` declares its own ABI.
 
 ## 9. Testing & coverage
 
-| Suite               | Driver                                | Scope                                       |
-|---------------------|---------------------------------------|---------------------------------------------|
-| KAT                 | `kat/fhsm_kat_vectors.c`              | Every approved primitive at init time       |
-| Smoke               | `tests/test_smoke.c`                  | End-to-end encrypt/decrypt + tamper         |
-| Dispatch            | `tests/test_dispatch.c`               | Weak/strong override, table ordering        |
-| Audit               | `tests/test_audit_verify.c` and six siblings | Chain verification, line injection rejection, back-pressure, group commit, multi-process |
-| Token interop       | *(none)*                              | **Not built.** See `docs/ATE_FUN.md` §Known gaps — and note that byte-level interop with the POC is not a goal: the store formats differ by design |
-| Fuzzing             | `tests/fuzz/` + AFL++                 | Token parser, PKCS#11 argument parsing      |
-| Coverage            | `make coverage`                       | gcov/lcov target ≥ 95% line, 90% branch    |
-| Memcheck / asan     | `make memcheck` / `make asan`         | Mandatory clean on every release            |
+| Suite | Driver | Scope |
+|---|---|---|
+| KAT | `kat/fhsm_kat_vectors.c` | Every approved primitive at `C_Initialize` |
+| Unit and API | `make PROFILE=... tests` | The `tests/test_*.c` programs, both profiles in CI |
+| Smoke | `tests/test_smoke.c` | End-to-end encrypt/decrypt + tamper |
+| Dispatch | `tests/test_dispatch.c` | The generated table: ordering, weak/strong handlers |
+| Advertised = operational | `tests/test_advertised_operational` | Every advertised mechanism is accepted by the operation it claims, apart from a listed few |
+| Audit | `tests/test_audit_verify.c` and siblings | Chain verification, line injection rejection, back-pressure, group commit, multi-process |
+| Fuzzing | `fuzz/` (`make -f fuzz/Makefile.fuzz`) | `C_CreateObject` templates, ML-DSA/SLH-DSA parameters, ECDSA signature conversion |
+| ASan | `make asan` | Address sanitizer build of the suite |
+| External | pkcs11-check, Wycheproof, OpenSC `pkcs11-tool`, pkcs11-provider's test suite | Run in CI or by hand; see `docs/PKCS11_CHECK_CAMPAIGN.md` |
+| Token interop | *(none)* | **Not built.** See `docs/ATE_FUN.md` §Known gaps — and note that byte-level interop with the POC is not a goal: the store formats differ by design |
+
+An earlier version of this table listed a token-parser fuzzer, a `make coverage` target with line and branch thresholds, and a `make memcheck` target. None of them exists.
 
 ## 10. Migration from the Python POC
 
-The C TOE reads and writes the *exact same JSON token format* as the Python POC. An organization in production can therefore:
+There is no migration path for stored data. The POC stored tokens as JSON; this module stores a fixed-layout binary file, and neither reads the other's. What carries over is the PKCS#11 API and the behaviour behind it: an application written against the POC works against this module, on tokens provisioned here.
 
-1. Stop the Python service.
-2. Replace `libfreehsm.so` with `libfreehsm.so` (same SONAME).
-3. Start the C service.
-4. All slots, all keys, all PIN counters, all audit chains carry over.
+An earlier version of this section described replacing the library in place, with every slot, key, PIN counter and audit chain carrying over. That was never true of the on-disk format, and nothing tested it.
 
-**Nothing enforces this, because it is not true of the on-disk format.** A test of that shape was described here and in `docs/ATE_FUN.md` as the L4 integration level; it was never written, and writing it would fail, because the POC's JSON store and this module's binary store are different formats on purpose. What is shared is the PKCS#11 API and the behaviour behind it.
+## 11. Additions since v1.1.0
 
-## 11. v1.1.0 layered additions
+### 11.1 Health-tested DRBG (`src/fhsm_drbg.c`)
 
-The CST-evidence work batch adds 4 transverse modules. They sit at the same architectural layer as the existing crypto primitives but are wired into different lifecycle stages:
+See `docs/RNG.md`, which is the reference. In short: `fhsm_rng_bytes` draws from OpenSSL's DRBG through `fhsm_drbg_bytes`, which runs the SP 800-90B RCT (cutoff 6) and APT (W = 512, cutoff 19) and a 16-byte continuous test on its output, and adds input from four sources (SHA-384, `RAND_add`, entropy estimate 0) every 1 MiB or hour. An alarm latches the error state, and a failed draw ends the operation that asked for it. Key pairs are generated by OpenSSL and do not pass through it.
 
-### 11.1 Hardened DRBG (`src/fhsm_drbg.c`)
+Lifecycle: `fhsm_drbg_init` is called by `fhsm_crypto_init` after the providers are loaded and before the KATs run.
 
-A second-tier wrapper around OpenSSL CTR_DRBG-AES-256. Sits BEFORE every `fhsm_rng_bytes` consumer. Adds :
-- Multi-source entropy aggregation : `getrandom(2)`, RDRAND, `/dev/urandom`, TSC jitter → SHA-384 conditioner → `RAND_add`.
-- NIST SP 800-90B §4.4 health tests : RCT (cutoff 6), APT (W=512, cutoff 51), CRNGT (16-byte block).
-- Auto-reseed every 1 MiB output or every hour wall-clock.
-- Alarm → `fhsm_state_latch_error` → ERROR state.
+### 11.2 Pair-wise consistency test (`src/fhsm_pairwise.c`)
 
-Lifecycle : `fhsm_drbg_init` is called by `fhsm_crypto_init` AFTER FIPS provider load but BEFORE KAT runs (KATs may consume DRBG output).
+Called by `C_GenerateKeyPair` after the key pair is generated and before anything is stored: RSA encrypt-decrypt round-trip, EC sign-verify, ML-KEM encapsulate-decapsulate, ML-DSA/SLH-DSA sign-verify. Its result is audited; a failure sets the error state and the key is not stored.
 
-### 11.2 Pair-wise consistency check (`src/fhsm_pairwise.c`)
+### 11.3 TPM 2.0 sealing (`src/fhsm_token_tpm.c` + `src/fhsm_tpm.c`)
 
-Independent of the dispatch table. Called inline by `C_GenerateKeyPair` AFTER `EVP_PKEY_Q_keygen` returns and BEFORE the key is serialised to disk. Routes to family-specific paths : RSA encrypt-decrypt round-trip, EC sign-verify, ML-KEM encap-decap, ML-DSA/SLH-DSA sign-verify. Failure → ERROR latch + refusal to persist.
-
-### 11.3 TPM 2.0 sealing glue (`src/fhsm_token_tpm.c` + `src/fhsm_tpm.c`)
-
-Companion-file approach : `{path}.tpm` next to `{path}.tok`. Zero changes to the `.tok` binary format → forward/backward compatible across opt-in.
+Opt-in with `FHSM_TPM_SEALING=1`. A companion file `{path}.tpm` sits next to the token file; the `.tok` format does not change.
 
 ```
-              fhsm_token_init                         fhsm_token_login (success)
-                     │                                       │
-                     ▼                                       ▼
-              FHSM_TPM_SEALING=1 ?               {path}.tpm exists ?
-                     │ yes                              │ yes
-                     ▼                                       ▼
-              fhsm_tpm_seal(DEK)            fhsm_tpm_unseal → compare DEKs
-                     │                              │
-                     ▼                              ▼ mismatch
-              write {path}.tpm                CKR_PIN_INCORRECT
+       fhsm_token_init                       fhsm_token_login (PIN correct)
+              │                                       │
+              ▼                                       ▼
+     FHSM_TPM_SEALING=1 ?                     {path}.tpm exists ?
+              │ yes                          yes │            │ no
+              ▼                                  ▼            ▼
+      fhsm_tpm_seal(DEK)            unseal, compare DEKs   sealing required ?
+              │                     fails / differs │            │ yes
+              ▼                                     ▼            ▼
+      write {path}.tpm                  CKR_DEVICE_ERROR   login refused
 ```
 
-`src/fhsm_tpm.c` calls `tpm2` CLI via fork+exec (rather than libtss2 direct) to avoid TSS API churn.
+A TPM that cannot unseal, or a sealed DEK that differs from the token's, is a device error, not a wrong PIN: it does not count against the PIN. `src/fhsm_tpm.c` runs the `tpm2` command-line tools by fork and exec, rather than linking libtss2, to stay clear of TSS API changes.
 
-### 11.4 Runtime mode switch (`src/fhsm_mode.c`)
+### 11.4 Runtime mode (`src/fhsm_mode.c`)
 
-Reads `FHSM_MODE` env first, then `/etc/freehsm/freehsm.conf` `mode =` directive. Result cached after first lookup. Used by `dispatch_reject_fips` (generated thunk) to decide between `FHSM_RV_FIPS_NOT_APPROVED` (strict) and delegation to `fhsm_legacy_dispatch` (legacy, weak symbol overridable via `src/dispatch/fhsm_dispatch_legacy.c`).
+`FHSM_MODE` in the environment, else `mode =` in `/etc/freehsm/freehsm.conf`: `strict` or `permissive` (the older spellings `fips`, `legacy`, `default` are accepted with a warning). The answer is cached after the first lookup. Strict mode tightens what an `all-mechanisms` build accepts — minimum key sizes, private keys always private and sensitive — and applies throughout `fhsm_pkcs11.c` as `fhsm_build_fips_strict || fhsm_mode_is_fips()`.
 
 ### 11.5 Updated layer cake
 
 ```
 ┌────────────────────────────────────────────────┐
 │ PKCS#11 v3.2 façade (fhsm_pkcs11.c)            │
+│ Entry lock + library context (fhsm_apilock.c)  │
 ├────────────────────────────────────────────────┤
-│ Pair-wise check (fhsm_pairwise.c)              │  ← new in .1
-│ Mode switch (fhsm_mode.c)                      │  ← new in .1
-│ Dispatch (gen + per-family handlers)           │
+│ Pair-wise test (fhsm_pairwise.c)               │
+│ Mode (fhsm_mode.c, fhsm_conf.c)                │
+│ Mechanism table (gen) + per-mechanism code     │
 ├────────────────────────────────────────────────┤
 │ Token store (fhsm_token.c)                     │
-│ TPM glue (fhsm_token_tpm.c)                    │  ← new in .1
+│ TPM sealing (fhsm_token_tpm.c)                 │
 ├────────────────────────────────────────────────┤
 │ Crypto primitives (fhsm_crypto.c)              │
-│ Hardened DRBG (fhsm_drbg.c)                    │  ← new in .1
-│ TPM CLI wrapper (fhsm_tpm.c)                   │  ← new in .1
+│ Health-tested DRBG (fhsm_drbg.c)               │
+│ TPM CLI wrapper (fhsm_tpm.c)                   │
 ├────────────────────────────────────────────────┤
 │ Audit log + integrity + state machine          │
 ├────────────────────────────────────────────────┤
-│ OpenSSL 3.5.x FIPS provider                    │
+│ OpenSSL 3.5+ / 4.x: FIPS or default provider   │
 └────────────────────────────────────────────────┘
 ```
