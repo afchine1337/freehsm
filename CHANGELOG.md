@@ -195,6 +195,17 @@ project adheres to [Semantic Versioning](https://semver.org/).
   `CKR_FUNCTION_FAILED` in that case: the output is wiped and its length set
   to 0, and a key the call created is destroyed. `docs/AUDIT_DURABILITY.md`,
   `tests/test_audit_failure_op.c`.
+* **A module in its error state went on signing, encrypting and
+  decrypting.** A DRBG alarm, a failed pairwise test or a failed audit write
+  latches the error state, but only 24 entry points checked it.
+  `C_SignInit`, `C_Sign`, `C_Encrypt*`, `C_Decrypt*`, `C_Verify*`,
+  `C_Digest*`, `C_GetAttributeValue`, `C_FindObjects*`, `C_DestroyObject`
+  and the message functions, 53 in all, did not: after an RNG alarm the
+  module still served an HMAC. Every entry point now returns
+  `CKR_FUNCTION_FAILED` in that state, except `C_Finalize` and the status
+  queries (`C_GetInfo`, `C_GetSlotList`, `C_GetSlotInfo`, `C_GetTokenInfo`,
+  `C_GetMechanismList`, `C_GetMechanismInfo`). An operation started before
+  the error does not complete. `tests/test_error_state.c`.
 
 ## [2.10.0] --- 2026-12-12
 

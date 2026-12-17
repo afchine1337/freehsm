@@ -433,7 +433,7 @@ p11->C_Sign(s, msg, msg_len, sig, &sig_len);
 | `0x80000008`  | `FHSM_RV_RNG_FAILURE`           | **Critical** : DRBG failed self-test ; restart the process     |
 | `0x80000009`  | `FHSM_RV_PROVIDER_UNAVAILABLE`  | from `C_Initialize` only : a required OpenSSL provider would not load. The module prints the reason and OpenSSL's error stack on stderr. After an OpenSSL upgrade, see AGD_PRE 3.3.1 |
 
-Critical errors latch the module ERROR state. The only recovery is to restart the process (per FIPS 140-3 §7.10.5). The operator MUST also examine the audit log to determine the root cause before relaunching.
+Critical errors latch the module ERROR state. From then on every call returns `CKR_FUNCTION_FAILED` (`0x6`), except `C_Finalize` and the status queries (`C_GetInfo`, `C_GetSlotList`, `C_GetSlotInfo`, `C_GetTokenInfo`, `C_GetMechanismList`, `C_GetMechanismInfo`). The only recovery is to restart the process (per FIPS 140-3 §7.10.5). The operator MUST also examine the audit log to determine the root cause before relaunching.
 
 ## 7. Routine maintenance
 

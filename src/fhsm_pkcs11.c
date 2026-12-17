@@ -4346,6 +4346,7 @@ CK_RV C_DigestInit(CK_SESSION_HANDLE hSession, CK_MECHANISM *pMechanism) {
 CK_RV C_Digest(CK_SESSION_HANDLE hSession, unsigned char *pData,
                CK_ULONG ulDataLen, unsigned char *pDigest, CK_ULONG *pulDigestLen) {
     FHSM_API_SHARED(); FHSM_REQUIRE_INITIALIZED();
+    if (fhsm_state_get() == FHSM_STATE_ERROR) return FHSM_RV_FUNCTION_FAILED;
     if (!pulDigestLen) return FHSM_RV_ARGUMENTS_BAD;
     fhsm_op_t *op = op_slot(g_op_dig, hSession);
     if (!op || !op->active) return FHSM_RV_OPERATION_NOT_INITIALIZED;
@@ -6444,6 +6445,7 @@ CK_RV C_CreateObject(CK_SESSION_HANDLE hSession,
 
 CK_RV C_DestroyObject(CK_SESSION_HANDLE hSession, CK_OBJECT_HANDLE hObject) {
     FHSM_API_EXCLUSIVE(); FHSM_REQUIRE_INITIALIZED();
+    if (fhsm_state_get() == FHSM_STATE_ERROR) return FHSM_RV_FUNCTION_FAILED;
     fhsm_token_t *t = fhsm_session_token(hSession);
     if (!t) return FHSM_RV_SESSION_HANDLE_INVALID;
     /* A private object is invalid to anyone but the user (§4.4). */
@@ -12521,6 +12523,7 @@ static int private_value_of(const uint8_t *der, size_t der_len, CK_ULONG ckk,
 CK_RV C_GetAttributeValue(CK_SESSION_HANDLE hSession, CK_OBJECT_HANDLE hObject,
                            CK_ATTRIBUTE *pTemplate, CK_ULONG ulCount) {
     FHSM_API_SHARED(); FHSM_REQUIRE_INITIALIZED();
+    if (fhsm_state_get() == FHSM_STATE_ERROR) return FHSM_RV_FUNCTION_FAILED;
     fhsm_token_t *t = fhsm_session_token(hSession);
     if (!t) return FHSM_RV_SESSION_HANDLE_INVALID;
     /* Bound ulCount before the per-attribute loop : an absurd count
@@ -14181,6 +14184,7 @@ static int fhsm_find_match_rest(CK_SESSION_HANDLE hSession, uint32_t h,
 CK_RV C_FindObjectsInit(CK_SESSION_HANDLE hSession, CK_ATTRIBUTE *pTemplate,
                         CK_ULONG ulCount) {
     FHSM_API_SHARED(); FHSM_REQUIRE_INITIALIZED();
+    if (fhsm_state_get() == FHSM_STATE_ERROR) return FHSM_RV_FUNCTION_FAILED;
     fhsm_token_t *t = fhsm_session_token(hSession);
     if (!t) return FHSM_RV_SESSION_HANDLE_INVALID;
     if (hSession >= sizeof(g_finds)/sizeof(g_finds[0]))
@@ -14283,6 +14287,7 @@ CK_RV C_FindObjectsInit(CK_SESSION_HANDLE hSession, CK_ATTRIBUTE *pTemplate,
 CK_RV C_FindObjects(CK_SESSION_HANDLE hSession, CK_OBJECT_HANDLE *phObject,
                     CK_ULONG ulMaxCount, CK_ULONG *pulCount) {
     FHSM_API_SHARED(); FHSM_REQUIRE_INITIALIZED();
+    if (fhsm_state_get() == FHSM_STATE_ERROR) return FHSM_RV_FUNCTION_FAILED;
     if (!phObject || !pulCount) return FHSM_RV_ARGUMENTS_BAD;
     if (hSession >= sizeof(g_finds)/sizeof(g_finds[0]))
         return FHSM_RV_SESSION_HANDLE_INVALID;
@@ -14298,6 +14303,7 @@ CK_RV C_FindObjects(CK_SESSION_HANDLE hSession, CK_OBJECT_HANDLE *phObject,
 
 CK_RV C_FindObjectsFinal(CK_SESSION_HANDLE hSession) {
     FHSM_API_SHARED(); FHSM_REQUIRE_INITIALIZED();
+    if (fhsm_state_get() == FHSM_STATE_ERROR) return FHSM_RV_FUNCTION_FAILED;
     if (hSession >= sizeof(g_finds)/sizeof(g_finds[0]))
         return FHSM_RV_SESSION_HANDLE_INVALID;
     fhsm_find_state_t *f = &g_finds[hSession];
@@ -16385,6 +16391,7 @@ static CK_RV fhsm_check_allowed_mech(fhsm_token_t *t, CK_OBJECT_HANDLE hKey,
 CK_RV C_EncryptInit(CK_SESSION_HANDLE hSession, CK_MECHANISM *pMechanism,
                     CK_OBJECT_HANDLE hKey) {
     FHSM_API_SHARED(); FHSM_REQUIRE_INITIALIZED();
+    if (fhsm_state_get() == FHSM_STATE_ERROR) return FHSM_RV_FUNCTION_FAILED;
     if (fhsm_session_token(hSession) == NULL) return FHSM_RV_SESSION_HANDLE_INVALID;
     if (!pMechanism) return FHSM_RV_ARGUMENTS_BAD;
     if (fhsm_nonfips_enc_rejected(pMechanism->mechanism)) return FHSM_RV_MECHANISM_INVALID;
@@ -16401,6 +16408,7 @@ CK_RV C_EncryptInit(CK_SESSION_HANDLE hSession, CK_MECHANISM *pMechanism,
 CK_RV C_Encrypt(CK_SESSION_HANDLE hSession, unsigned char *pData,
                 CK_ULONG ulDataLen, unsigned char *pEnc, CK_ULONG *pulEncLen) {
     FHSM_API_SHARED(); FHSM_REQUIRE_INITIALIZED();
+    if (fhsm_state_get() == FHSM_STATE_ERROR) return FHSM_RV_FUNCTION_FAILED;
     fhsm_op_t *op = op_slot(g_op_enc, hSession);
     if (!op || !op->active) return FHSM_RV_OPERATION_NOT_INITIALIZED;
     if (op_single_part_refused(op)) return FHSM_RV_OPERATION_ACTIVE;
@@ -16832,6 +16840,7 @@ CK_RV C_Encrypt(CK_SESSION_HANDLE hSession, unsigned char *pData,
 CK_RV C_DecryptInit(CK_SESSION_HANDLE hSession, CK_MECHANISM *pMechanism,
                     CK_OBJECT_HANDLE hKey) {
     FHSM_API_SHARED(); FHSM_REQUIRE_INITIALIZED();
+    if (fhsm_state_get() == FHSM_STATE_ERROR) return FHSM_RV_FUNCTION_FAILED;
     if (fhsm_session_token(hSession) == NULL) return FHSM_RV_SESSION_HANDLE_INVALID;
     if (!pMechanism) return FHSM_RV_ARGUMENTS_BAD;
     if (fhsm_nonfips_enc_rejected(pMechanism->mechanism)) return FHSM_RV_MECHANISM_INVALID;
@@ -16898,6 +16907,7 @@ static CK_RV rsa_decrypt_sized(EVP_PKEY_CTX *dctx, size_t max_len,
 CK_RV C_Decrypt(CK_SESSION_HANDLE hSession, unsigned char *pEnc, CK_ULONG ulEncLen,
                 unsigned char *pData, CK_ULONG *pulDataLen) {
     FHSM_API_SHARED(); FHSM_REQUIRE_INITIALIZED();
+    if (fhsm_state_get() == FHSM_STATE_ERROR) return FHSM_RV_FUNCTION_FAILED;
     fhsm_op_t *op = op_slot(g_op_dec, hSession);
     if (!op || !op->active) return FHSM_RV_OPERATION_NOT_INITIALIZED;
     if (op_single_part_refused(op)) return FHSM_RV_OPERATION_ACTIVE;
@@ -17565,6 +17575,7 @@ static const char *hmac_digest_name(fhsm_hash_t h) {
 CK_RV C_SignInit(CK_SESSION_HANDLE hSession, CK_MECHANISM *pMechanism,
                   CK_OBJECT_HANDLE hKey) {
     FHSM_API_SHARED(); FHSM_REQUIRE_INITIALIZED();
+    if (fhsm_state_get() == FHSM_STATE_ERROR) return FHSM_RV_FUNCTION_FAILED;
     if (fhsm_session_token(hSession) == NULL) return FHSM_RV_SESSION_HANDLE_INVALID;
     if (!pMechanism) return FHSM_RV_ARGUMENTS_BAD;
     switch (pMechanism->mechanism) {
@@ -18380,6 +18391,7 @@ cleanup:
 CK_RV C_Sign(CK_SESSION_HANDLE hSession, unsigned char *pData, CK_ULONG ulDataLen,
               unsigned char *pSignature, CK_ULONG *pulSignatureLen) {
     FHSM_API_SHARED(); FHSM_REQUIRE_INITIALIZED();
+    if (fhsm_state_get() == FHSM_STATE_ERROR) return FHSM_RV_FUNCTION_FAILED;
     fhsm_op_t *op = op_slot(g_op_sig, hSession);
     if (!op || !op->active) return FHSM_RV_OPERATION_NOT_INITIALIZED;
     if (op_single_part_refused(op)) return FHSM_RV_OPERATION_ACTIVE;
@@ -18607,6 +18619,7 @@ CK_RV C_Sign(CK_SESSION_HANDLE hSession, unsigned char *pData, CK_ULONG ulDataLe
 CK_RV C_VerifyInit(CK_SESSION_HANDLE hSession, CK_MECHANISM *pMechanism,
                     CK_OBJECT_HANDLE hKey) {
     FHSM_API_SHARED(); FHSM_REQUIRE_INITIALIZED();
+    if (fhsm_state_get() == FHSM_STATE_ERROR) return FHSM_RV_FUNCTION_FAILED;
     if (fhsm_session_token(hSession) == NULL) return FHSM_RV_SESSION_HANDLE_INVALID;
     if (!pMechanism) return FHSM_RV_ARGUMENTS_BAD;
     switch (pMechanism->mechanism) {
@@ -18710,6 +18723,7 @@ static fhsm_rv_t verify_asymmetric(CK_SESSION_HANDLE hSession, fhsm_token_t *t,
 CK_RV C_Verify(CK_SESSION_HANDLE hSession, unsigned char *pData,
                CK_ULONG ulDataLen, unsigned char *pSig, CK_ULONG ulSigLen) {
     FHSM_API_SHARED(); FHSM_REQUIRE_INITIALIZED();
+    if (fhsm_state_get() == FHSM_STATE_ERROR) return FHSM_RV_FUNCTION_FAILED;
     fhsm_op_t *op = op_slot(g_op_ver, hSession);
     if (!op || !op->active) return FHSM_RV_OPERATION_NOT_INITIALIZED;
     if (vsig_refused(hSession)) return FHSM_RV_OPERATION_NOT_INITIALIZED;
@@ -19173,6 +19187,7 @@ static CK_RV digest_update_fail(fhsm_op_t *op, CK_RV rv) {
 CK_RV C_DigestUpdate(CK_SESSION_HANDLE hSession, unsigned char *pPart,
                      CK_ULONG ulPartLen) {
     FHSM_API_SHARED(); FHSM_REQUIRE_INITIALIZED();
+    if (fhsm_state_get() == FHSM_STATE_ERROR) return FHSM_RV_FUNCTION_FAILED;
     fhsm_op_t *op = op_slot(g_op_dig, hSession);
     if (!op || !op->active) return FHSM_RV_OPERATION_NOT_INITIALIZED;
     op->multi = 1;
@@ -19217,6 +19232,7 @@ CK_RV C_DigestUpdate(CK_SESSION_HANDLE hSession, unsigned char *pPart,
  * stream (data + key + data) produces the correct concatenated digest. */
 CK_RV C_DigestKey(CK_SESSION_HANDLE hSession, CK_OBJECT_HANDLE hKey) {
     FHSM_API_SHARED(); FHSM_REQUIRE_INITIALIZED();
+    if (fhsm_state_get() == FHSM_STATE_ERROR) return FHSM_RV_FUNCTION_FAILED;
     fhsm_op_t *op = op_slot(g_op_dig, hSession);
     if (!op || !op->active) return FHSM_RV_OPERATION_NOT_INITIALIZED;
     op->multi = 1;
@@ -19279,6 +19295,7 @@ CK_RV C_DigestKey(CK_SESSION_HANDLE hSession, CK_OBJECT_HANDLE hKey) {
 CK_RV C_DigestFinal(CK_SESSION_HANDLE hSession, unsigned char *pDigest,
                     CK_ULONG *pulDigestLen) {
     FHSM_API_SHARED(); FHSM_REQUIRE_INITIALIZED();
+    if (fhsm_state_get() == FHSM_STATE_ERROR) return FHSM_RV_FUNCTION_FAILED;
     fhsm_op_t *op = op_slot(g_op_dig, hSession);
     if (!op || !op->active) return FHSM_RV_OPERATION_NOT_INITIALIZED;
     if (!pulDigestLen) return FHSM_RV_ARGUMENTS_BAD;
@@ -19569,6 +19586,7 @@ static fhsm_rv_t mac_stream_open(fhsm_token_t *t, fhsm_op_t *op) {
 CK_RV C_SignUpdate(CK_SESSION_HANDLE hSession, unsigned char *pPart,
                    CK_ULONG ulPartLen) {
     FHSM_API_SHARED(); FHSM_REQUIRE_INITIALIZED();
+    if (fhsm_state_get() == FHSM_STATE_ERROR) return FHSM_RV_FUNCTION_FAILED;
     fhsm_op_t *op = op_slot(g_op_sig, hSession);
     if (!op || !op->active) return FHSM_RV_OPERATION_NOT_INITIALIZED;
     op->multi = 1;
@@ -19654,6 +19672,7 @@ fail:
 CK_RV C_SignFinal(CK_SESSION_HANDLE hSession, unsigned char *pSig,
                   CK_ULONG *pulSigLen) {
     FHSM_API_SHARED(); FHSM_REQUIRE_INITIALIZED();
+    if (fhsm_state_get() == FHSM_STATE_ERROR) return FHSM_RV_FUNCTION_FAILED;
     fhsm_op_t *op = op_slot(g_op_sig, hSession);
     if (!op || !op->active) return FHSM_RV_OPERATION_NOT_INITIALIZED;
     /* CKA_ALWAYS_AUTHENTICATE (§5.6), before anything reads the key. */
@@ -19862,6 +19881,7 @@ CK_RV C_SignFinal(CK_SESSION_HANDLE hSession, unsigned char *pSig,
 CK_RV C_VerifyUpdate(CK_SESSION_HANDLE hSession, unsigned char *pPart,
                      CK_ULONG ulPartLen) {
     FHSM_API_SHARED(); FHSM_REQUIRE_INITIALIZED();
+    if (fhsm_state_get() == FHSM_STATE_ERROR) return FHSM_RV_FUNCTION_FAILED;
     fhsm_op_t *op = op_slot(g_op_ver, hSession);
     if (!op || !op->active) return FHSM_RV_OPERATION_NOT_INITIALIZED;
     if (vsig_refused(hSession)) return FHSM_RV_OPERATION_NOT_INITIALIZED;
@@ -19940,6 +19960,7 @@ vfail:
 CK_RV C_VerifyFinal(CK_SESSION_HANDLE hSession, unsigned char *pSig,
                     CK_ULONG ulSigLen) {
     FHSM_API_SHARED(); FHSM_REQUIRE_INITIALIZED();
+    if (fhsm_state_get() == FHSM_STATE_ERROR) return FHSM_RV_FUNCTION_FAILED;
     fhsm_op_t *op = op_slot(g_op_ver, hSession);
     if (!op || !op->active) return FHSM_RV_OPERATION_NOT_INITIALIZED;
     if (vsig_refused(hSession)) return FHSM_RV_OPERATION_NOT_INITIALIZED;
@@ -20134,12 +20155,14 @@ static CK_RV recover_init(CK_SESSION_HANDLE h, fhsm_recover_t *tab, CK_MECHANISM
 CK_RV C_SignRecoverInit(CK_SESSION_HANDLE hSession, CK_MECHANISM *pMechanism,
                         CK_OBJECT_HANDLE hKey) {
     FHSM_API_SHARED(); FHSM_REQUIRE_INITIALIZED();
+    if (fhsm_state_get() == FHSM_STATE_ERROR) return FHSM_RV_FUNCTION_FAILED;
     return recover_init(hSession, g_sr, pMechanism, hKey, 1);
 }
 
 CK_RV C_VerifyRecoverInit(CK_SESSION_HANDLE hSession, CK_MECHANISM *pMechanism,
                           CK_OBJECT_HANDLE hKey) {
     FHSM_API_SHARED(); FHSM_REQUIRE_INITIALIZED();
+    if (fhsm_state_get() == FHSM_STATE_ERROR) return FHSM_RV_FUNCTION_FAILED;
     return recover_init(hSession, g_vr, pMechanism, hKey, 0);
 }
 
@@ -20163,6 +20186,7 @@ static CK_RV recover_key(CK_SESSION_HANDLE h, const fhsm_recover_t *r, int sign,
 CK_RV C_SignRecover(CK_SESSION_HANDLE hSession, unsigned char *pData, CK_ULONG ulDataLen,
                     unsigned char *pSignature, CK_ULONG *pulSignatureLen) {
     FHSM_API_SHARED(); FHSM_REQUIRE_INITIALIZED();
+    if (fhsm_state_get() == FHSM_STATE_ERROR) return FHSM_RV_FUNCTION_FAILED;
     if (hSession == 0 || hSession >= FHSM_MAX_SESSIONS || !g_sr[hSession].active)
         return FHSM_RV_OPERATION_NOT_INITIALIZED;
     fhsm_recover_t *r = &g_sr[hSession];
@@ -20205,6 +20229,7 @@ CK_RV C_SignRecover(CK_SESSION_HANDLE hSession, unsigned char *pData, CK_ULONG u
 CK_RV C_VerifyRecover(CK_SESSION_HANDLE hSession, unsigned char *pSignature,
                       CK_ULONG ulSignatureLen, unsigned char *pData, CK_ULONG *pulDataLen) {
     FHSM_API_SHARED(); FHSM_REQUIRE_INITIALIZED();
+    if (fhsm_state_get() == FHSM_STATE_ERROR) return FHSM_RV_FUNCTION_FAILED;
     if (hSession == 0 || hSession >= FHSM_MAX_SESSIONS || !g_vr[hSession].active)
         return FHSM_RV_OPERATION_NOT_INITIALIZED;
     fhsm_recover_t *r = &g_vr[hSession];
@@ -20248,6 +20273,7 @@ CK_RV C_VerifySignatureInit(CK_SESSION_HANDLE hSession, CK_MECHANISM *pMechanism
                             CK_OBJECT_HANDLE hKey, unsigned char *pSignature,
                             CK_ULONG ulSignatureLen) {
     FHSM_API_SHARED(); FHSM_REQUIRE_INITIALIZED();
+    if (fhsm_state_get() == FHSM_STATE_ERROR) return FHSM_RV_FUNCTION_FAILED;
     if (fhsm_session_token(hSession) == NULL) return FHSM_RV_SESSION_HANDLE_INVALID;
     fhsm_op_t *op = op_slot(g_op_ver, hSession);
     if (!op || hSession >= FHSM_MAX_SESSIONS) return FHSM_RV_SESSION_HANDLE_INVALID;
@@ -20277,6 +20303,7 @@ CK_RV C_VerifySignatureInit(CK_SESSION_HANDLE hSession, CK_MECHANISM *pMechanism
 CK_RV C_VerifySignature(CK_SESSION_HANDLE hSession, unsigned char *pData,
                         CK_ULONG ulDataLen) {
     FHSM_API_SHARED(); FHSM_REQUIRE_INITIALIZED();
+    if (fhsm_state_get() == FHSM_STATE_ERROR) return FHSM_RV_FUNCTION_FAILED;
     if (hSession >= FHSM_MAX_SESSIONS || !g_vsig[hSession].on)
         return FHSM_RV_OPERATION_NOT_INITIALIZED;
     fhsm_vsig_t *v = &g_vsig[hSession];
@@ -20295,6 +20322,7 @@ CK_RV C_VerifySignature(CK_SESSION_HANDLE hSession, unsigned char *pData,
 CK_RV C_VerifySignatureUpdate(CK_SESSION_HANDLE hSession, unsigned char *pPart,
                               CK_ULONG ulPartLen) {
     FHSM_API_SHARED(); FHSM_REQUIRE_INITIALIZED();
+    if (fhsm_state_get() == FHSM_STATE_ERROR) return FHSM_RV_FUNCTION_FAILED;
     if (hSession >= FHSM_MAX_SESSIONS || !g_vsig[hSession].on)
         return FHSM_RV_OPERATION_NOT_INITIALIZED;
     fhsm_vsig_t *v = &g_vsig[hSession];
@@ -20307,6 +20335,7 @@ CK_RV C_VerifySignatureUpdate(CK_SESSION_HANDLE hSession, unsigned char *pPart,
 
 CK_RV C_VerifySignatureFinal(CK_SESSION_HANDLE hSession) {
     FHSM_API_SHARED(); FHSM_REQUIRE_INITIALIZED();
+    if (fhsm_state_get() == FHSM_STATE_ERROR) return FHSM_RV_FUNCTION_FAILED;
     if (hSession >= FHSM_MAX_SESSIONS || !g_vsig[hSession].on)
         return FHSM_RV_OPERATION_NOT_INITIALIZED;
     fhsm_vsig_t *v = &g_vsig[hSession];
@@ -20659,6 +20688,7 @@ static CK_RV msg_next(CK_SESSION_HANDLE h, fhsm_msg_t *tab, int enc, void *pPara
 CK_RV C_MessageEncryptInit(CK_SESSION_HANDLE hSession, CK_MECHANISM *pMechanism,
                            CK_OBJECT_HANDLE hKey) {
     FHSM_API_SHARED(); FHSM_REQUIRE_INITIALIZED();
+    if (fhsm_state_get() == FHSM_STATE_ERROR) return FHSM_RV_FUNCTION_FAILED;
     return msg_init(hSession, g_msg_enc, pMechanism, hKey, 1);
 }
 
@@ -20667,6 +20697,7 @@ CK_RV C_EncryptMessage(CK_SESSION_HANDLE hSession, void *pParameter, CK_ULONG ul
                        unsigned char *pPlaintext, CK_ULONG ulPlaintextLen,
                        unsigned char *pCiphertext, CK_ULONG *pulCiphertextLen) {
     FHSM_API_SHARED(); FHSM_REQUIRE_INITIALIZED();
+    if (fhsm_state_get() == FHSM_STATE_ERROR) return FHSM_RV_FUNCTION_FAILED;
     fhsm_msg_t *m = msg_of(g_msg_enc, hSession);
     if (!m) return FHSM_RV_SESSION_HANDLE_INVALID;
     if (!m->on) return FHSM_RV_OPERATION_NOT_INITIALIZED;
@@ -20702,6 +20733,7 @@ CK_RV C_EncryptMessageBegin(CK_SESSION_HANDLE hSession, void *pParameter,
                             CK_ULONG ulParameterLen, unsigned char *pAssociatedData,
                             CK_ULONG ulAssociatedDataLen) {
     FHSM_API_SHARED(); FHSM_REQUIRE_INITIALIZED();
+    if (fhsm_state_get() == FHSM_STATE_ERROR) return FHSM_RV_FUNCTION_FAILED;
     return msg_begin(hSession, g_msg_enc, 1, pParameter, ulParameterLen,
                      pAssociatedData, ulAssociatedDataLen);
 }
@@ -20711,12 +20743,14 @@ CK_RV C_EncryptMessageNext(CK_SESSION_HANDLE hSession, void *pParameter,
                            CK_ULONG ulPlaintextPartLen, unsigned char *pCiphertextPart,
                            CK_ULONG *pulCiphertextPartLen, CK_FLAGS flags) {
     FHSM_API_SHARED(); FHSM_REQUIRE_INITIALIZED();
+    if (fhsm_state_get() == FHSM_STATE_ERROR) return FHSM_RV_FUNCTION_FAILED;
     return msg_next(hSession, g_msg_enc, 1, pParameter, ulParameterLen, pPlaintextPart,
                     ulPlaintextPartLen, pCiphertextPart, pulCiphertextPartLen, flags);
 }
 
 CK_RV C_MessageEncryptFinal(CK_SESSION_HANDLE hSession) {
     FHSM_API_SHARED(); FHSM_REQUIRE_INITIALIZED();
+    if (fhsm_state_get() == FHSM_STATE_ERROR) return FHSM_RV_FUNCTION_FAILED;
     fhsm_msg_t *m = msg_of(g_msg_enc, hSession);
     if (!m) return FHSM_RV_SESSION_HANDLE_INVALID;
     if (!m->on) return FHSM_RV_OPERATION_NOT_INITIALIZED;
@@ -20727,6 +20761,7 @@ CK_RV C_MessageEncryptFinal(CK_SESSION_HANDLE hSession) {
 CK_RV C_MessageDecryptInit(CK_SESSION_HANDLE hSession, CK_MECHANISM *pMechanism,
                            CK_OBJECT_HANDLE hKey) {
     FHSM_API_SHARED(); FHSM_REQUIRE_INITIALIZED();
+    if (fhsm_state_get() == FHSM_STATE_ERROR) return FHSM_RV_FUNCTION_FAILED;
     return msg_init(hSession, g_msg_dec, pMechanism, hKey, 0);
 }
 
@@ -20735,6 +20770,7 @@ CK_RV C_DecryptMessage(CK_SESSION_HANDLE hSession, void *pParameter, CK_ULONG ul
                        unsigned char *pCiphertext, CK_ULONG ulCiphertextLen,
                        unsigned char *pPlaintext, CK_ULONG *pulPlaintextLen) {
     FHSM_API_SHARED(); FHSM_REQUIRE_INITIALIZED();
+    if (fhsm_state_get() == FHSM_STATE_ERROR) return FHSM_RV_FUNCTION_FAILED;
     fhsm_msg_t *m = msg_of(g_msg_dec, hSession);
     if (!m) return FHSM_RV_SESSION_HANDLE_INVALID;
     if (!m->on) return FHSM_RV_OPERATION_NOT_INITIALIZED;
@@ -20763,6 +20799,7 @@ CK_RV C_DecryptMessageBegin(CK_SESSION_HANDLE hSession, void *pParameter,
                             CK_ULONG ulParameterLen, unsigned char *pAssociatedData,
                             CK_ULONG ulAssociatedDataLen) {
     FHSM_API_SHARED(); FHSM_REQUIRE_INITIALIZED();
+    if (fhsm_state_get() == FHSM_STATE_ERROR) return FHSM_RV_FUNCTION_FAILED;
     return msg_begin(hSession, g_msg_dec, 0, pParameter, ulParameterLen,
                      pAssociatedData, ulAssociatedDataLen);
 }
@@ -20772,12 +20809,14 @@ CK_RV C_DecryptMessageNext(CK_SESSION_HANDLE hSession, void *pParameter,
                            CK_ULONG ulCiphertextPartLen, unsigned char *pPlaintextPart,
                            CK_ULONG *pulPlaintextPartLen, CK_FLAGS flags) {
     FHSM_API_SHARED(); FHSM_REQUIRE_INITIALIZED();
+    if (fhsm_state_get() == FHSM_STATE_ERROR) return FHSM_RV_FUNCTION_FAILED;
     return msg_next(hSession, g_msg_dec, 0, pParameter, ulParameterLen, pCiphertextPart,
                     ulCiphertextPartLen, pPlaintextPart, pulPlaintextPartLen, flags);
 }
 
 CK_RV C_MessageDecryptFinal(CK_SESSION_HANDLE hSession) {
     FHSM_API_SHARED(); FHSM_REQUIRE_INITIALIZED();
+    if (fhsm_state_get() == FHSM_STATE_ERROR) return FHSM_RV_FUNCTION_FAILED;
     fhsm_msg_t *m = msg_of(g_msg_dec, hSession);
     if (!m) return FHSM_RV_SESSION_HANDLE_INVALID;
     if (!m->on) return FHSM_RV_OPERATION_NOT_INITIALIZED;
@@ -20898,6 +20937,7 @@ static CK_RV msg_joined(const fhsm_msg_t *m, const unsigned char *part, size_t n
 CK_RV C_MessageSignInit(CK_SESSION_HANDLE hSession, CK_MECHANISM *pMechanism,
                         CK_OBJECT_HANDLE hKey) {
     FHSM_API_SHARED(); FHSM_REQUIRE_INITIALIZED();
+    if (fhsm_state_get() == FHSM_STATE_ERROR) return FHSM_RV_FUNCTION_FAILED;
     return msg_sig_init(hSession, g_msg_sig, pMechanism, hKey, 1);
 }
 
@@ -20905,6 +20945,7 @@ CK_RV C_SignMessage(CK_SESSION_HANDLE hSession, void *pParameter, CK_ULONG ulPar
                     unsigned char *pData, CK_ULONG ulDataLen,
                     unsigned char *pSignature, CK_ULONG *pulSignatureLen) {
     FHSM_API_SHARED(); FHSM_REQUIRE_INITIALIZED();
+    if (fhsm_state_get() == FHSM_STATE_ERROR) return FHSM_RV_FUNCTION_FAILED;
     fhsm_msg_t *m = msg_of(g_msg_sig, hSession);
     if (!m) return FHSM_RV_SESSION_HANDLE_INVALID;
     if (!m->on) return FHSM_RV_OPERATION_NOT_INITIALIZED;
@@ -20918,6 +20959,7 @@ CK_RV C_SignMessage(CK_SESSION_HANDLE hSession, void *pParameter, CK_ULONG ulPar
 CK_RV C_SignMessageBegin(CK_SESSION_HANDLE hSession, void *pParameter,
                          CK_ULONG ulParameterLen) {
     FHSM_API_SHARED(); FHSM_REQUIRE_INITIALIZED();
+    if (fhsm_state_get() == FHSM_STATE_ERROR) return FHSM_RV_FUNCTION_FAILED;
     fhsm_msg_t *m = msg_of(g_msg_sig, hSession);
     if (!m) return FHSM_RV_SESSION_HANDLE_INVALID;
     if (!m->on) return FHSM_RV_OPERATION_NOT_INITIALIZED;
@@ -20931,6 +20973,7 @@ CK_RV C_SignMessageNext(CK_SESSION_HANDLE hSession, void *pParameter, CK_ULONG u
                         unsigned char *pDataPart, CK_ULONG ulDataPartLen,
                         unsigned char *pSignature, CK_ULONG *pulSignatureLen) {
     FHSM_API_SHARED(); FHSM_REQUIRE_INITIALIZED();
+    if (fhsm_state_get() == FHSM_STATE_ERROR) return FHSM_RV_FUNCTION_FAILED;
     fhsm_msg_t *m = msg_of(g_msg_sig, hSession);
     if (!m) return FHSM_RV_SESSION_HANDLE_INVALID;
     if (!m->on || !m->in_msg) return FHSM_RV_OPERATION_NOT_INITIALIZED;
@@ -20954,6 +20997,7 @@ CK_RV C_SignMessageNext(CK_SESSION_HANDLE hSession, void *pParameter, CK_ULONG u
 
 CK_RV C_MessageSignFinal(CK_SESSION_HANDLE hSession) {
     FHSM_API_SHARED(); FHSM_REQUIRE_INITIALIZED();
+    if (fhsm_state_get() == FHSM_STATE_ERROR) return FHSM_RV_FUNCTION_FAILED;
     fhsm_msg_t *m = msg_of(g_msg_sig, hSession);
     if (!m) return FHSM_RV_SESSION_HANDLE_INVALID;
     if (!m->on) return FHSM_RV_OPERATION_NOT_INITIALIZED;
@@ -20964,6 +21008,7 @@ CK_RV C_MessageSignFinal(CK_SESSION_HANDLE hSession) {
 CK_RV C_MessageVerifyInit(CK_SESSION_HANDLE hSession, CK_MECHANISM *pMechanism,
                           CK_OBJECT_HANDLE hKey) {
     FHSM_API_SHARED(); FHSM_REQUIRE_INITIALIZED();
+    if (fhsm_state_get() == FHSM_STATE_ERROR) return FHSM_RV_FUNCTION_FAILED;
     return msg_sig_init(hSession, g_msg_ver, pMechanism, hKey, 0);
 }
 
@@ -20971,6 +21016,7 @@ CK_RV C_VerifyMessage(CK_SESSION_HANDLE hSession, void *pParameter, CK_ULONG ulP
                       unsigned char *pData, CK_ULONG ulDataLen,
                       unsigned char *pSignature, CK_ULONG ulSignatureLen) {
     FHSM_API_SHARED(); FHSM_REQUIRE_INITIALIZED();
+    if (fhsm_state_get() == FHSM_STATE_ERROR) return FHSM_RV_FUNCTION_FAILED;
     fhsm_msg_t *m = msg_of(g_msg_ver, hSession);
     if (!m) return FHSM_RV_SESSION_HANDLE_INVALID;
     if (!m->on) return FHSM_RV_OPERATION_NOT_INITIALIZED;
@@ -20984,6 +21030,7 @@ CK_RV C_VerifyMessage(CK_SESSION_HANDLE hSession, void *pParameter, CK_ULONG ulP
 CK_RV C_VerifyMessageBegin(CK_SESSION_HANDLE hSession, void *pParameter,
                            CK_ULONG ulParameterLen) {
     FHSM_API_SHARED(); FHSM_REQUIRE_INITIALIZED();
+    if (fhsm_state_get() == FHSM_STATE_ERROR) return FHSM_RV_FUNCTION_FAILED;
     fhsm_msg_t *m = msg_of(g_msg_ver, hSession);
     if (!m) return FHSM_RV_SESSION_HANDLE_INVALID;
     if (!m->on) return FHSM_RV_OPERATION_NOT_INITIALIZED;
@@ -20997,6 +21044,7 @@ CK_RV C_VerifyMessageNext(CK_SESSION_HANDLE hSession, void *pParameter, CK_ULONG
                           unsigned char *pDataPart, CK_ULONG ulDataPartLen,
                           unsigned char *pSignature, CK_ULONG ulSignatureLen) {
     FHSM_API_SHARED(); FHSM_REQUIRE_INITIALIZED();
+    if (fhsm_state_get() == FHSM_STATE_ERROR) return FHSM_RV_FUNCTION_FAILED;
     fhsm_msg_t *m = msg_of(g_msg_ver, hSession);
     if (!m) return FHSM_RV_SESSION_HANDLE_INVALID;
     if (!m->on || !m->in_msg) return FHSM_RV_OPERATION_NOT_INITIALIZED;
@@ -21018,6 +21066,7 @@ CK_RV C_VerifyMessageNext(CK_SESSION_HANDLE hSession, void *pParameter, CK_ULONG
 
 CK_RV C_MessageVerifyFinal(CK_SESSION_HANDLE hSession) {
     FHSM_API_SHARED(); FHSM_REQUIRE_INITIALIZED();
+    if (fhsm_state_get() == FHSM_STATE_ERROR) return FHSM_RV_FUNCTION_FAILED;
     fhsm_msg_t *m = msg_of(g_msg_ver, hSession);
     if (!m) return FHSM_RV_SESSION_HANDLE_INVALID;
     if (!m->on) return FHSM_RV_OPERATION_NOT_INITIALIZED;
@@ -21149,6 +21198,7 @@ static CK_RV cts_final(CK_SESSION_HANDLE hSession, fhsm_op_t *op, int enc,
 CK_RV C_EncryptUpdate(CK_SESSION_HANDLE hSession, unsigned char *pPart,
                       CK_ULONG ulPartLen, unsigned char *pEnc, CK_ULONG *pulEncLen) {
     FHSM_API_SHARED(); FHSM_REQUIRE_INITIALIZED();
+    if (fhsm_state_get() == FHSM_STATE_ERROR) return FHSM_RV_FUNCTION_FAILED;
     fhsm_op_t *op = op_slot(g_op_enc, hSession);
     if (!op || !op->active) return FHSM_RV_OPERATION_NOT_INITIALIZED;
     op->multi = 1;
@@ -21205,6 +21255,7 @@ CK_RV C_EncryptUpdate(CK_SESSION_HANDLE hSession, unsigned char *pPart,
 CK_RV C_EncryptFinal(CK_SESSION_HANDLE hSession, unsigned char *pLast,
                      CK_ULONG *pulLastLen) {
     FHSM_API_SHARED(); FHSM_REQUIRE_INITIALIZED();
+    if (fhsm_state_get() == FHSM_STATE_ERROR) return FHSM_RV_FUNCTION_FAILED;
     fhsm_op_t *op = op_slot(g_op_enc, hSession);
     if (!op || !op->active) return FHSM_RV_OPERATION_NOT_INITIALIZED;
     if (!pulLastLen) return FHSM_RV_ARGUMENTS_BAD;
@@ -21336,6 +21387,7 @@ static fhsm_rv_t decrypt_final_exact_len(fhsm_op_t *op, size_t bound,
 CK_RV C_DecryptUpdate(CK_SESSION_HANDLE hSession, unsigned char *pEnc,
                       CK_ULONG ulEncLen, unsigned char *pPart, CK_ULONG *pulPartLen) {
     FHSM_API_SHARED(); FHSM_REQUIRE_INITIALIZED();
+    if (fhsm_state_get() == FHSM_STATE_ERROR) return FHSM_RV_FUNCTION_FAILED;
     fhsm_op_t *op = op_slot(g_op_dec, hSession);
     if (!op || !op->active) return FHSM_RV_OPERATION_NOT_INITIALIZED;
     op->multi = 1;
@@ -21453,6 +21505,7 @@ CK_RV C_DecryptUpdate(CK_SESSION_HANDLE hSession, unsigned char *pEnc,
 CK_RV C_DecryptFinal(CK_SESSION_HANDLE hSession, unsigned char *pLast,
                      CK_ULONG *pulLastLen) {
     FHSM_API_SHARED(); FHSM_REQUIRE_INITIALIZED();
+    if (fhsm_state_get() == FHSM_STATE_ERROR) return FHSM_RV_FUNCTION_FAILED;
     fhsm_op_t *op = op_slot(g_op_dec, hSession);
     if (!op || !op->active) return FHSM_RV_OPERATION_NOT_INITIALIZED;
     /* CKA_ALWAYS_AUTHENTICATE (§5.6), before anything reads the key. */

@@ -166,10 +166,9 @@ static void case_sign(const char *base, int fail) {
     ck("C_Sign fails when its record cannot be made durable", rv == CKR_FUNCTION_FAILED);
     ck("  no signature length is reported", sl == 0);
     ck("  and the buffer holds no signature", all_zero(sig, sizeof sig));
-    /* The module latches its error state, but C_SignInit does not look at
-     * it (most entry points do not; a separate fix). What holds is that a
-     * failed barrier stays failed, so the next signature is not delivered
-     * either. */
+    /* The module latches its error state, which C_SignInit refuses; and a
+     * failed barrier stays failed. Either way the next signature is not
+     * delivered. */
     CK_BYTE sig2[64]; CK_ULONG sl2 = sizeof sig2;
     memset(sig2, 0, sizeof sig2);
     CK_RV rv2 = C_SignInit(s, &m, k);

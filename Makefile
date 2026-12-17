@@ -779,6 +779,11 @@ tests/test_audit_failure_op: tests/test_audit_failure_op.c $(OBJDIR)/tests/fhsm_
 	$(CC) $(CFLAGS) -o $@ $< $(OBJDIR)/tests/fhsm_audit_testhooks.o \
 	    $(filter-out $(OBJDIR)/src/fhsm_audit.o,$(LIB_OBJ)) $(LDFLAGS) -lpthread
 
+# Once the error state is latched, every entry point but the status queries
+# and C_Finalize refuses.
+tests/test_error_state: tests/test_error_state.c $(LIB_OBJ)
+	$(CC) $(CFLAGS) -o $@ $< $(LIB_OBJ) $(LDFLAGS) -lpthread
+
 tests/test_audit_fsync: tests/test_audit_fsync.c $(LIB_OBJ)
 	$(CC) $(CFLAGS) -o $@ $< $(LIB_OBJ) $(LDFLAGS) -lpthread
 
@@ -1562,6 +1567,7 @@ TEST_BINS = \
 	tests/test_drbg_health \
 	tests/test_rng_failure_paths \
 	tests/test_audit_failure_op \
+	tests/test_error_state \
 	tests/test_audit_fsync \
 	tests/test_audit_concurrent \
 	tests/test_audit_multiproc \
@@ -1759,6 +1765,7 @@ tests: $(TEST_BINS) tools/fhsm-token tools/fhsm-csr tools/fhsm-ca tools/fhsm-sig
 	FHSM_INTEGRITY_ALLOW_UNSIGNED=1 FHSM_TOKENS_DIR=$$(mktemp -d) $(TEST_LD) ./tests/test_drbg_health
 	FHSM_INTEGRITY_ALLOW_UNSIGNED=1 FHSM_TOKENS_DIR=$$(mktemp -d) $(TEST_LD) ./tests/test_rng_failure_paths
 	FHSM_INTEGRITY_ALLOW_UNSIGNED=1 FHSM_TOKENS_DIR=$$(mktemp -d) $(TEST_LD) ./tests/test_audit_failure_op
+	FHSM_INTEGRITY_ALLOW_UNSIGNED=1 FHSM_TOKENS_DIR=$$(mktemp -d) $(TEST_LD) ./tests/test_error_state
 	FHSM_INTEGRITY_ALLOW_UNSIGNED=1 FHSM_TOKENS_DIR=$$(mktemp -d) $(TEST_LD) ./tests/test_audit_fsync
 	FHSM_INTEGRITY_ALLOW_UNSIGNED=1 FHSM_TOKENS_DIR=$$(mktemp -d) $(TEST_LD) ./tests/test_audit_concurrent
 	FHSM_INTEGRITY_ALLOW_UNSIGNED=1 FHSM_TOKENS_DIR=$$(mktemp -d) $(TEST_LD) ./tests/test_audit_multiproc
