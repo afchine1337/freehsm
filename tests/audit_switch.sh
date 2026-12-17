@@ -78,6 +78,34 @@ echo "$out" | grep -q "not a regular"
 ok $? "  and is announced as a stream, not a log"
 rm -rf "$D"
 
+# --- a stream is usable --------------------------------------------------------
+# Announced as a stream, and then latched into ERROR at its first event: the
+# module took a barrier on it, and fdatasync on /dev/null or a pipe fails with
+# EINVAL. `info` never noticed, because the status queries still answer in
+# ERROR; initialising a token is the first thing that does not.
+D=$(mktemp -d)
+out=$(FHSM_TOKENS_DIR="$D" FHSM_AUDIT_LOG=/dev/null FHSM_SO_PIN=00000000 FHSM_PIN=11111111 \
+      "$TOOL" init --label stream --module "$LIB" 2>&1); rc=$?
+ok $rc "a token can be initialised with the log on /dev/null"
+[ $rc -eq 0 ] || echo "$out" | sed 's/^/      /'
+rm -rf "$D"
+
+D=$(mktemp -d)
+if mkfifo "$D/audit.fifo" 2>/dev/null; then
+    cat "$D/audit.fifo" > "$D/drained" &
+    R=$!
+    out=$(FHSM_TOKENS_DIR="$D" FHSM_AUDIT_LOG="$D/audit.fifo" FHSM_SO_PIN=00000000 FHSM_PIN=11111111 \
+          "$TOOL" init --label stream --module "$LIB" 2>&1); rc=$?
+    ok $rc "a token can be initialised with the log on a FIFO"
+    [ $rc -eq 0 ] || echo "$out" | sed 's/^/      /'
+    wait $R 2>/dev/null
+    grep -q "token_init" "$D/drained"
+    ok $? "  and the reader received the lines"
+else
+    echo "  cannot create a FIFO -- skipped"
+fi
+rm -rf "$D"
+
 echo
 if [ $fail -eq 0 ]; then echo "PASS : 0 failure(s)"; else echo "FAIL : $fail failure(s)"; fi
 exit $((fail > 0))

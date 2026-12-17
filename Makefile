@@ -770,7 +770,7 @@ tests/test_rng_failure_paths: tests/test_rng_failure_paths.c $(LIB_OBJ)
 # An operation whose audit record cannot be made durable does not deliver its
 # result. fhsm_audit.c is recompiled with -DFHSM_AUDIT_TEST_HOOKS, which adds
 # fhsm_audit_test_fail_next_sync(); set by this rule and by nothing else, as
-# FHSM_TPM_TEST_HOOKS is for test_tpm.
+# FHSM_TPM_TEST_HOOKS is for test_tpm. test_audit_fsync links it too.
 $(OBJDIR)/tests/fhsm_audit_testhooks.o: src/fhsm_audit.c
 	@mkdir -p $(dir $@)
 	$(CC) $(CFLAGS) $(DEPFLAGS) -DFHSM_AUDIT_TEST_HOOKS -c -o $@ $<
@@ -784,8 +784,10 @@ tests/test_audit_failure_op: tests/test_audit_failure_op.c $(OBJDIR)/tests/fhsm_
 tests/test_error_state: tests/test_error_state.c $(LIB_OBJ)
 	$(CC) $(CFLAGS) -o $@ $< $(LIB_OBJ) $(LDFLAGS) -lpthread
 
-tests/test_audit_fsync: tests/test_audit_fsync.c $(LIB_OBJ)
-	$(CC) $(CFLAGS) -o $@ $< $(LIB_OBJ) $(LDFLAGS) -lpthread
+# Same seam: a stream takes no barrier any more, so a failing one is staged.
+tests/test_audit_fsync: tests/test_audit_fsync.c $(OBJDIR)/tests/fhsm_audit_testhooks.o $(LIB_OBJ)
+	$(CC) $(CFLAGS) -o $@ $< $(OBJDIR)/tests/fhsm_audit_testhooks.o \
+	    $(filter-out $(OBJDIR)/src/fhsm_audit.o,$(LIB_OBJ)) $(LDFLAGS) -lpthread
 
 tests/test_audit_concurrent: tests/test_audit_concurrent.c $(LIB_OBJ)
 	$(CC) $(CFLAGS) -o $@ $< $(LIB_OBJ) $(LDFLAGS) -lpthread
