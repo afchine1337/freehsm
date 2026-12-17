@@ -30,6 +30,10 @@ fhsm-token init [--label TEXT] [--slot N] [--module PATH] [--force]
 fhsm-token info [--slot N] [--module PATH]
 ```
 
+`--label` is at most 32 characters and defaults to `freehsm`. `--module`
+defaults to `./libfreehsm.so`, relative to the current directory: give the
+installed path when running from anywhere else.
+
 Both PINs come from the environment:
 
 | Variable | Meaning |
@@ -75,6 +79,26 @@ fhsm-token: slot 0 already holds an initialised token ("prod-ca").
 
 `init` and `info` differ by four characters, and one of them loses a CA key.
 
+That refusal is reached only with `--slot`. Without it, `init` does not look
+at an initialised token at all: it takes the lowest slot with no token (see
+[Which slot](#which-slot)). Running `fhsm-token init` a second time on a module
+whose slot 0 holds a token therefore creates a second token in slot 1, and
+from then on `fhsm-csr`, `fhsm-ca` and `fhsm-sign` refuse to choose between
+the two until given `--slot`. To re-initialise, name the slot:
+
+```bash
+fhsm-token init --slot 0 --force --label "prod-ca"
+```
+
+`FHSM_SO_PIN` must then hold the token's current SO PIN: the module checks it
+before destroying anything, counts a wrong one as a failed SO login, and keeps
+it as the SO PIN of the new token. Re-initialising does not change the SO PIN;
+`C_SetPIN` as the SO does.
+
+`init` is `C_InitToken`, then an SO login and `C_InitPIN`. If the last step
+fails, the token is initialised without a user PIN: `info` shows
+`user PIN: not set`, and `init --slot N --force` starts again.
+
 ---
 
 ## `info`
@@ -98,7 +122,9 @@ states worth knowing before anything else fails:
   certificate.
 * `fhsm-token init` takes the lowest slot with no token. Where every slot
   holds one it refuses, since any choice would destroy keys.
-* `fhsm-token info` prints the slot it read.
+* `fhsm-token info` reads the one slot holding a token, the first slot when
+  none does, and refuses, as `fhsm-csr`, `fhsm-ca` and `fhsm-sign` do, when
+  several do. It prints the slot it read.
 
 So on a module with one token, `--slot` is never needed; on one with several,
 it is compulsory and the refusal tells you the values to choose from.
@@ -115,8 +141,9 @@ deliberate on the module's side too: applications call `C_GetTokenInfo` before
 | Code | Meaning |
 |---|---|
 | `0` | Success |
-| `1` | Usage error, or a PIN missing from the environment |
+| `1` | Usage error: an unknown option, a PIN given as an argument, a PIN missing from the environment or outside the token's length bounds, a label over 32 characters, a `--slot` that is not a number |
 | `2` | Module could not be loaded, or a PKCS#11 call failed |
+| `3` | No slot could be chosen: the module has none, `--slot` names one it does not have, several slots hold a token, or (`init`) every slot holds one |
 | `5` | The token is already initialised and `--force` was not given |
 
 ---
