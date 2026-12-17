@@ -206,6 +206,13 @@ project adheres to [Semantic Versioning](https://semver.org/).
   queries (`C_GetInfo`, `C_GetSlotList`, `C_GetSlotInfo`, `C_GetTokenInfo`,
   `C_GetMechanismList`, `C_GetMechanismInfo`). An operation started before
   the error does not complete. `tests/test_error_state.c`.
+* **An audit log on `/dev/null` or a FIFO stopped the module at start-up.**
+  `C_Initialize` announced that the target was a stream whose lines would be
+  written and nothing made durable, then took a barrier on it anyway:
+  `fdatasync` on a pipe or on `/dev/null` fails with EINVAL, so the first
+  event latched the error state: `C_InitToken`, `C_OpenSession` and, with
+  the fix above, every operation failed. A stream now gets its lines and no barrier.
+  `tests/audit_switch.sh`, `tests/test_audit_fsync.c`.
 
 ## [2.10.0] --- 2026-12-12
 

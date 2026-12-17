@@ -84,6 +84,9 @@ static unsigned long   g_sync_wanted = 0;
 static unsigned long   g_sync_done   = 0;
 static int             g_syncing     = 0;
 static int             g_sync_failed = 0;
+/* The target is a stream (a FIFO, /dev/null, a character device), not a
+ * numbered log: see audit_open. No barrier is taken on it. */
+static int             g_audit_stream = 0;
 
 #ifdef FHSM_AUDIT_TEST_HOOKS
 /* Test seam, compiled in by the test rule for tests/test_audit_failure_op and
@@ -439,7 +442,7 @@ static int unhex32(const char *in, uint8_t out[32]) {
  * A base that already exists and is NOT a regular file -- a FIFO, /dev/null, a
  * character device -- is opened as given, with no numbering and no chain to
  * resume. It is a stream, not a log, and the operator asked for it by naming
- * one.
+ * one. Lines are written to it and no barrier is taken.
  * ------------------------------------------------------------------------- */
 #define FHSM_AUDIT_SEQ_DIGITS 6
 
@@ -504,7 +507,12 @@ fhsm_rv_t fhsm_audit_open(const char *path, fhsm_slice_t audit_key) {
         pthread_mutex_unlock(&g_audit_mu);
         return FHSM_RV_FUNCTION_FAILED;
     }
-    (void)numbered;
+    /* A stream gets its lines and no barrier. fdatasync on a pipe or on
+     * /dev/null fails with EINVAL, so taking one latched the module into
+     * ERROR at the first event, inside C_Initialize, right after C_Initialize
+     * had printed that lines would be written and nothing made durable. The
+     * note was the intended behaviour; the barrier contradicted it. */
+    g_audit_stream = !numbered;
 
     memcpy(g_audit_key, audit_key.data, audit_key.len);
     g_audit_key_len = audit_key.len;
@@ -550,6 +558,7 @@ void fhsm_audit_close(void) {
     if (g_audit_fd >= 0) { close(g_audit_fd); g_audit_fd = -1; }
     g_sync_wanted = g_sync_done = 0;
     g_sync_failed = 0;
+    g_audit_stream = 0;
     fhsm_zeroize(g_audit_key, sizeof(g_audit_key));
     g_audit_key_len = 0;
     fhsm_zeroize(g_prev_hmac, sizeof(g_prev_hmac));
@@ -716,6 +725,13 @@ fhsm_rv_t fhsm_audit_event(fhsm_audit_event_t ev, int slot, int session,
      * so advancing here costs nothing. */
     memcpy(g_prev_hmac, h, 32);
     g_stat_events++;
+
+    if (g_audit_stream) {
+        /* Written, and nothing to make durable: see audit_open. */
+        pthread_mutex_unlock(&g_audit_mu);
+        g_in_event = 0;
+        return FHSM_RV_OK;
+    }
 
     /* Wait for a barrier that covers this write. See the note on group commit
      * where g_sync_wanted is declared. */

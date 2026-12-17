@@ -206,11 +206,11 @@ return; this was the third and the only one that did not — the same shape as
 Fixed: a failed `fsync` reports failure and latches ERROR, exactly as a failed
 write does.
 
-`tests/test_audit_fsync.c` stages it portably. `fsync` on a pipe returns
-EINVAL while `write` to it succeeds, so the log is pointed at a FIFO with a
-reader draining it: every write lands, every barrier fails, and nothing in the
-audit code knows it is not a file. Four assertions; two fail with the check
-removed.
+`tests/test_audit_fsync.c` first staged it with a FIFO: `fsync` on a pipe
+returns EINVAL while `write` to it succeeds. That was also what an operator
+who named a FIFO or `/dev/null` got, see below, so a stream no longer takes a
+barrier, and the test now fails one on a regular log with
+`fhsm_audit_test_fail_next_sync()`, compiled in only for the tests.
 
 ---
 
@@ -278,6 +278,12 @@ account for it.
 A base that already exists and is **not** a regular file — a FIFO, `/dev/null`,
 a character device — is opened as given, with no numbering and no chain to
 resume. It is a stream, not a log, and the operator asked for it by naming one.
+Lines are written to it and **no barrier is taken**: until 2.11.0 one was,
+`fdatasync` on a pipe or on `/dev/null` fails with EINVAL, and the module
+latched its error state at the first event, inside `C_Initialize`, just after
+announcing that lines would be written and nothing made durable.
+`tests/audit_switch.sh` initialises a token with the log on `/dev/null` and on
+a FIFO.
 
 `fhsm_audit_current_path()` reports the file actually opened, because the caller
 passed a base and should not have to reconstruct the naming rule.
