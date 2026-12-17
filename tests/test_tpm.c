@@ -269,6 +269,73 @@ static void test_tpm_failure_does_not_lock_token(void) {
     unsetenv("FHSM_TPM_SEALING");
 }
 
+/* ------------------------------------------------------------------ *
+ * [G] C_InitToken on a sealed token. fhsm_token_reinit draws a new DEK; the
+ * companion {path}.tpm still sealed the old one, so the next login unsealed
+ * a DEK that no longer matched, and every login from then on was
+ * CKR_DEVICE_ERROR: the token was dead until someone deleted the companion
+ * file by hand. Found reviewing docs/ARCHITECTURE.md, 2026-12-17.
+ * ------------------------------------------------------------------ */
+static void test_reinit_reseals(void) {
+    printf("[G] re-initialising a sealed token leaves it usable\n");
+    const char *path = "/tmp/fhsm_test_tpm_reinit.bin";
+    const char *SO_PIN = "12345678";
+    char comp[512];
+    snprintf(comp, sizeof(comp), "%s.tpm", path);
+    unlink(path); unlink(comp);
+
+    setenv("FHSM_TPM_SEALING", "1", 1);
+    setenv("FHSM_TPM_FAKE_PCR", "boot-state-1", 1);
+
+    fhsm_token_t *t = NULL;
+    if (fhsm_token_init(path, SO_PIN, "tpm-reinit", &t) != FHSM_RV_OK || !t) {
+        ck("token init with sealing enabled (precondition)", 0);
+        unsetenv("FHSM_TPM_SEALING");
+        return;
+    }
+    ck("login works before the re-initialisation",
+       fhsm_token_login(t, FHSM_ROLE_SO, SO_PIN, strlen(SO_PIN)) == FHSM_RV_OK);
+    fhsm_token_logout(t);
+
+    /* A TPM that cannot seal refuses the re-initialisation and leaves the
+     * token as it was: same DEK, same companion, still opening. */
+    setenv("FHSM_TPM_FAKE_FAIL", "create", 1);
+    ck("re-initialisation is refused when the TPM cannot seal",
+       fhsm_token_reinit(t, SO_PIN, "tpm-reinit-x") != FHSM_RV_OK);
+    unsetenv("FHSM_TPM_FAKE_FAIL");
+    ck("... and the token still opens as before",
+       fhsm_token_login(t, FHSM_ROLE_SO, SO_PIN, strlen(SO_PIN)) == FHSM_RV_OK);
+    fhsm_token_logout(t);
+    {
+        char staged[600];
+        snprintf(staged, sizeof(staged), "%s.new", comp);
+        ck("... and no staged companion is left behind", access(staged, F_OK) != 0);
+    }
+
+    ck("re-initialisation succeeds",
+       fhsm_token_reinit(t, SO_PIN, "tpm-reinit-2") == FHSM_RV_OK);
+
+    fhsm_rv_t rv = fhsm_token_login(t, FHSM_ROLE_SO, SO_PIN, strlen(SO_PIN));
+    ck("login works after the re-initialisation", rv == FHSM_RV_OK);
+    if (rv != FHSM_RV_OK)
+        printf("      got 0x%08x (0x%08x is DEVICE_ERROR: the old DEK is sealed)\n",
+               (unsigned)rv, (unsigned)FHSM_RV_DEVICE_ERROR);
+    fhsm_token_logout(t);
+
+    /* And from the file, as the next process would see it. */
+    fhsm_token_close(t);
+    t = NULL;
+    if (fhsm_token_load(path, &t) != FHSM_RV_OK || !t) {
+        ck("token reloads (precondition)", 0);
+    } else {
+        ck("login works after reloading the re-initialised token",
+           fhsm_token_login(t, FHSM_ROLE_SO, SO_PIN, strlen(SO_PIN)) == FHSM_RV_OK);
+        fhsm_token_close(t);
+    }
+    unlink(path); unlink(comp);
+    unsetenv("FHSM_TPM_SEALING");
+}
+
 /* ------------------------------------------------------------------ */
 int main(void) {
     /* Point the module at the stub before anything calls
@@ -305,6 +372,7 @@ int main(void) {
     test_command_failure();
     test_concurrent_seal();
     test_tpm_failure_does_not_lock_token();
+    test_reinit_reseals();
 
     printf("\n%s : %d failure(s)\n", fails ? "FAIL" : "PASS", fails);
     unlink(fake_dev);

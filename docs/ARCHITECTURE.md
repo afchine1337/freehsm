@@ -198,6 +198,8 @@ Opt-in with `FHSM_TPM_SEALING=1`. A companion file `{path}.tpm` sits next to the
       write {path}.tpm                  CKR_DEVICE_ERROR   login refused
 ```
 
+`C_InitToken` on a sealed token (`fhsm_token_reinit`) seals the new DEK too: to `{path}.tpm.new` before the token is changed, renamed into place once the token file is written, dropped otherwise; a TPM that cannot seal refuses the re-initialisation. A token whose companion exists stays sealed even when `FHSM_TPM_SEALING` is no longer set. (Up to 2.10.0 the companion kept the old DEK, and every login after a re-initialisation was `CKR_DEVICE_ERROR`.)
+
 A TPM that cannot unseal, or a sealed DEK that differs from the token's, is a device error, not a wrong PIN: it does not count against the PIN. `src/fhsm_tpm.c` runs the `tpm2` command-line tools by fork and exec, rather than linking libtss2, to stay clear of TSS API changes.
 
 ### 11.4 Runtime mode (`src/fhsm_mode.c`)

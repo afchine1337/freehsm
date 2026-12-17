@@ -176,6 +176,15 @@ project adheres to [Semantic Versioning](https://semver.org/).
   leaving the token as it was. Reaching any of this took an RNG alarm, or
   another thread raising one at the wrong moment.
   `tests/test_rng_failure_paths.c`.
+* **Re-initialising a TPM-sealed token made it unusable.** `C_InitToken` on
+  an existing token drew a new data-encryption key but left the TPM
+  companion file, `{path}.tpm`, sealing the old one. The next login
+  unsealed a key that no longer matched and answered `CKR_DEVICE_ERROR`,
+  and so did every login after it, until the companion was deleted by
+  hand. The new key is now sealed too, staged before the token changes and
+  put in place once the token file is written; a TPM that cannot seal
+  refuses the re-initialisation and leaves the token as it was. Only tokens
+  created with `FHSM_TPM_SEALING=1` were affected. `tests/test_tpm.c` [G].
 
 ## [2.10.0] --- 2026-12-12
 
