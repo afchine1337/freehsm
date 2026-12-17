@@ -84,6 +84,21 @@ static unsigned long   g_sync_wanted = 0;
 static unsigned long   g_sync_done   = 0;
 static int             g_syncing     = 0;
 static int             g_sync_failed = 0;
+
+#ifdef FHSM_AUDIT_TEST_HOOKS
+/* Test seam, compiled in by the test rule for tests/test_audit_failure_op and
+ * by nothing else, the way FHSM_TPM_TEST_HOOKS is: the shipped library has no
+ * way to be told to fail. A barrier on a real file fails only when the disk
+ * does, and a FIFO fails at the very first event -- inside C_Initialize, long
+ * before the operation the test is about. This fails the next barrier, so the
+ * failure lands on the event of the call under test. */
+static int g_test_fail_next_sync = 0;
+void fhsm_audit_test_fail_next_sync(void) {
+    pthread_mutex_lock(&g_audit_mu);
+    g_test_fail_next_sync = 1;
+    pthread_mutex_unlock(&g_audit_mu);
+}
+#endif
 static uint64_t        g_stat_events   = 0;   /* diagnostics only */
 static uint64_t        g_stat_barriers = 0;
 static char            g_audit_path[600];   /* the file actually opened */
@@ -717,6 +732,9 @@ fhsm_rv_t fhsm_audit_event(fhsm_audit_event_t ev, int slot, int session,
              * retrievable. Worth ~10 % and free. */
             int sr = fdatasync(fd);
             pthread_mutex_lock(&g_audit_mu);
+#ifdef FHSM_AUDIT_TEST_HOOKS
+            if (g_test_fail_next_sync) { g_test_fail_next_sync = 0; sr = -1; }
+#endif
             g_stat_barriers++;
             g_syncing = 0;
             if (sr != 0)                    g_sync_failed = 1;

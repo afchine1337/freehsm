@@ -8099,6 +8099,36 @@ static CK_RV x942_dh_derive(fhsm_token_t *t, CK_SESSION_HANDLE hSession,
     return rv;
 }
 
+/* ---- no result without its record ----------------------------------------
+ * docs/AUDIT_DURABILITY.md: a signature must not reach a client before the
+ * record of it is durable. fhsm_audit_event latches the module's error state
+ * when the line cannot be written or made durable, so every later call is
+ * refused -- but the call that wrote the event used to throw the answer away
+ * and hand its result over anyway, one delivery with no record, which is the
+ * failure the log exists to prevent.
+ *
+ * So an operation that succeeded and could not be recorded fails: what it
+ * wrote for the caller is wiped and its length set to 0, and a key it created
+ * is destroyed. An operation that had already failed keeps its own error. */
+static CK_RV audit_settle(fhsm_rv_t audit_rv, CK_RV rv,
+                          unsigned char *out, CK_ULONG *out_len) {
+    if (rv != FHSM_RV_OK || audit_rv == FHSM_RV_OK) return rv;
+    if (out && out_len && *out_len) OPENSSL_cleanse(out, (size_t)*out_len);
+    if (out_len) *out_len = 0;
+    return FHSM_RV_FUNCTION_FAILED;
+}
+
+/* The same for an operation whose result is a new key object. */
+static CK_RV audit_settle_key(fhsm_rv_t audit_rv, fhsm_token_t *t,
+                              CK_OBJECT_HANDLE *phKey) {
+    if (audit_rv == FHSM_RV_OK) return FHSM_RV_OK;
+    if (phKey && *phKey) {
+        (void)fhsm_token_object_destroy(t, (uint32_t)*phKey);
+        *phKey = 0;   /* CK_INVALID_HANDLE */
+    }
+    return FHSM_RV_FUNCTION_FAILED;
+}
+
 CK_RV C_DeriveKey(CK_SESSION_HANDLE hSession, CK_MECHANISM *pMechanism,
                    CK_OBJECT_HANDLE hBaseKey, CK_ATTRIBUTE *pTemplate,
                    CK_ULONG ulCount, CK_OBJECT_HANDLE *phKey) {
@@ -8650,10 +8680,10 @@ CK_RV C_DeriveKey(CK_SESSION_HANDLE hSession, CK_MECHANISM *pMechanism,
         }
         if (ar != FHSM_RV_OK) { (void)fhsm_token_object_destroy(t, ph); return ar; }
         fhsm_object_init_usage(t, ph, CKO_PUBLIC_KEY, pTemplate, ulCount);
-        (void)fhsm_audit_event(FHSM_EV_DERIVE, -1, (int)hSession,
-                                fhsm_session_role(hSession), FHSM_RV_OK, FHSM_AUDIT_END);
         *phKey = ph;
-        return FHSM_RV_OK;
+        fhsm_rv_t audit_rv = fhsm_audit_event(FHSM_EV_DERIVE, -1, (int)hSession,
+                                fhsm_session_role(hSession), FHSM_RV_OK, FHSM_AUDIT_END);
+        return audit_settle_key(audit_rv, t, phKey);
     }
 
     /* Key derivation by encryption (2.8.0): CKM_AES_ECB_ENCRYPT_DATA,
@@ -9293,9 +9323,9 @@ static CK_RV derive_store_secret(fhsm_token_t *t, CK_SESSION_HANDLE hSession,
     { CK_RV mr = fhsm_apply_obj_meta(t, hSession, pTemplate, ulCount, handle);
       if (mr != FHSM_RV_OK) { (void)fhsm_token_object_destroy(t, handle); return mr; } }
     fhsm_object_init_usage(t, handle, obj_class, pTemplate, ulCount);
-    (void)fhsm_audit_event(FHSM_EV_DERIVE, -1, (int)hSession,
+    fhsm_rv_t audit_rv = fhsm_audit_event(FHSM_EV_DERIVE, -1, (int)hSession,
                             fhsm_session_role(hSession), FHSM_RV_OK, FHSM_AUDIT_END);
-    return FHSM_RV_OK;
+    return audit_settle_key(audit_rv, t, phKey);
 }
 
 /* Forward-declare PQ mechanism IDs and key types used by C_EncapsulateKey /
@@ -9801,9 +9831,9 @@ static CK_RV wrap_key_value(CK_SESSION_HANDLE hSession, CK_MECHANISM *pMechanism
         }
         *pulWrappedKeyLen = (CK_ULONG)(outl + finl);
         EVP_CIPHER_CTX_free(ctx); EVP_CIPHER_free(c);
-        (void)fhsm_audit_event(FHSM_EV_WRAP, -1, (int)hSession,
-                                fhsm_session_role(hSession), FHSM_RV_OK, FHSM_AUDIT_END);
-        return FHSM_RV_OK;
+        fhsm_rv_t audit_rv = fhsm_audit_event(FHSM_EV_WRAP, -1, (int)hSession,
+                                          fhsm_session_role(hSession), FHSM_RV_OK, FHSM_AUDIT_END);
+        return audit_settle(audit_rv, FHSM_RV_OK, pWrappedKey, pulWrappedKeyLen);
     }
 
     /* RSA-OAEP wrap (CKM_RSA_PKCS_OAEP, 0x9). This was previously refused on
@@ -9830,9 +9860,9 @@ static CK_RV wrap_key_value(CK_SESSION_HANDLE hSession, CK_MECHANISM *pMechanism
         orv = fhsm_rsa_oaep_wrap(wkv, wkl, pMechanism, kv, kvl, pWrappedKey, &got);
         if (orv != FHSM_RV_OK) return orv;
         *pulWrappedKeyLen = (CK_ULONG)got;
-        (void)fhsm_audit_event(FHSM_EV_WRAP, -1, (int)hSession,
-                                fhsm_session_role(hSession), FHSM_RV_OK, FHSM_AUDIT_END);
-        return FHSM_RV_OK;
+        fhsm_rv_t audit_rv = fhsm_audit_event(FHSM_EV_WRAP, -1, (int)hSession,
+                                          fhsm_session_role(hSession), FHSM_RV_OK, FHSM_AUDIT_END);
+        return audit_settle(audit_rv, FHSM_RV_OK, pWrappedKey, pulWrappedKeyLen);
     }
 
     /* --- CKM_RSA_PKCS (v1.5) and CKM_RSA_X_509 (raw) key transport ---
@@ -9856,9 +9886,9 @@ static CK_RV wrap_key_value(CK_SESSION_HANDLE hSession, CK_MECHANISM *pMechanism
         wrv = fhsm_rsa_v15_wrap(wkv, wkl, raw, kv, kvl, pWrappedKey, &got);
         if (wrv != FHSM_RV_OK) return wrv;
         *pulWrappedKeyLen = (CK_ULONG)got;
-        (void)fhsm_audit_event(FHSM_EV_WRAP, -1, (int)hSession,
-                                fhsm_session_role(hSession), FHSM_RV_OK, FHSM_AUDIT_END);
-        return FHSM_RV_OK;
+        fhsm_rv_t audit_rv = fhsm_audit_event(FHSM_EV_WRAP, -1, (int)hSession,
+                                          fhsm_session_role(hSession), FHSM_RV_OK, FHSM_AUDIT_END);
+        return audit_settle(audit_rv, FHSM_RV_OK, pWrappedKey, pulWrappedKeyLen);
     }
 
     /* --- CKM_RSA_AES_KEY_WRAP: OAEP(K) || KWP_K(key), K fresh --- */
@@ -9884,9 +9914,9 @@ static CK_RV wrap_key_value(CK_SESSION_HANDLE hSession, CK_MECHANISM *pMechanism
         OPENSSL_cleanse(k, sizeof k);
         if (orv != FHSM_RV_OK) return orv;
         *pulWrappedKeyLen = (CK_ULONG)(rl + wl);
-        (void)fhsm_audit_event(FHSM_EV_WRAP, -1, (int)hSession,
-                                fhsm_session_role(hSession), FHSM_RV_OK, FHSM_AUDIT_END);
-        return FHSM_RV_OK;
+        fhsm_rv_t audit_rv = fhsm_audit_event(FHSM_EV_WRAP, -1, (int)hSession,
+                                          fhsm_session_role(hSession), FHSM_RV_OK, FHSM_AUDIT_END);
+        return audit_settle(audit_rv, FHSM_RV_OK, pWrappedKey, pulWrappedKeyLen);
     }
 
     /* --- CKM_ECDH_AES_KEY_WRAP: point || KWP_K(key), K from an ephemeral
@@ -9934,9 +9964,9 @@ static CK_RV wrap_key_value(CK_SESSION_HANDLE hSession, CK_MECHANISM *pMechanism
         EVP_PKEY_free(pub);
         if (erv != FHSM_RV_OK) return erv;
         *pulWrappedKeyLen = (CK_ULONG)(pl + wl);
-        (void)fhsm_audit_event(FHSM_EV_WRAP, -1, (int)hSession,
-                                fhsm_session_role(hSession), FHSM_RV_OK, FHSM_AUDIT_END);
-        return FHSM_RV_OK;
+        fhsm_rv_t audit_rv = fhsm_audit_event(FHSM_EV_WRAP, -1, (int)hSession,
+                                          fhsm_session_role(hSession), FHSM_RV_OK, FHSM_AUDIT_END);
+        return audit_settle(audit_rv, FHSM_RV_OK, pWrappedKey, pulWrappedKeyLen);
     }
 
     /* --- AES-CBC / AES-CBC-PAD, all-mechanisms and permissive only --- */
@@ -9955,9 +9985,9 @@ static CK_RV wrap_key_value(CK_SESSION_HANDLE hSession, CK_MECHANISM *pMechanism
                                          pWrappedKey, &got);
         if (crv != FHSM_RV_OK) return crv;
         *pulWrappedKeyLen = (CK_ULONG)got;
-        (void)fhsm_audit_event(FHSM_EV_WRAP, -1, (int)hSession,
-                                fhsm_session_role(hSession), FHSM_RV_OK, FHSM_AUDIT_END);
-        return FHSM_RV_OK;
+        fhsm_rv_t audit_rv = fhsm_audit_event(FHSM_EV_WRAP, -1, (int)hSession,
+                                          fhsm_session_role(hSession), FHSM_RV_OK, FHSM_AUDIT_END);
+        return audit_settle(audit_rv, FHSM_RV_OK, pWrappedKey, pulWrappedKeyLen);
     }
 
     return FHSM_RV_MECHANISM_INVALID;
@@ -10424,9 +10454,9 @@ CK_RV C_UnwrapKey(CK_SESSION_HANDLE hSession, CK_MECHANISM *pMechanism,
       if (mr != FHSM_RV_OK) { (void)fhsm_token_object_destroy(t, handle); return mr; } }
     fhsm_object_init_usage(t, handle, obj_class, pTemplate, ulCount);
     *phKey = handle;
-    (void)fhsm_audit_event(FHSM_EV_UNWRAP, -1, (int)hSession,
+    fhsm_rv_t audit_rv = fhsm_audit_event(FHSM_EV_UNWRAP, -1, (int)hSession,
                             fhsm_session_role(hSession), FHSM_RV_OK, FHSM_AUDIT_END);
-    return FHSM_RV_OK;
+    return audit_settle_key(audit_rv, t, phKey);
 }
 
 /* The shared secret of C_EncapsulateKey or C_DecapsulateKey, stored as the new
@@ -10695,10 +10725,16 @@ CK_RV C_EncapsulateKey(CK_SESSION_HANDLE hSession, CK_MECHANISM *pMechanism,
     fhsm_zeroize(ss, sizeof(ss));
     /* Success only, as for unwrap and derive: the line records a key that
      * now exists. A size query (pCiphertext NULL) returned above, unlogged. */
-    if (sr == FHSM_RV_OK)
-        (void)fhsm_audit_event(FHSM_EV_ENCAPSULATE, -1, (int)hSession,
+    if (sr == FHSM_RV_OK) {
+        fhsm_rv_t audit_rv = fhsm_audit_event(FHSM_EV_ENCAPSULATE, -1, (int)hSession,
                                 fhsm_session_role(hSession), FHSM_RV_OK,
                                 "alg", alg, FHSM_AUDIT_END);
+        sr = audit_settle_key(audit_rv, t, phNewKey);
+        if (sr != FHSM_RV_OK) {
+            OPENSSL_cleanse(pCiphertext, ct_len_out);
+            *pulCiphertextLen = 0;
+        }
+    }
     return sr;
 }
 
@@ -10881,10 +10917,12 @@ CK_RV C_DecapsulateKey(CK_SESSION_HANDLE hSession, CK_MECHANISM *pMechanism,
 
     CK_RV sr = kem_store_secret(t, hSession, pTemplate, ulCount, ss, ss_len, phNewKey);
     fhsm_zeroize(ss, sizeof(ss));
-    if (sr == FHSM_RV_OK)
-        (void)fhsm_audit_event(FHSM_EV_DECAPSULATE, -1, (int)hSession,
+    if (sr == FHSM_RV_OK) {
+        fhsm_rv_t audit_rv = fhsm_audit_event(FHSM_EV_DECAPSULATE, -1, (int)hSession,
                                 fhsm_session_role(hSession), FHSM_RV_OK,
                                 "alg", alg, FHSM_AUDIT_END);
+        sr = audit_settle_key(audit_rv, t, phNewKey);
+    }
     return sr;
 }
 
@@ -16434,9 +16472,9 @@ CK_RV C_Encrypt(CK_SESSION_HANDLE hSession, unsigned char *pData,
         EVP_PKEY_CTX_free(ectx); EVP_PKEY_free(pkey);
         op->active = 0;
         g_oaep_enc[hSession].active = 0;
-        (void)fhsm_audit_event(FHSM_EV_ENCRYPT, -1, (int)hSession,
-                                fhsm_session_role(hSession), FHSM_RV_OK, FHSM_AUDIT_END);
-        return FHSM_RV_OK;
+        fhsm_rv_t audit_rv = fhsm_audit_event(FHSM_EV_ENCRYPT, -1, (int)hSession,
+                                          fhsm_session_role(hSession), FHSM_RV_OK, FHSM_AUDIT_END);
+        return audit_settle(audit_rv, FHSM_RV_OK, pEnc, pulEncLen);
     }
 
     /* --- RSA PKCS#1 v1.5 / X.509 raw encryption (non-FIPS ; interop) --- */
@@ -16467,9 +16505,9 @@ CK_RV C_Encrypt(CK_SESSION_HANDLE hSession, unsigned char *pData,
         }
         *pulEncLen = bl;
         EVP_PKEY_CTX_free(ectx); EVP_PKEY_free(pkey); op->active = 0;
-        (void)fhsm_audit_event(FHSM_EV_ENCRYPT, -1, (int)hSession,
-                                fhsm_session_role(hSession), FHSM_RV_OK, FHSM_AUDIT_END);
-        return FHSM_RV_OK;
+        fhsm_rv_t audit_rv = fhsm_audit_event(FHSM_EV_ENCRYPT, -1, (int)hSession,
+                                          fhsm_session_role(hSession), FHSM_RV_OK, FHSM_AUDIT_END);
+        return audit_settle(audit_rv, FHSM_RV_OK, pEnc, pulEncLen);
     }
 
     /* --- AES-KW / AES-KWP over raw data (PKCS#11 v3.2 §6.16.3) ---
@@ -16551,9 +16589,9 @@ CK_RV C_Encrypt(CK_SESSION_HANDLE hSession, unsigned char *pData,
         EVP_CIPHER_CTX_free(kwctx); EVP_CIPHER_free(kwc);
         *pulEncLen = (CK_ULONG)(kwoutl + kwfinl);
         op->active = 0;
-        (void)fhsm_audit_event(FHSM_EV_ENCRYPT, -1, (int)hSession,
-                                fhsm_session_role(hSession), FHSM_RV_OK, FHSM_AUDIT_END);
-        return FHSM_RV_OK;
+        fhsm_rv_t audit_rv = fhsm_audit_event(FHSM_EV_ENCRYPT, -1, (int)hSession,
+                                          fhsm_session_role(hSession), FHSM_RV_OK, FHSM_AUDIT_END);
+        return audit_settle(audit_rv, FHSM_RV_OK, pEnc, pulEncLen);
     }
 
     /* --- ChaCha20 (2.8.0, not approved): a stream, output as long as the input --- */
@@ -16566,9 +16604,9 @@ CK_RV C_Encrypt(CK_SESSION_HANDLE hSession, unsigned char *pData,
         fhsm_rv_t crv = chacha20_crypt(kv, op->iv, pData, (size_t)ulDataLen, pEnc);
         *pulEncLen = crv == FHSM_RV_OK ? ulDataLen : 0;
         op->active = 0;
-        (void)fhsm_audit_event(FHSM_EV_ENCRYPT, -1, (int)hSession,
-                                fhsm_session_role(hSession), crv, FHSM_AUDIT_END);
-        return crv;
+        fhsm_rv_t audit_rv = fhsm_audit_event(FHSM_EV_ENCRYPT, -1, (int)hSession,
+                                          fhsm_session_role(hSession), crv, FHSM_AUDIT_END);
+        return audit_settle(audit_rv, crv, pEnc, pulEncLen);
     }
 
     /* --- AES-CTS, AES-XTS: at least one block, output as long as the input --- */
@@ -16583,9 +16621,9 @@ CK_RV C_Encrypt(CK_SESSION_HANDLE hSession, unsigned char *pData,
                                             pData, (size_t)ulDataLen, pEnc);
         *pulEncLen = crv == FHSM_RV_OK ? ulDataLen : 0;
         op->active = 0;
-        (void)fhsm_audit_event(FHSM_EV_ENCRYPT, -1, (int)hSession,
-                                fhsm_session_role(hSession), crv, FHSM_AUDIT_END);
-        return crv;
+        fhsm_rv_t audit_rv = fhsm_audit_event(FHSM_EV_ENCRYPT, -1, (int)hSession,
+                                          fhsm_session_role(hSession), crv, FHSM_AUDIT_END);
+        return audit_settle(audit_rv, crv, pEnc, pulEncLen);
     }
 
     /* --- AES-ECB / AES-CBC / AES-CBC-PAD / AES-CTR path ---
@@ -16643,9 +16681,9 @@ CK_RV C_Encrypt(CK_SESSION_HANDLE hSession, unsigned char *pData,
         *pulEncLen = (CK_ULONG)(outl + finl);
         EVP_CIPHER_CTX_free(ctx); EVP_CIPHER_free(c);
         op->active = 0;
-        (void)fhsm_audit_event(FHSM_EV_ENCRYPT, -1, (int)hSession,
-                                fhsm_session_role(hSession), FHSM_RV_OK, FHSM_AUDIT_END);
-        return FHSM_RV_OK;
+        fhsm_rv_t audit_rv = fhsm_audit_event(FHSM_EV_ENCRYPT, -1, (int)hSession,
+                                          fhsm_session_role(hSession), FHSM_RV_OK, FHSM_AUDIT_END);
+        return audit_settle(audit_rv, FHSM_RV_OK, pEnc, pulEncLen);
     }
 
     /* --- 3DES ECB, CBC and CBC-PAD (non-FIPS ; all-mechanisms only) --- */
@@ -16673,9 +16711,9 @@ CK_RV C_Encrypt(CK_SESSION_HANDLE hSession, unsigned char *pData,
         OPENSSL_cleanse(k24, sizeof k24);
         *pulEncLen = drv == FHSM_RV_OK ? (CK_ULONG)got : 0;
         op->active = 0;
-        (void)fhsm_audit_event(FHSM_EV_ENCRYPT, -1, (int)hSession,
-                                fhsm_session_role(hSession), drv, FHSM_AUDIT_END);
-        return drv;
+        fhsm_rv_t audit_rv = fhsm_audit_event(FHSM_EV_ENCRYPT, -1, (int)hSession,
+                                          fhsm_session_role(hSession), drv, FHSM_AUDIT_END);
+        return audit_settle(audit_rv, drv, pEnc, pulEncLen);
     }
 
     /* --- AES-CCM path (SP 800-38C, symmetric) ---
@@ -16720,9 +16758,9 @@ CK_RV C_Encrypt(CK_SESSION_HANDLE hSession, unsigned char *pData,
             EVP_CIPHER_CTX_free(cx);
         }
         op->active = 0;
-        (void)fhsm_audit_event(FHSM_EV_ENCRYPT, -1, (int)hSession,
-                                fhsm_session_role(hSession), rv, FHSM_AUDIT_END);
-        return rv;
+        fhsm_rv_t audit_rv = fhsm_audit_event(FHSM_EV_ENCRYPT, -1, (int)hSession,
+                                          fhsm_session_role(hSession), rv, FHSM_AUDIT_END);
+        return audit_settle(audit_rv, rv, pEnc, pulEncLen);
     }
 
     /* --- AES-GCM path (symmetric) ---
@@ -16786,9 +16824,9 @@ CK_RV C_Encrypt(CK_SESSION_HANDLE hSession, unsigned char *pData,
         EVP_CIPHER_CTX_free(ectx);
     }
     op->active = 0;
-    (void)fhsm_audit_event(FHSM_EV_ENCRYPT, -1, (int)hSession,
-                            fhsm_session_role(hSession), rv, FHSM_AUDIT_END);
-    return rv;
+    fhsm_rv_t audit_rv = fhsm_audit_event(FHSM_EV_ENCRYPT, -1, (int)hSession,
+                                      fhsm_session_role(hSession), rv, FHSM_AUDIT_END);
+    return audit_settle(audit_rv, rv, pEnc, pulEncLen);
 }
 
 CK_RV C_DecryptInit(CK_SESSION_HANDLE hSession, CK_MECHANISM *pMechanism,
@@ -16925,12 +16963,12 @@ CK_RV C_Decrypt(CK_SESSION_HANDLE hSession, unsigned char *pEnc, CK_ULONG ulEncL
         }
         op->active = 0;
         g_oaep_dec[hSession].active = 0;
-        (void)fhsm_audit_event(FHSM_EV_DECRYPT, -1, (int)hSession,
-                                fhsm_session_role(hSession),
-                                dres == FHSM_RV_OK
-                                    ? FHSM_RV_OK
-                                    : FHSM_RV_ENCRYPTED_DATA_INVALID, FHSM_AUDIT_END);
-        return dres;
+        fhsm_rv_t audit_rv = fhsm_audit_event(FHSM_EV_DECRYPT, -1, (int)hSession,
+                                          fhsm_session_role(hSession),
+                                          dres == FHSM_RV_OK
+                                              ? FHSM_RV_OK
+                                              : FHSM_RV_ENCRYPTED_DATA_INVALID, FHSM_AUDIT_END);
+        return audit_settle(audit_rv, dres, pData, pulDataLen);
     }
 
     /* --- RSA PKCS#1 v1.5 / X.509 raw decryption (non-FIPS ; interop) --- */
@@ -16988,9 +17026,9 @@ CK_RV C_Decrypt(CK_SESSION_HANDLE hSession, unsigned char *pEnc, CK_ULONG ulEncL
         if (dres == 0x00000150UL) return dres;  /* op stays active for retry */
         op->active = 0;
         if (dres != FHSM_RV_OK) return dres;
-        (void)fhsm_audit_event(FHSM_EV_DECRYPT, -1, (int)hSession,
-                                fhsm_session_role(hSession), FHSM_RV_OK, FHSM_AUDIT_END);
-        return FHSM_RV_OK;
+        fhsm_rv_t audit_rv = fhsm_audit_event(FHSM_EV_DECRYPT, -1, (int)hSession,
+                                          fhsm_session_role(hSession), FHSM_RV_OK, FHSM_AUDIT_END);
+        return audit_settle(audit_rv, FHSM_RV_OK, pData, pulDataLen);
     }
 
     /* --- AES-KW / AES-KWP over raw data (PKCS#11 v3.2 §6.16.3) ---
@@ -17081,10 +17119,10 @@ CK_RV C_Decrypt(CK_SESSION_HANDLE hSession, unsigned char *pEnc, CK_ULONG ulEncL
             EVP_CIPHER_CTX_free(kwctx); EVP_CIPHER_free(kwc);
             OPENSSL_cleanse(kwbuf, sizeof kwbuf);
             op->active = 0;
-            (void)fhsm_audit_event(FHSM_EV_DECRYPT, -1, (int)hSession,
-                                    fhsm_session_role(hSession),
-                                    FHSM_RV_ENCRYPTED_DATA_INVALID, FHSM_AUDIT_END);
-            return FHSM_RV_ENCRYPTED_DATA_INVALID;
+            fhsm_rv_t audit_rv = fhsm_audit_event(FHSM_EV_DECRYPT, -1, (int)hSession,
+                                              fhsm_session_role(hSession),
+                                              FHSM_RV_ENCRYPTED_DATA_INVALID, FHSM_AUDIT_END);
+            return audit_settle(audit_rv, FHSM_RV_ENCRYPTED_DATA_INVALID, pData, pulDataLen);
         }
         EVP_CIPHER_CTX_free(kwctx); EVP_CIPHER_free(kwc);
         size_t kwgot = (size_t)(kwoutl + kwfinl);
@@ -17099,9 +17137,9 @@ CK_RV C_Decrypt(CK_SESSION_HANDLE hSession, unsigned char *pEnc, CK_ULONG ulEncL
         OPENSSL_cleanse(kwbuf, sizeof kwbuf);
         *pulDataLen = (CK_ULONG)kwgot;
         op->active = 0;
-        (void)fhsm_audit_event(FHSM_EV_DECRYPT, -1, (int)hSession,
-                                fhsm_session_role(hSession), FHSM_RV_OK, FHSM_AUDIT_END);
-        return FHSM_RV_OK;
+        fhsm_rv_t audit_rv = fhsm_audit_event(FHSM_EV_DECRYPT, -1, (int)hSession,
+                                          fhsm_session_role(hSession), FHSM_RV_OK, FHSM_AUDIT_END);
+        return audit_settle(audit_rv, FHSM_RV_OK, pData, pulDataLen);
     }
 
     /* --- ChaCha20 (2.8.0, not approved): as C_Encrypt --- */
@@ -17114,9 +17152,9 @@ CK_RV C_Decrypt(CK_SESSION_HANDLE hSession, unsigned char *pEnc, CK_ULONG ulEncL
         fhsm_rv_t crv = chacha20_crypt(kv, op->iv, pEnc, (size_t)ulEncLen, pData);
         *pulDataLen = crv == FHSM_RV_OK ? ulEncLen : 0;
         op->active = 0;
-        (void)fhsm_audit_event(FHSM_EV_DECRYPT, -1, (int)hSession,
-                                fhsm_session_role(hSession), crv, FHSM_AUDIT_END);
-        return crv;
+        fhsm_rv_t audit_rv = fhsm_audit_event(FHSM_EV_DECRYPT, -1, (int)hSession,
+                                          fhsm_session_role(hSession), crv, FHSM_AUDIT_END);
+        return audit_settle(audit_rv, crv, pData, pulDataLen);
     }
 
     /* --- AES-CTS, AES-XTS: a ciphertext is at least one block --- */
@@ -17131,9 +17169,9 @@ CK_RV C_Decrypt(CK_SESSION_HANDLE hSession, unsigned char *pEnc, CK_ULONG ulEncL
                                             pEnc, (size_t)ulEncLen, pData);
         *pulDataLen = crv == FHSM_RV_OK ? ulEncLen : 0;
         op->active = 0;
-        (void)fhsm_audit_event(FHSM_EV_DECRYPT, -1, (int)hSession,
-                                fhsm_session_role(hSession), crv, FHSM_AUDIT_END);
-        return crv;
+        fhsm_rv_t audit_rv = fhsm_audit_event(FHSM_EV_DECRYPT, -1, (int)hSession,
+                                          fhsm_session_role(hSession), crv, FHSM_AUDIT_END);
+        return audit_settle(audit_rv, crv, pData, pulDataLen);
     }
 
     /* --- AES-ECB / AES-CBC / AES-CBC-PAD / AES-CTR path ---
@@ -17190,9 +17228,9 @@ CK_RV C_Decrypt(CK_SESSION_HANDLE hSession, unsigned char *pEnc, CK_ULONG ulEncL
         *pulDataLen = (CK_ULONG)(outl + finl);
         EVP_CIPHER_CTX_free(ctx); EVP_CIPHER_free(c);
         op->active = 0;
-        (void)fhsm_audit_event(FHSM_EV_DECRYPT, -1, (int)hSession,
-                                fhsm_session_role(hSession), FHSM_RV_OK, FHSM_AUDIT_END);
-        return FHSM_RV_OK;
+        fhsm_rv_t audit_rv = fhsm_audit_event(FHSM_EV_DECRYPT, -1, (int)hSession,
+                                          fhsm_session_role(hSession), FHSM_RV_OK, FHSM_AUDIT_END);
+        return audit_settle(audit_rv, FHSM_RV_OK, pData, pulDataLen);
     }
 
     /* --- 3DES ECB, CBC and CBC-PAD (non-FIPS ; all-mechanisms only) --- */
@@ -17222,9 +17260,9 @@ CK_RV C_Decrypt(CK_SESSION_HANDLE hSession, unsigned char *pEnc, CK_ULONG ulEncL
         OPENSSL_cleanse(k24, sizeof k24);
         *pulDataLen = drv == FHSM_RV_OK ? (CK_ULONG)got : 0;
         op->active = 0;
-        (void)fhsm_audit_event(FHSM_EV_DECRYPT, -1, (int)hSession,
-                                fhsm_session_role(hSession), drv, FHSM_AUDIT_END);
-        return drv;
+        fhsm_rv_t audit_rv = fhsm_audit_event(FHSM_EV_DECRYPT, -1, (int)hSession,
+                                          fhsm_session_role(hSession), drv, FHSM_AUDIT_END);
+        return audit_settle(audit_rv, drv, pData, pulDataLen);
     }
 
     /* --- AES-CCM path (SP 800-38C, symmetric) ---
@@ -17271,9 +17309,9 @@ CK_RV C_Decrypt(CK_SESSION_HANDLE hSession, unsigned char *pEnc, CK_ULONG ulEncL
             EVP_CIPHER_CTX_free(cx);
         }
         op->active = 0;
-        (void)fhsm_audit_event(FHSM_EV_DECRYPT, -1, (int)hSession,
-                                fhsm_session_role(hSession), rv, FHSM_AUDIT_END);
-        return rv;
+        fhsm_rv_t audit_rv = fhsm_audit_event(FHSM_EV_DECRYPT, -1, (int)hSession,
+                                          fhsm_session_role(hSession), rv, FHSM_AUDIT_END);
+        return audit_settle(audit_rv, rv, pData, pulDataLen);
     }
 
     /* --- AES-GCM path (symmetric) ---
@@ -17352,9 +17390,9 @@ gcm_out:
     EVP_CIPHER_CTX_free(gctx);
     *pulDataLen = out_len;
     op->active = 0;
-    (void)fhsm_audit_event(FHSM_EV_DECRYPT, -1, (int)hSession,
-                            fhsm_session_role(hSession), rv, FHSM_AUDIT_END);
-    return rv;
+    fhsm_rv_t audit_rv = fhsm_audit_event(FHSM_EV_DECRYPT, -1, (int)hSession,
+                                      fhsm_session_role(hSession), rv, FHSM_AUDIT_END);
+    return audit_settle(audit_rv, rv, pData, pulDataLen);
 }
 
 #define CKM_SHA256_HMAC_INIT_VAL  0x00000251UL
@@ -18391,9 +18429,9 @@ CK_RV C_Sign(CK_SESSION_HANDLE hSession, unsigned char *pData, CK_ULONG ulDataLe
                                   pSignature, &slen);
         *pulSignatureLen = (rv == FHSM_RV_OK) ? slen : 0;
         op->active = 0;
-        (void)fhsm_audit_event(FHSM_EV_SIGN, -1, (int)hSession,
-                                fhsm_session_role(hSession), rv, "alg", "composite", FHSM_AUDIT_END);
-        return rv;
+        fhsm_rv_t audit_rv = fhsm_audit_event(FHSM_EV_SIGN, -1, (int)hSession,
+                                          fhsm_session_role(hSession), rv, "alg", "composite", FHSM_AUDIT_END);
+        return audit_settle(audit_rv, rv, pSignature, pulSignatureLen);
     }
 
     fhsm_hash_t hmac_hash; size_t hmac_need;
@@ -18417,9 +18455,9 @@ CK_RV C_Sign(CK_SESSION_HANDLE hSession, unsigned char *pData, CK_ULONG ulDataLe
         OPENSSL_cleanse(full_mac, sizeof full_mac);
         *pulSignatureLen = rv == FHSM_RV_OK ? need : 0;
         op->active = 0;
-        (void)fhsm_audit_event(FHSM_EV_SIGN, -1, (int)hSession,
-                                fhsm_session_role(hSession), rv, FHSM_AUDIT_END);
-        return rv;
+        fhsm_rv_t audit_rv = fhsm_audit_event(FHSM_EV_SIGN, -1, (int)hSession,
+                                          fhsm_session_role(hSession), rv, FHSM_AUDIT_END);
+        return audit_settle(audit_rv, rv, pSignature, pulSignatureLen);
     }
 
     /* Poly1305 (2.8.0): 16 bytes under a CKK_POLY1305 key. */
@@ -18433,9 +18471,9 @@ CK_RV C_Sign(CK_SESSION_HANDLE hSession, unsigned char *pData, CK_ULONG ulDataLe
         prv = poly1305_mac(pkv, pkvl, pData, (size_t)ulDataLen, pSignature);
         *pulSignatureLen = prv == FHSM_RV_OK ? 16 : 0;
         op->active = 0;
-        (void)fhsm_audit_event(FHSM_EV_SIGN, -1, (int)hSession,
-                                fhsm_session_role(hSession), prv, FHSM_AUDIT_END);
-        return prv;
+        fhsm_rv_t audit_rv = fhsm_audit_event(FHSM_EV_SIGN, -1, (int)hSession,
+                                          fhsm_session_role(hSession), prv, FHSM_AUDIT_END);
+        return audit_settle(audit_rv, prv, pSignature, pulSignatureLen);
     }
 
     if (mech_is_cbcmac(op->mechanism)) {
@@ -18450,9 +18488,9 @@ CK_RV C_Sign(CK_SESSION_HANDLE hSession, unsigned char *pData, CK_ULONG ulDataLe
         OPENSSL_cleanse(full, sizeof full);
         *pulSignatureLen = rv == FHSM_RV_OK ? mac_len : 0;
         op->active = 0;
-        (void)fhsm_audit_event(FHSM_EV_SIGN, -1, (int)hSession,
-                                fhsm_session_role(hSession), rv, FHSM_AUDIT_END);
-        return rv;
+        fhsm_rv_t audit_rv = fhsm_audit_event(FHSM_EV_SIGN, -1, (int)hSession,
+                                          fhsm_session_role(hSession), rv, FHSM_AUDIT_END);
+        return audit_settle(audit_rv, rv, pSignature, pulSignatureLen);
     }
 
     if (mech_is_cmac(op->mechanism) || op->mechanism == CKM_AES_GMAC) {
@@ -18502,9 +18540,9 @@ CK_RV C_Sign(CK_SESSION_HANDLE hSession, unsigned char *pData, CK_ULONG ulDataLe
         }
         *pulSignatureLen = mac_len;
         op->active = 0;
-        (void)fhsm_audit_event(FHSM_EV_SIGN, -1, (int)hSession,
-                                fhsm_session_role(hSession), rv, FHSM_AUDIT_END);
-        return rv;
+        fhsm_rv_t audit_rv = fhsm_audit_event(FHSM_EV_SIGN, -1, (int)hSession,
+                                          fhsm_session_role(hSession), rv, FHSM_AUDIT_END);
+        return audit_settle(audit_rv, rv, pSignature, pulSignatureLen);
     }
 
     /* Asymmetric : query buffer size if pSignature == NULL. We return a
@@ -18541,9 +18579,9 @@ CK_RV C_Sign(CK_SESSION_HANDLE hSession, unsigned char *pData, CK_ULONG ulDataLe
     if (rv != FHSM_RV_OK) {
         if (scratch != stackbuf) free(scratch);
         op->active = 0;
-        (void)fhsm_audit_event(FHSM_EV_SIGN, -1, (int)hSession,
-                                fhsm_session_role(hSession), rv, FHSM_AUDIT_END);
-        return rv;
+        fhsm_rv_t audit_rv = fhsm_audit_event(FHSM_EV_SIGN, -1, (int)hSession,
+                                          fhsm_session_role(hSession), rv, FHSM_AUDIT_END);
+        return audit_settle(audit_rv, rv, pSignature, pulSignatureLen);
     }
     if (*pulSignatureLen < sig_buf_len) {
         /* Caller buffer too small : report the required length and keep
@@ -18556,9 +18594,9 @@ CK_RV C_Sign(CK_SESSION_HANDLE hSession, unsigned char *pData, CK_ULONG ulDataLe
     *pulSignatureLen = sig_buf_len;
     if (scratch != stackbuf) free(scratch);
     op->active = 0;
-    (void)fhsm_audit_event(FHSM_EV_SIGN, -1, (int)hSession,
-                            fhsm_session_role(hSession), rv, FHSM_AUDIT_END);
-    return FHSM_RV_OK;
+    fhsm_rv_t audit_rv = fhsm_audit_event(FHSM_EV_SIGN, -1, (int)hSession,
+                                      fhsm_session_role(hSession), rv, FHSM_AUDIT_END);
+    return audit_settle(audit_rv, FHSM_RV_OK, pSignature, pulSignatureLen);
 }
 
 /* ---------------------------------------------------------------------------
@@ -18715,9 +18753,9 @@ CK_RV C_Verify(CK_SESSION_HANDLE hSession, unsigned char *pData,
         rv = fhsm_composite_verify(FHSM_COMPOSITE_MLDSA65_ED25519_SHA512,
                                     kv, kvl, pData, ulDataLen, NULL, 0,
                                     pSig, ulSigLen);
-        (void)fhsm_audit_event(FHSM_EV_VERIFY, -1, (int)hSession,
-                                fhsm_session_role(hSession), rv, "alg", "composite", FHSM_AUDIT_END);
-        return rv;
+        fhsm_rv_t audit_rv = fhsm_audit_event(FHSM_EV_VERIFY, -1, (int)hSession,
+                                          fhsm_session_role(hSession), rv, "alg", "composite", FHSM_AUDIT_END);
+        return audit_settle(audit_rv, rv, NULL, NULL);
     }
 
     fhsm_hash_t vhash; size_t vneed;
@@ -18825,9 +18863,9 @@ static fhsm_rv_t verify_asymmetric(CK_SESSION_HANDLE hSession, fhsm_token_t *t,
             mr = FHSM_RV_SIGNATURE_INVALID;
         OPENSSL_cleanse(mac, sizeof mac);
         op->active = 0;
-        (void)fhsm_audit_event(FHSM_EV_VERIFY, -1, (int)hSession,
-                                fhsm_session_role(hSession), mr, FHSM_AUDIT_END);
-        return mr;
+        fhsm_rv_t audit_rv = fhsm_audit_event(FHSM_EV_VERIFY, -1, (int)hSession,
+                                          fhsm_session_role(hSession), mr, FHSM_AUDIT_END);
+        return (fhsm_rv_t)audit_settle(audit_rv, mr, NULL, NULL);
     }
     const uint8_t *kv = NULL; size_t kvl = 0; uint32_t cl = 0, kt = 0;
     fhsm_rv_t rv = fhsm_token_object_get(t, op->key_handle, &kv, &kvl, &cl, &kt);
@@ -18845,9 +18883,9 @@ static fhsm_rv_t verify_asymmetric(CK_SESSION_HANDLE hSession, fhsm_token_t *t,
     if (op->pq_ctx_toolong) {
         op->active = 0;
         rv = FHSM_RV_SIGNATURE_INVALID;
-        (void)fhsm_audit_event(FHSM_EV_VERIFY, -1, (int)hSession,
-                                fhsm_session_role(hSession), rv, FHSM_AUDIT_END);
-        return rv;
+        fhsm_rv_t audit_rv = fhsm_audit_event(FHSM_EV_VERIFY, -1, (int)hSession,
+                                          fhsm_session_role(hSession), rv, FHSM_AUDIT_END);
+        return (fhsm_rv_t)audit_settle(audit_rv, rv, NULL, NULL);
     }
     const uint8_t *p = kv;
     EVP_PKEY *pkey = fhsm_d2i_pubkey(NULL, &p, (long)kvl);
@@ -18894,9 +18932,9 @@ static fhsm_rv_t verify_asymmetric(CK_SESSION_HANDLE hSession, fhsm_token_t *t,
         if (rv == FHSM_RV_DATA_LEN_RANGE) rv = FHSM_RV_SIGNATURE_INVALID;
         if (rv != FHSM_RV_OK) {
             EVP_PKEY_free(pkey); op->active = 0;
-            (void)fhsm_audit_event(FHSM_EV_VERIFY, -1, (int)hSession,
-                                    fhsm_session_role(hSession), rv, FHSM_AUDIT_END);
-            return rv;
+            fhsm_rv_t audit_rv = fhsm_audit_event(FHSM_EV_VERIFY, -1, (int)hSession,
+                                              fhsm_session_role(hSession), rv, FHSM_AUDIT_END);
+            return (fhsm_rv_t)audit_settle(audit_rv, rv, NULL, NULL);
         }
         int enc = 0;
         OSSL_PARAM vp[2] = {
@@ -18914,9 +18952,9 @@ static fhsm_rv_t verify_asymmetric(CK_SESSION_HANDLE hSession, fhsm_token_t *t,
         rv = !init ? FHSM_RV_FUNCTION_FAILED
            : v == 1 ? FHSM_RV_OK : FHSM_RV_SIGNATURE_INVALID;
         ERR_clear_error();
-        (void)fhsm_audit_event(FHSM_EV_VERIFY, -1, (int)hSession,
-                                fhsm_session_role(hSession), rv, FHSM_AUDIT_END);
-        return rv;
+        fhsm_rv_t audit_rv = fhsm_audit_event(FHSM_EV_VERIFY, -1, (int)hSession,
+                                          fhsm_session_role(hSession), rv, FHSM_AUDIT_END);
+        return (fhsm_rv_t)audit_settle(audit_rv, rv, NULL, NULL);
     }
 
     /* PQ schemes + EdDSA : EVP_DigestVerify with hash=NULL. EdDSA is a
@@ -18965,9 +19003,9 @@ static fhsm_rv_t verify_asymmetric(CK_SESSION_HANDLE hSession, fhsm_token_t *t,
         EVP_MD_CTX_free(mdctx); EVP_PKEY_free(pkey);
         op->active = 0;
         rv = vok ? FHSM_RV_OK : FHSM_RV_SIGNATURE_INVALID;
-        (void)fhsm_audit_event(FHSM_EV_VERIFY, -1, (int)hSession,
-                                fhsm_session_role(hSession), rv, FHSM_AUDIT_END);
-        return rv;
+        fhsm_rv_t audit_rv = fhsm_audit_event(FHSM_EV_VERIFY, -1, (int)hSession,
+                                          fhsm_session_role(hSession), rv, FHSM_AUDIT_END);
+        return (fhsm_rv_t)audit_settle(audit_rv, rv, NULL, NULL);
     }
 
     /* X9.31 (2.8.0): see x931_verify. */
@@ -18975,9 +19013,9 @@ static fhsm_rv_t verify_asymmetric(CK_SESSION_HANDLE hSession, fhsm_token_t *t,
         rv = x931_verify(pkey, op->mechanism, pData, (size_t)ulDataLen, pSig, (size_t)ulSigLen);
         EVP_PKEY_free(pkey);
         op->active = 0;
-        (void)fhsm_audit_event(FHSM_EV_VERIFY, -1, (int)hSession,
-                                fhsm_session_role(hSession), rv, FHSM_AUDIT_END);
-        return rv;
+        fhsm_rv_t audit_rv = fhsm_audit_event(FHSM_EV_VERIFY, -1, (int)hSession,
+                                          fhsm_session_role(hSession), rv, FHSM_AUDIT_END);
+        return (fhsm_rv_t)audit_settle(audit_rv, rv, NULL, NULL);
     }
 
     const char *hash = mech_hash_name(op->mechanism);
@@ -19096,9 +19134,9 @@ vcleanup:
     EVP_PKEY_free(pkey);
     op->active = 0;
     rv = verify_ok ? FHSM_RV_OK : FHSM_RV_SIGNATURE_INVALID;
-    (void)fhsm_audit_event(FHSM_EV_VERIFY, -1, (int)hSession,
-                            fhsm_session_role(hSession), rv, FHSM_AUDIT_END);
-    return rv;
+    fhsm_rv_t audit_rv = fhsm_audit_event(FHSM_EV_VERIFY, -1, (int)hSession,
+                                      fhsm_session_role(hSession), rv, FHSM_AUDIT_END);
+    return (fhsm_rv_t)audit_settle(audit_rv, rv, NULL, NULL);
 }
 
 /* ===========================================================================
@@ -19649,9 +19687,9 @@ CK_RV C_SignFinal(CK_SESSION_HANDLE hSession, unsigned char *pSig,
         }
         OPENSSL_cleanse(ph, sizeof ph);
         op->active = 0;
-        (void)fhsm_audit_event(FHSM_EV_SIGN, -1, (int)hSession,
-                                fhsm_session_role(hSession), crv, "alg", "composite-multipart", FHSM_AUDIT_END);
-        return crv;
+        fhsm_rv_t audit_rv = fhsm_audit_event(FHSM_EV_SIGN, -1, (int)hSession,
+                                          fhsm_session_role(hSession), crv, "alg", "composite-multipart", FHSM_AUDIT_END);
+        return audit_settle(audit_rv, crv, pSig, pulSigLen);
     }
 
     /* Asymmetric: the parts were accumulated by C_SignUpdate and the
@@ -19707,10 +19745,10 @@ CK_RV C_SignFinal(CK_SESSION_HANDLE hSession, unsigned char *pSig,
         if (srv != FHSM_RV_OK) {
             if (scratch != stackbuf) free(scratch);
             op_free_multipart(op); op->active = 0;
-            (void)fhsm_audit_event(FHSM_EV_SIGN, -1, (int)hSession,
-                                    fhsm_session_role(hSession), srv,
-                                    "mode", "multipart", FHSM_AUDIT_END);
-            return srv;
+            fhsm_rv_t audit_rv = fhsm_audit_event(FHSM_EV_SIGN, -1, (int)hSession,
+                                              fhsm_session_role(hSession), srv,
+                                              "mode", "multipart", FHSM_AUDIT_END);
+            return audit_settle(audit_rv, srv, pSig, pulSigLen);
         }
         if (*pulSigLen < slen) {
             /* The one return §5.2 does not treat as terminating. The
@@ -19726,10 +19764,10 @@ CK_RV C_SignFinal(CK_SESSION_HANDLE hSession, unsigned char *pSig,
         *pulSigLen = slen;
         op_free_multipart(op);
         op->active = 0;
-        (void)fhsm_audit_event(FHSM_EV_SIGN, -1, (int)hSession,
-                                fhsm_session_role(hSession), srv,
-                                "mode", "multipart", FHSM_AUDIT_END);
-        return srv;
+        fhsm_rv_t audit_rv = fhsm_audit_event(FHSM_EV_SIGN, -1, (int)hSession,
+                                          fhsm_session_role(hSession), srv,
+                                          "mode", "multipart", FHSM_AUDIT_END);
+        return audit_settle(audit_rv, srv, pSig, pulSigLen);
     }
 
     /* Signature length is the MAC length of the mechanism's hash, not a
@@ -19927,9 +19965,9 @@ CK_RV C_VerifyFinal(CK_SESSION_HANDLE hSession, unsigned char *pSig,
                                                    kv, kvl, ph, phl, NULL, 0,
                                                    pSig, ulSigLen);
         OPENSSL_cleanse(ph, sizeof ph);
-        (void)fhsm_audit_event(FHSM_EV_VERIFY, -1, (int)hSession,
-                                fhsm_session_role(hSession), crv, "alg", "composite-multipart", FHSM_AUDIT_END);
-        return crv;
+        fhsm_rv_t audit_rv = fhsm_audit_event(FHSM_EV_VERIFY, -1, (int)hSession,
+                                          fhsm_session_role(hSession), crv, "alg", "composite-multipart", FHSM_AUDIT_END);
+        return audit_settle(audit_rv, crv, NULL, NULL);
     }
     /* Asymmetric: the parts were accumulated by C_VerifyUpdate and checked
      * here by the same verify_asymmetric() C_Verify uses. The mirror of the
