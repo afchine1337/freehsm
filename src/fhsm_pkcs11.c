@@ -12081,8 +12081,16 @@ CK_RV C_GenerateKeyPair(CK_SESSION_HANDLE hSession, CK_MECHANISM *pMechanism,
                                 fhsm_session_role(hSession),
                                 pw_rv,
                                 "pairwise_family", pw_fam, FHSM_AUDIT_END);
+        /* Latched as every other error is, so the log says why. This was
+         * fhsm_state_set(FHSM_STATE_ERROR): a state_transition line with
+         * "to":"4" and no reason, the only way into ERROR that did not go
+         * through fhsm_state_latch_error, and the one an operator reading
+         * the log for "to":"ERROR" would not find. */
         if (pw_rv != FHSM_RV_OK) {
-            (void)fhsm_state_set(FHSM_STATE_ERROR);
+            char why[80];
+            snprintf(why, sizeof why, "pairwise consistency test failed (family %d)",
+                     (int)pw_family);
+            fhsm_state_latch_error(why);
             EVP_PKEY_free(pkey);
             return FHSM_RV_FUNCTION_FAILED;
         }

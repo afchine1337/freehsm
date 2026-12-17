@@ -312,9 +312,7 @@ un fichier ordinaire ; chacun est chaîné par HMAC. Le SO DOIT :
    freehsm-audit verify /var/lib/freehsm <audit_key_hex_64>
    ```
 2. Investiguer tout `login_fail` et `login_locked`, tout `state_transition`
-   vers l'état d'erreur — `"to":"ERROR"` avec un `reason` qui dit ce qui a
-   verrouillé le module, ou `"to":"4"` après une ligne `kat_report` dont le
-   résultat n'est pas 0 quand un test de cohérence par paire a échoué — tout
+   avec `"to":"ERROR"` (son `reason` dit ce qui a verrouillé le module), tout
    `key_value_read`, et les séries de lignes `verify` refusées avec
    `CKR_SIGNATURE_INVALID` (`0xc0`) : des MAC ou signatures falsifiées qu'on
    essaie. `login_throttled` et `integrity_fail` sont définis mais ne sont plus
@@ -440,7 +438,7 @@ p11->C_Sign(s, msg, msg_len, sig, &sig_len);
 | `0x80000008`  | `FHSM_RV_RNG_FAILURE`           | **Critique** : DRBG échoue auto-test ; redémarrer le processus  |
 | `0x80000009`  | `FHSM_RV_PROVIDER_UNAVAILABLE`  | depuis `C_Initialize` seulement : un fournisseur OpenSSL requis n'a pas pu être chargé. Le module écrit la raison et la pile d'erreurs OpenSSL sur stderr. Après une mise à jour d'OpenSSL, voir AGD_PRE 3.3.1 |
 
-Les erreurs critiques verrouillent l'état module ERROR : auto-test en échec, alarme d'un test de santé du DRBG, test de cohérence par paire en échec, ou ligne d'audit qui n'a pas pu être écrite ou rendue durable. Dès lors, tout appel rend `CKR_FUNCTION_FAILED` (`0x6`), sauf `C_Finalize` et les requêtes d'état (`C_GetInfo`, `C_GetSlotList`, `C_GetSlotInfo`, `C_GetTokenInfo`, `C_GetMechanismList`, `C_GetMechanismInfo`), et une opération déjà commencée ne se termine pas. La seule récupération est de redémarrer le processus (per FIPS 140-3 §7.10.5). L'opérateur DOIT aussi examiner le journal d'audit pour trouver la cause avant de relancer : la ligne `state_transition` vers l'état d'erreur porte la raison (après un test par paire en échec, c'est la ligne `kat_report` qui la précède), sauf si c'est l'écriture d'audit elle-même qui a échoué, auquel cas regarder d'abord le stockage.
+Les erreurs critiques verrouillent l'état module ERROR : auto-test en échec, alarme d'un test de santé du DRBG, test de cohérence par paire en échec, ou ligne d'audit qui n'a pas pu être écrite ou rendue durable. Dès lors, tout appel rend `CKR_FUNCTION_FAILED` (`0x6`), sauf `C_Finalize` et les requêtes d'état (`C_GetInfo`, `C_GetSlotList`, `C_GetSlotInfo`, `C_GetTokenInfo`, `C_GetMechanismList`, `C_GetMechanismInfo`), et une opération déjà commencée ne se termine pas. La seule récupération est de redémarrer le processus (per FIPS 140-3 §7.10.5). L'opérateur DOIT aussi examiner le journal d'audit pour trouver la cause avant de relancer : la ligne `state_transition` vers `ERROR` porte la raison, sauf si c'est l'écriture d'audit elle-même qui a échoué, auquel cas regarder d'abord le stockage.
 
 ## 7. Maintenance routinière
 

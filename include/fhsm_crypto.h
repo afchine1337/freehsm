@@ -26,7 +26,6 @@
  *
  *  Each wrapper:
  *    --- accepts only sized slices (no NUL-terminated strings)
- *    --- enforces the FIPS-only flag (FHSM_FIPS_ONLY)
  *    --- traces entry / exit / parameters (length only, never key
  *        material) to the audit log via fhsm_audit_event()
  *    --- zeroizes intermediate state before return
@@ -43,7 +42,7 @@
  *    KDF                : HKDF-SHA-256/384/512, PBKDF2-HMAC-SHA-256/512
  *    DRBG               : CTR_DRBG-AES-256 (NIST SP 800-90A)
  *
- *  Non-approved (rejected when FHSM_FIPS_ONLY = 1):
+ *  Non-approved (absent from a PROFILE=nist-approved-only build):
  *    MD5, SHA-1 (except inside HMAC for TLS legacy), DES, 3DES, RC4,
  *    AES-ECB with > 16 input bytes, RSA-PKCS1-v1.5 sig, DSA, raw RSA.
  *
@@ -186,6 +185,14 @@ fhsm_rv_t fhsm_hmac(fhsm_hash_t alg,
                      fhsm_slice_t data,
                      uint8_t      *mac,
                      size_t       *mac_len);
+
+/* HMAC-SHA-256 for the audit chain only, answered in the error state too, so
+ * that the line recording the entry into it can be written. See
+ * src/fhsm_crypto.c. */
+fhsm_rv_t fhsm_audit_hmac(fhsm_slice_t key,
+                          fhsm_slice_t data,
+                          uint8_t      *mac,
+                          size_t       *mac_len);
 
 /* ---------------------------------------------------------------------------
  * PBKDF2 --- approved key derivation for password-based wrapping.

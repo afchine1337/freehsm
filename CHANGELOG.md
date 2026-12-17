@@ -228,6 +228,24 @@ project adheres to [Semantic Versioning](https://semver.org/).
   made durable, nothing is handed over and the call fails with
   `CKR_FUNCTION_FAILED`. `docs/AUDIT_DURABILITY.md`,
   `tests/test_audit_coverage.c`.
+* **The audit log never recorded the module entering its error state.**
+  The `state_transition` line that says why is written once the state is
+  set, and its chain HMAC was refused in that state, so the line was
+  dropped, whatever the cause: a DRBG alarm, a failed pairwise test, a
+  failed audit barrier. Every event after it was dropped too, `C_Finalize`'s
+  `module_finalize` included. The audit chain's HMAC is now answered in the
+  error state, so the line is written with its reason. A failed pairwise
+  consistency test also set the state directly rather than through
+  `fhsm_state_latch_error`, and would have been logged as `"to":"4"` with no
+  reason; it now gives `pairwise consistency test failed (family N)`.
+  `tests/test_pairwise_error.c`.
+
+### Removed
+* **`FHSM_FIPS_ONLY` and `fhsm_fips_mode()`.** Documented as restricting
+  the module to the approved mechanisms, they were read by nothing: that is
+  the build profile's job (`PROFILE=nist-approved-only`), and the runtime
+  mode's (`FHSM_MODE=strict`) to tighten their use. `README`,
+  `docs/FIPS_140_3.md` and the headers no longer cite them.
 
 ## [2.10.0] --- 2026-12-12
 

@@ -205,7 +205,7 @@ Sur OpenSSL ≥ 3.5 (provider FIPS avec FIPS 203/204), le code exécute les vrai
 | KAT au démarrage (AES-GCM, SHA, HMAC, DRBG) | ✅     | `kat/fhsm_kat_vectors.c`                |
 | **Intégrité au démarrage** (SHA-256 .so)    | ✅     | `src/fhsm_integrity.c` + `scripts/sign_module.sh` |
 | Audit log HMAC chaîné                       | ✅     | `src/fhsm_audit.c`                      |
-| Algorithmes restreints au set approuvé      | ✅     | `FHSM_FIPS_ONLY = 1` par défaut          |
+| Algorithmes restreints au set approuvé      | ✅     | construction `PROFILE=nist-approved-only` |
 | Throttle exponentiel + lockout PIN          | ✅     | `src/fhsm_token.c`                      |
 | **Mechanism dispatch complet (78 `CKM_*`)** | ✅     | `scripts/gen_p11_thunks.py` + `src/gen/`|
 | Security Policy non-propriétaire            | ✅     | `docs/FIPS_140_3.md`                    |
