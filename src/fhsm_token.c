@@ -2572,6 +2572,22 @@ fhsm_rv_t fhsm_token_reinit(fhsm_token_t *t, const char *new_so_pin,
     if (rv == FHSM_RV_OK) rv = fhsm_rng_bytes(new_salt, sizeof(new_salt));
     if (rv == FHSM_RV_OK) rv = fhsm_rng_bytes(new_nonce, sizeof(new_nonce));
     if (rv == FHSM_RV_OK) rv = fhsm_rng_bytes(new_dek, DEK_LEN);
+
+    /* A sealed token is sealed again, to the new DEK. The companion kept the
+     * old one, so the first login after a C_InitToken unsealed a DEK that no
+     * longer matched and answered CKR_DEVICE_ERROR, then and on every login
+     * after: the token was dead until {path}.tpm was deleted by hand
+     * (tests/test_tpm.c [G]). Sealed now, before the token is touched, to
+     * {path}.tpm.new; put in place once the token file is written, dropped
+     * if it is not. A token whose companion exists stays sealed even when
+     * FHSM_TPM_SEALING is no longer set, as login still requires it. */
+    const int reseal = fhsm_token_tpm_required() || fhsm_token_tpm_blob_exists(t->path);
+    if (rv == FHSM_RV_OK && reseal) {
+        rv = fhsm_token_tpm_seal_stage(t->path, new_dek);
+        if (rv != FHSM_RV_OK)
+            (void)fhsm_audit_event(FHSM_EV_SEAL_FAILURE, -1, -1,
+                                    FHSM_ROLE_SO, rv, "tpm-seal-reinit", FHSM_AUDIT_END);
+    }
     if (rv != FHSM_RV_OK) {
         fhsm_secure_free(new_dek);
         (void)fhsm_audit_event(FHSM_EV_TOKEN_REINIT, -1, -1, FHSM_ROLE_SO, rv,
@@ -2642,8 +2658,16 @@ fhsm_rv_t fhsm_token_reinit(fhsm_token_t *t, const char *new_so_pin,
     t->logged_in = FHSM_ROLE_NONE;
 
     rv = write_atomic(t);
+    if (reseal && rv == FHSM_RV_OK) {
+        rv = fhsm_token_tpm_seal_commit(t->path);
+        (void)fhsm_audit_event(rv == FHSM_RV_OK ? FHSM_EV_SEAL_SUCCESS
+                                                : FHSM_EV_SEAL_FAILURE,
+                                -1, -1, FHSM_ROLE_SO, rv,
+                                "tpm-seal-reinit", FHSM_AUDIT_END);
+    }
 
 out:
+    if (reseal && rv != FHSM_RV_OK) fhsm_token_tpm_seal_abort(t->path);
     pthread_mutex_unlock(&t->mu);
     (void)fhsm_audit_event(FHSM_EV_TOKEN_REINIT, -1, -1, FHSM_ROLE_SO, rv,
                             "label", t->label, FHSM_AUDIT_END);

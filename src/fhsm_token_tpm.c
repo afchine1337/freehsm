@@ -68,8 +68,13 @@ static int build_tpm_path(const char *tok_path, char *out, size_t cap) {
     return 1;
 }
 
-/* Seal a DEK to the TPM and persist to {path}.tpm. */
-fhsm_rv_t fhsm_token_tpm_seal(const char *tok_path, const uint8_t dek[32]) {
+/* Seal a DEK to the TPM and write it to {path}.tpm.new, leaving {path}.tpm
+ * as it is. fhsm_token_tpm_seal_commit() then puts it in place. Split in two
+ * for fhsm_token_reinit: the companion must change in the same step as the
+ * token file, not before it (a failed write would leave the companion holding
+ * a DEK the file never had) and not never (#G in tests/test_tpm.c: it kept
+ * the old DEK, and every later login was CKR_DEVICE_ERROR). */
+fhsm_rv_t fhsm_token_tpm_seal_stage(const char *tok_path, const uint8_t dek[32]) {
     if (!fhsm_tpm_available()) return FHSM_RV_TPM_UNAVAILABLE;
 
     char tpm_path[1024];
@@ -81,8 +86,6 @@ fhsm_rv_t fhsm_token_tpm_seal(const char *tok_path, const uint8_t dek[32]) {
     fhsm_rv_t rv = fhsm_tpm_seal(dek, blob, sizeof(blob), &blob_len);
     if (rv != FHSM_RV_OK) return rv;
 
-    /* Write atomically via temp+rename so a power loss can never leave
-     * the file half-written. */
     char tmp_path[1024];
     if (snprintf(tmp_path, sizeof(tmp_path), "%s.new", tpm_path) >= (int)sizeof(tmp_path)) {
         fhsm_zeroize(blob, sizeof(blob));
@@ -94,17 +97,44 @@ fhsm_rv_t fhsm_token_tpm_seal(const char *tok_path, const uint8_t dek[32]) {
         return FHSM_RV_FUNCTION_FAILED;
     }
     ssize_t w = write(fd, blob, blob_len);
+    int synced = fsync(fd) == 0;
     close(fd);
     fhsm_zeroize(blob, sizeof(blob));
-    if (w != (ssize_t)blob_len) {
+    if (w != (ssize_t)blob_len || !synced) {
         unlink(tmp_path);
         return FHSM_RV_FUNCTION_FAILED;
     }
+    return FHSM_RV_OK;
+}
+
+/* Rename {path}.tpm.new over {path}.tpm. */
+fhsm_rv_t fhsm_token_tpm_seal_commit(const char *tok_path) {
+    char tpm_path[1024], tmp_path[1024];
+    if (!build_tpm_path(tok_path, tpm_path, sizeof(tpm_path))
+        || snprintf(tmp_path, sizeof(tmp_path), "%s.new", tpm_path) >= (int)sizeof(tmp_path))
+        return FHSM_RV_ARGUMENTS_BAD;
     if (rename(tmp_path, tpm_path) != 0) {
         unlink(tmp_path);
         return FHSM_RV_FUNCTION_FAILED;
     }
     return FHSM_RV_OK;
+}
+
+/* Drop a staged {path}.tpm.new. */
+void fhsm_token_tpm_seal_abort(const char *tok_path) {
+    char tpm_path[1024], tmp_path[1024];
+    if (!build_tpm_path(tok_path, tpm_path, sizeof(tpm_path))
+        || snprintf(tmp_path, sizeof(tmp_path), "%s.new", tpm_path) >= (int)sizeof(tmp_path))
+        return;
+    (void)unlink(tmp_path);
+}
+
+/* Seal a DEK to the TPM and persist to {path}.tpm, atomically (temp file and
+ * rename, so a power loss never leaves it half-written). */
+fhsm_rv_t fhsm_token_tpm_seal(const char *tok_path, const uint8_t dek[32]) {
+    fhsm_rv_t rv = fhsm_token_tpm_seal_stage(tok_path, dek);
+    if (rv != FHSM_RV_OK) return rv;
+    return fhsm_token_tpm_seal_commit(tok_path);
 }
 
 /* Return 1 if a {path}.tpm companion file exists. */

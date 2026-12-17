@@ -50,13 +50,20 @@ int       fhsm_token_tpm_blob_exists(const char *tok_path);
  * Returns FHSM_RV_TPM_UNAVAILABLE if no TPM. */
 fhsm_rv_t fhsm_token_tpm_seal(const char *tok_path, const uint8_t dek[32]);
 
+/* The same in two steps: seal to {tok_path}.tpm.new, then rename it over
+ * {tok_path}.tpm, or drop it. For fhsm_token_reinit, which must replace the
+ * companion together with the token file. */
+fhsm_rv_t fhsm_token_tpm_seal_stage(const char *tok_path, const uint8_t dek[32]);
+fhsm_rv_t fhsm_token_tpm_seal_commit(const char *tok_path);
+void      fhsm_token_tpm_seal_abort(const char *tok_path);
+
 /* Read {tok_path}.tpm, unseal via TPM, return DEK in dek_out. */
 fhsm_rv_t fhsm_token_tpm_unseal(const char *tok_path, uint8_t dek_out[32]);
 
 /* Constant-time 32-byte compare. Returns 1 if equal, 0 otherwise. */
 int       fhsm_token_tpm_dek_match(const uint8_t a[32], const uint8_t b[32]);
 
-/* Best-effort unlink of the companion file (used during reinit). */
+/* Best-effort unlink of the companion file. */
 void      fhsm_token_tpm_unlink(const char *tok_path);
 
 #ifdef __cplusplus

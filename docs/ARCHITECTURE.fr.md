@@ -202,6 +202,8 @@ Activé par `FHSM_TPM_SEALING=1`. Un fichier compagnon `{path}.tpm` se place à 
       écrire {path}.tpm                 CKR_DEVICE_ERROR   login refusé
 ```
 
+`C_InitToken` sur un token scellé (`fhsm_token_reinit`) scelle aussi la nouvelle DEK : dans `{path}.tpm.new` avant de modifier le token, renommé en place une fois le fichier du token écrit, supprimé sinon ; un TPM qui ne peut pas sceller fait refuser la réinitialisation. Un token dont le compagnon existe reste scellé même si `FHSM_TPM_SEALING` n'est plus positionné. (Jusqu'à la 2.10.0, le compagnon gardait l'ancienne DEK, et tout login après une réinitialisation donnait `CKR_DEVICE_ERROR`.)
+
 Un TPM qui ne peut pas desceller, ou une DEK scellée différente de celle du token, est une erreur matérielle, pas un mauvais PIN : elle ne compte pas contre le PIN. `src/fhsm_tpm.c` lance les outils en ligne de commande `tpm2` par fork et exec, plutôt que de lier libtss2, pour rester à l'abri des changements de l'API TSS.
 
 ### 11.4 Mode d'exécution (`src/fhsm_mode.c`)
