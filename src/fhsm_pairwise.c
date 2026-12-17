@@ -261,11 +261,23 @@ done:
     return rv;
 }
 
+#ifdef FHSM_PAIRWISE_TEST_HOOKS
+/* Test seam, compiled in by the test rule for tests/test_pairwise_error and
+ * by nothing else, as FHSM_AUDIT_TEST_HOOKS is: a correct key pair never
+ * fails its check, so what the module does when one does could not be
+ * observed. */
+static int g_test_fail_next = 0;
+void fhsm_pairwise_test_fail_next(void) { g_test_fail_next = 1; }
+#endif
+
 /* ---------------------------------------------------------------------------
  * Public entry point.
  * ----------------------------------------------------------------------- */
 fhsm_rv_t fhsm_pairwise_check(EVP_PKEY *pkey, fhsm_pairwise_family_t family) {
     if (!pkey) return FHSM_RV_ARGUMENTS_BAD;
+#ifdef FHSM_PAIRWISE_TEST_HOOKS
+    if (g_test_fail_next) { g_test_fail_next = 0; return FHSM_RV_FUNCTION_FAILED; }
+#endif
     switch (family) {
     case FHSM_PAIRWISE_RSA:     return pairwise_rsa(pkey);
     case FHSM_PAIRWISE_EC:      return pairwise_ec(pkey);

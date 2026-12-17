@@ -143,7 +143,7 @@ The module supports **66 FIPS-approved** mechanisms and **12 legacy** ones (reje
 | Boot KAT (AES-GCM, SHA, HMAC, DRBG)           | ✅     | `kat/fhsm_kat_vectors.c` |
 | **Boot integrity** (SHA-256 of .so)           | ✅     | `src/fhsm_integrity.c` + `scripts/sign_module.sh` |
 | HMAC-chained audit log                        | ✅     | `src/fhsm_audit.c` |
-| Algorithms restricted to approved set         | ✅     | `FHSM_FIPS_ONLY = 1` default |
+| Algorithms restricted to approved set         | ✅     | `PROFILE=nist-approved-only` build |
 | Exponential PIN throttle + lockout            | ✅     | `src/fhsm_token.c` |
 | **Full dispatch (78 `CKM_*`)**                | ✅     | `scripts/gen_p11_thunks.py` + `src/gen/` |
 | Non-proprietary Security Policy               | ✅     | `docs/FIPS_140_3.md` |

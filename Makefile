@@ -790,6 +790,17 @@ tests/test_audit_coverage: tests/test_audit_coverage.c $(OBJDIR)/tests/fhsm_audi
 tests/test_error_state: tests/test_error_state.c $(LIB_OBJ)
 	$(CC) $(CFLAGS) -o $@ $< $(LIB_OBJ) $(LDFLAGS) -lpthread
 
+# A failed pairwise test latches ERROR with its reason. fhsm_pairwise.c is
+# recompiled with -DFHSM_PAIRWISE_TEST_HOOKS, which adds
+# fhsm_pairwise_test_fail_next(); set by this rule and by nothing else.
+$(OBJDIR)/tests/fhsm_pairwise_testhooks.o: src/fhsm_pairwise.c
+	@mkdir -p $(dir $@)
+	$(CC) $(CFLAGS) $(DEPFLAGS) -DFHSM_PAIRWISE_TEST_HOOKS -c -o $@ $<
+
+tests/test_pairwise_error: tests/test_pairwise_error.c $(OBJDIR)/tests/fhsm_pairwise_testhooks.o $(LIB_OBJ)
+	$(CC) $(CFLAGS) -o $@ $< $(OBJDIR)/tests/fhsm_pairwise_testhooks.o \
+	    $(filter-out $(OBJDIR)/src/fhsm_pairwise.o,$(LIB_OBJ)) $(LDFLAGS) -lpthread
+
 # Same seam: a stream takes no barrier any more, so a failing one is staged.
 tests/test_audit_fsync: tests/test_audit_fsync.c $(OBJDIR)/tests/fhsm_audit_testhooks.o $(LIB_OBJ)
 	$(CC) $(CFLAGS) -o $@ $< $(OBJDIR)/tests/fhsm_audit_testhooks.o \
@@ -1577,6 +1588,7 @@ TEST_BINS = \
 	tests/test_audit_failure_op \
 	tests/test_audit_coverage \
 	tests/test_error_state \
+	tests/test_pairwise_error \
 	tests/test_audit_fsync \
 	tests/test_audit_concurrent \
 	tests/test_audit_multiproc \
@@ -1776,6 +1788,7 @@ tests: $(TEST_BINS) tools/fhsm-token tools/fhsm-csr tools/fhsm-ca tools/fhsm-sig
 	FHSM_INTEGRITY_ALLOW_UNSIGNED=1 FHSM_TOKENS_DIR=$$(mktemp -d) $(TEST_LD) ./tests/test_audit_failure_op
 	FHSM_INTEGRITY_ALLOW_UNSIGNED=1 FHSM_TOKENS_DIR=$$(mktemp -d) $(TEST_LD) ./tests/test_audit_coverage
 	FHSM_INTEGRITY_ALLOW_UNSIGNED=1 FHSM_TOKENS_DIR=$$(mktemp -d) $(TEST_LD) ./tests/test_error_state
+	FHSM_INTEGRITY_ALLOW_UNSIGNED=1 FHSM_TOKENS_DIR=$$(mktemp -d) $(TEST_LD) ./tests/test_pairwise_error
 	FHSM_INTEGRITY_ALLOW_UNSIGNED=1 FHSM_TOKENS_DIR=$$(mktemp -d) $(TEST_LD) ./tests/test_audit_fsync
 	FHSM_INTEGRITY_ALLOW_UNSIGNED=1 FHSM_TOKENS_DIR=$$(mktemp -d) $(TEST_LD) ./tests/test_audit_concurrent
 	FHSM_INTEGRITY_ALLOW_UNSIGNED=1 FHSM_TOKENS_DIR=$$(mktemp -d) $(TEST_LD) ./tests/test_audit_multiproc

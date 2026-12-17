@@ -688,7 +688,7 @@ fhsm_rv_t fhsm_audit_event(fhsm_audit_event_t ev, int slot, int session,
     /* Compute hmac of the line as currently formatted (everything before
      * the final ",\"hmac\":...\"" suffix). */
     uint8_t h[32]; size_t hl = sizeof(h);
-    fhsm_rv_t hr = fhsm_hmac(FHSM_HASH_SHA256,
+    fhsm_rv_t hr = fhsm_audit_hmac(
                               FHSM_SLICE(g_audit_key, g_audit_key_len),
                               FHSM_SLICE(line, line_len),
                               h, &hl);

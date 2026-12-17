@@ -87,6 +87,12 @@ typedef enum {
  *         error state). */
 fhsm_rv_t fhsm_pairwise_check(EVP_PKEY *pkey, fhsm_pairwise_family_t family);
 
+#ifdef FHSM_PAIRWISE_TEST_HOOKS
+/* Test seam: fail the next check. Compiled only into the object the test
+ * rule for tests/test_pairwise_error builds; absent from the library. */
+void fhsm_pairwise_test_fail_next(void);
+#endif
+
 #ifdef __cplusplus
 }
 #endif

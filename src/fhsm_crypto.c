@@ -309,8 +309,6 @@ void fhsm_crypto_cleanup(void) {
     g_kat_count = 0;
 }
 
-int fhsm_fips_mode(void) { return FHSM_FIPS_ONLY ? 1 : 0; }
-
 /* Exported with default visibility so an external diagnostic harness
  * can read the KAT report after C_Initialize. In a shipping FIPS build
  * this is consumed only by the test harness; in production it is still
@@ -624,9 +622,39 @@ fhsm_rv_t fhsm_hash_oneshot(fhsm_hash_t alg, fhsm_slice_t data,
     return rv;
 }
 
+static fhsm_rv_t hmac_impl(fhsm_hash_t alg, fhsm_slice_t key, fhsm_slice_t data,
+                           uint8_t *mac, size_t *mac_len);
+
 fhsm_rv_t fhsm_hmac(fhsm_hash_t alg, fhsm_slice_t key, fhsm_slice_t data,
                      uint8_t *mac, size_t *mac_len) {
     if (fhsm_state_get() == FHSM_STATE_ERROR) return FHSM_RV_FUNCTION_FAILED;
+    return hmac_impl(alg, key, data, mac, mac_len);
+}
+
+/* The audit chain's HMAC, which the error state does not stop.
+ *
+ * fhsm_audit_event chained each line with fhsm_hmac, which refuses once the
+ * module is in its error state. fhsm_state_latch_error sets that state and
+ * then writes the state_transition line saying why -- whose HMAC was
+ * therefore refused, so the line was dropped. No entry into the error state
+ * was ever recorded, whatever its cause (a DRBG alarm, a failed pairwise
+ * test, a failed audit barrier), nor anything after it, C_Finalize's
+ * module_finalize included; docs/AGD_OPE.md told the operator to read that
+ * line for the reason. Found by tests/test_pairwise_error.c, 2026-12-17.
+ *
+ * Recording the error is the one thing the module should still do in that
+ * state. The audit HMAC is not a service: its key never leaves the module,
+ * its output is the log's integrity, and the primitive passed its known-answer
+ * test at start-up -- a failed self-test stops C_Initialize before the log is
+ * open, so this never runs on a primitive that failed one. SHA-256 only, as
+ * the chain uses. */
+fhsm_rv_t fhsm_audit_hmac(fhsm_slice_t key, fhsm_slice_t data,
+                          uint8_t *mac, size_t *mac_len) {
+    return hmac_impl(FHSM_HASH_SHA256, key, data, mac, mac_len);
+}
+
+static fhsm_rv_t hmac_impl(fhsm_hash_t alg, fhsm_slice_t key, fhsm_slice_t data,
+                           uint8_t *mac, size_t *mac_len) {
     const char *name = hash_name(alg);
     if (!name) return FHSM_RV_ARGUMENTS_BAD;
     size_t expected = fhsm_hash_size(alg);

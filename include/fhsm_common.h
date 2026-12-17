@@ -372,16 +372,13 @@ typedef struct fhsm_slice_s {
  * single point of the source tree.
  * ----------------------------------------------------------------------- */
 
-/* When 1, only FIPS-approved algorithms are dispatchable through C_*. All
- * non-approved mechanisms return FHSM_RV_FIPS_NOT_APPROVED. Default in
- * shipping builds. Set to 0 only for interop tests against legacy systems.
- *
- * The setting is also queryable at runtime via fhsm_fips_mode(). */
-#ifndef FHSM_FIPS_ONLY
-#define FHSM_FIPS_ONLY 1
-#endif
-
-int fhsm_fips_mode(void);
+/* There was a FHSM_FIPS_ONLY here, said to restrict C_* to the approved
+ * mechanisms, with fhsm_fips_mode() to read it. Nothing read either: what
+ * restricts the mechanisms is the build profile (PROFILE=nist-approved-only,
+ * fhsm_build_fips_strict in src/gen/fhsm_dispatch.c), and what tightens
+ * their use is the runtime mode (fhsm_mode_is_fips). A switch an evaluator
+ * is told to audit and that decides nothing is worse than none; removed in
+ * 2.11.0. */
 
 /* Whether the audit log may be switched off at all.
  *
