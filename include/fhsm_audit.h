@@ -226,6 +226,11 @@ void fhsm_audit_set_actor(const char *subject);
  * fhsm_common.h for what it does and does not govern. */
 int fhsm_audit_mandatory(void);
 
+/* 1 when events go to a numbered log on a regular file; 0 when the log is
+ * off, on a stream (/dev/null, a FIFO), or closed. C_GetInfo says so in
+ * libraryDescription. */
+int fhsm_audit_durable(void);
+
 size_t fhsm_audit_current_path(char *out, size_t cap);
 
 void fhsm_audit_barrier_stats(uint64_t *events, uint64_t *barriers);

@@ -8,6 +8,13 @@ project adheres to [Semantic Versioning](https://semver.org/).
 ## [Unreleased]
 
 ### Added
+* **`C_GetInfo` says when the audit log is off.** With `FHSM_AUDIT=off`
+  (a build with `FHSM_AUDIT_MANDATORY=0`) or a log on a stream
+  (`/dev/null`, a FIFO), the module said so only on stderr at start-up.
+  Its library description now reads `FreeHSM C - AUDIT OFF`, or
+  `FreeHSM C - TEST, AUDIT OFF` under the integrity bypass, as it already
+  read `TEST MODE` for the bypass alone. `fhsm-token info` prints the
+  description. `fhsm_audit_durable()`; `tests/audit_switch.sh`.
 * **`fhsm-gui` expert mode, stage 1** (`docs/fhsm-gui-expert-plan.md`): a
   third position of the mode selector, for whoever develops, integrates or
   validates a PKCS#11 module, FreeHSM or another. The **Module** tab shows

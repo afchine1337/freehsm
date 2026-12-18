@@ -904,10 +904,20 @@ CK_RV C_GetInfo(CK_VOID_PTR pInfo) {
      * targets, not something the artefact may assert about itself. The claim
      * belongs in documents that can qualify it, not in a 32-octet field that
      * cannot. */
+    /* The audit log switched off, or on a stream, is said here too, for the
+     * same reason: C_Initialize says it on stderr, and stderr is where it is
+     * lost. With FHSM_AUDIT=off (a build with FHSM_AUDIT_MANDATORY=0) or a
+     * log on /dev/null or a FIFO, nothing is durable and no chain can be
+     * verified; an application or a packager reading the module's
+     * description should see that without having watched it start. Both
+     * strings keep the "FreeHSM C" prefix, and the two together fit in 32. */
+    const int unsigned_run = getenv("FHSM_INTEGRITY_ALLOW_UNSIGNED") != NULL;
+    const int audit_off    = !fhsm_audit_durable();
     fhsm_pack_field(info->libraryDescription,
-                    getenv("FHSM_INTEGRITY_ALLOW_UNSIGNED")
-                        ? "FreeHSM C - TEST MODE, NOT PROD"
-                        : "FreeHSM C PKCS#11 module",                          32);
+                    unsigned_run && audit_off ? "FreeHSM C - TEST, AUDIT OFF"
+                    : unsigned_run            ? "FreeHSM C - TEST MODE, NOT PROD"
+                    : audit_off               ? "FreeHSM C - AUDIT OFF"
+                    :                           "FreeHSM C PKCS#11 module",    32);
     info->libraryVersion[0] = FHSM_VERSION_MAJOR;
     info->libraryVersion[1] = FHSM_VERSION_MINOR;
     return FHSM_RV_OK;

@@ -251,6 +251,11 @@ responsibility. Up to 2.10.0 the module took a barrier on the stream anyway,
 **Switching the log off** is `FHSM_AUDIT=off`, and only a module compiled with
 `-DFHSM_AUDIT_MANDATORY=0` accepts it; the default build refuses to start
 (`docs/AUDIT_DURABILITY.md`). §8 forbids it in the certified configuration.
+A module whose log is off, or on a stream (`/dev/null`, a FIFO), says so in
+the library description `C_GetInfo` returns, which `pkcs11-tool --show-info`
+and `fhsm-token info` print: `FreeHSM C - AUDIT OFF`, or
+`FreeHSM C - TEST, AUDIT OFF` under the integrity bypass. The note on
+stderr at start-up is still printed, but stderr is easily lost.
 
 The same caution applies to a hypervisor that acknowledges barriers without
 honouring them; VirtualBox's host I/O cache does exactly that, and **no tool

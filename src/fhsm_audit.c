@@ -588,6 +588,17 @@ size_t fhsm_audit_current_path(char *out, size_t cap) {
  * and it is how the constant stayed aspirational for so long. */
 int fhsm_audit_mandatory(void) { return FHSM_AUDIT_MANDATORY ? 1 : 0; }
 
+/* Whether events go to a numbered log on a regular file, the only target on
+ * which a line is made durable and the chain can be verified afterwards. 0
+ * when the log is off (FHSM_AUDIT=off: it was never opened), on a stream
+ * (/dev/null, a FIFO, a character device), or closed. */
+int fhsm_audit_durable(void) {
+    pthread_mutex_lock(&g_audit_mu);
+    int d = g_audit_fd >= 0 && !g_audit_stream;
+    pthread_mutex_unlock(&g_audit_mu);
+    return d;
+}
+
 void fhsm_audit_barrier_stats(uint64_t *events, uint64_t *barriers) {
     pthread_mutex_lock(&g_audit_mu);
     if (events)   *events   = g_stat_events;
