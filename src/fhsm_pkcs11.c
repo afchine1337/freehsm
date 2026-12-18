@@ -3114,6 +3114,10 @@ typedef struct fhsm_op_s {
      * operation records itself once, at the first call that hands data over
      * (audit_op_output). Cleared when the slot is initialised. */
     int         audited;
+    /* Set by C_DigestKey: a key's value went into this digest, so its Final
+     * hands over something computed from key material and writes a digest
+     * line (C_DigestFinal). Cleared by C_DigestInit and op_init. */
+    int         keyed;
     /* CKM_TLS_MAC (2.8.0): the PRF's hash mechanism, or CKM_TLS_PRF, and
      * the label, 1 "server finished" or 2 "client finished". The length is
      * mac_out_len. */
@@ -4360,6 +4364,7 @@ CK_RV C_DigestInit(CK_SESSION_HANDLE hSession, CK_MECHANISM *pMechanism) {
     if (op->md_ctx) { EVP_MD_CTX_free(op->md_ctx); op->md_ctx = NULL; }
     op->active = 1;
     op->multi = 0;
+    op->keyed = 0;
     op->mechanism = (uint32_t)pMechanism->mechanism;
     return FHSM_RV_OK;
 }
@@ -4745,9 +4750,11 @@ static CK_RV fhsm_generate_domain_params(CK_SESSION_HANDLE hSession, fhsm_token_
     return rv;
 }
 
-CK_RV C_GenerateKey(CK_SESSION_HANDLE hSession, CK_MECHANISM *pMechanism,
-                    CK_ATTRIBUTE *pTemplate, CK_ULONG ulCount,
-                    CK_OBJECT_HANDLE *phKey) {
+/* The body of C_GenerateKey; the audit line is written by the wrapper, after
+ * C_GenerateKeyPair below. */
+static CK_RV generate_key_impl(CK_SESSION_HANDLE hSession, CK_MECHANISM *pMechanism,
+                               CK_ATTRIBUTE *pTemplate, CK_ULONG ulCount,
+                               CK_OBJECT_HANDLE *phKey) {
     FHSM_API_SHARED(); FHSM_REQUIRE_INITIALIZED();
     if (fhsm_state_get() == FHSM_STATE_ERROR) return FHSM_RV_FUNCTION_FAILED;
     if (!pMechanism || !phKey) return FHSM_RV_ARGUMENTS_BAD;
@@ -11644,10 +11651,12 @@ done:
     return out;
 }
 
-CK_RV C_GenerateKeyPair(CK_SESSION_HANDLE hSession, CK_MECHANISM *pMechanism,
-                        CK_ATTRIBUTE *pPub, CK_ULONG ulPub,
-                        CK_ATTRIBUTE *pPriv, CK_ULONG ulPriv,
-                        CK_OBJECT_HANDLE *phPub, CK_OBJECT_HANDLE *phPriv) {
+/* The body of C_GenerateKeyPair; the audit line is written by the wrapper
+ * that follows it. */
+static CK_RV generate_keypair_impl(CK_SESSION_HANDLE hSession, CK_MECHANISM *pMechanism,
+                                   CK_ATTRIBUTE *pPub, CK_ULONG ulPub,
+                                   CK_ATTRIBUTE *pPriv, CK_ULONG ulPriv,
+                                   CK_OBJECT_HANDLE *phPub, CK_OBJECT_HANDLE *phPriv) {
     FHSM_API_SHARED(); FHSM_REQUIRE_INITIALIZED();
     if (fhsm_state_get() == FHSM_STATE_ERROR) return FHSM_RV_FUNCTION_FAILED;
     if (!pMechanism || !phPub || !phPriv) return FHSM_RV_ARGUMENTS_BAD;
@@ -12277,6 +12286,47 @@ CK_RV C_GenerateKeyPair(CK_SESSION_HANDLE hSession, CK_MECHANISM *pMechanism,
      * for CKA_DERIVE and for this function alone. */
     fhsm_object_init_usage(t, hk, CKO_PRIVATE_KEY, pPriv, ulPriv);
     return FHSM_RV_OK;
+}
+
+/* Key generation writes its own event. generate_key and generate_keypair
+ * were in the event list (47, 48) and nothing wrote them: a generated key
+ * left only the object_create line of the store, with no session and no
+ * role, the same line as an imported key. Now the call writes one line,
+ * as unwrap and derive do, under the rule of audit_settle_key: a key whose
+ * generation cannot be recorded durably is destroyed and the call fails --
+ * both halves, for a pair. Written here, once, rather than at the return of
+ * each of the paths above (PBKDF2, domain parameters, each key type).
+ *
+ * The bodies take the API lock too; a nested guard is a no-op
+ * (fhsm_api_enter), so the line and the destruction happen under the
+ * lock the wrapper holds. */
+CK_RV C_GenerateKey(CK_SESSION_HANDLE hSession, CK_MECHANISM *pMechanism,
+                    CK_ATTRIBUTE *pTemplate, CK_ULONG ulCount,
+                    CK_OBJECT_HANDLE *phKey) {
+    FHSM_API_SHARED();
+    CK_RV rv = generate_key_impl(hSession, pMechanism, pTemplate, ulCount, phKey);
+    if (rv != FHSM_RV_OK) return rv;
+    fhsm_rv_t audit_rv = fhsm_audit_event(FHSM_EV_GENERATE_KEY, -1, (int)hSession,
+                                          fhsm_session_role(hSession), FHSM_RV_OK,
+                                          FHSM_AUDIT_END);
+    return audit_settle_key(audit_rv, fhsm_session_token(hSession), phKey);
+}
+
+CK_RV C_GenerateKeyPair(CK_SESSION_HANDLE hSession, CK_MECHANISM *pMechanism,
+                        CK_ATTRIBUTE *pPub, CK_ULONG ulPub,
+                        CK_ATTRIBUTE *pPriv, CK_ULONG ulPriv,
+                        CK_OBJECT_HANDLE *phPub, CK_OBJECT_HANDLE *phPriv) {
+    FHSM_API_SHARED();
+    CK_RV rv = generate_keypair_impl(hSession, pMechanism, pPub, ulPub, pPriv, ulPriv,
+                                     phPub, phPriv);
+    if (rv != FHSM_RV_OK) return rv;
+    fhsm_rv_t audit_rv = fhsm_audit_event(FHSM_EV_GENERATE_KEYPAIR, -1, (int)hSession,
+                                          fhsm_session_role(hSession), FHSM_RV_OK,
+                                          FHSM_AUDIT_END);
+    if (audit_rv == FHSM_RV_OK) return FHSM_RV_OK;
+    fhsm_token_t *t = fhsm_session_token(hSession);
+    (void)audit_settle_key(audit_rv, t, phPriv);
+    return audit_settle_key(audit_rv, t, phPub);
 }
 
 /* Parse the public-key DER stored in the object's value blob and extract
@@ -15147,6 +15197,7 @@ static fhsm_rv_t op_init(fhsm_op_t *op, CK_SESSION_HANDLE hSession,
     op->dec_tail_len = 0;
     op->multi = 0;
     op->audited = 0;
+    op->keyed = 0;
     /* CKA_ALWAYS_AUTHENTICATE, read once here rather than at each entry point
      * (§5.6). Every C_*Init reaches op_init, so the flag is carried by every
      * operation that holds a key handle, whether or not that operation is one
@@ -19398,6 +19449,7 @@ CK_RV C_DigestKey(CK_SESSION_HANDLE hSession, CK_OBJECT_HANDLE hKey) {
     if (EVP_DigestUpdate(op->md_ctx, kv, kvl) != 1) {
         return FHSM_RV_FUNCTION_FAILED;
     }
+    op->keyed = 1;
     return FHSM_RV_OK;
 }
 
@@ -19428,7 +19480,22 @@ CK_RV C_DigestFinal(CK_SESSION_HANDLE hSession, unsigned char *pDigest,
     EVP_MD_CTX_free(op->md_ctx); op->md_ctx = NULL;
     *pulDigestLen = ok ? (CK_ULONG)out_len : 0;
     op->active = 0;
-    return ok == 1 ? FHSM_RV_OK : FHSM_RV_FUNCTION_FAILED;
+    CK_RV rv = ok == 1 ? FHSM_RV_OK : FHSM_RV_FUNCTION_FAILED;
+    /* A digest that took a key (C_DigestKey) hands over a value computed
+     * from key material: a check value of the key, and of a key short
+     * enough to search, the key. It wrote no line. One line at the Final,
+     * which is where the result leaves, under the rule of audit_settle:
+     * not durable, not handed over. A digest of data alone writes none, as
+     * before -- it involves no key. */
+    if (op->keyed) {
+        op->keyed = 0;
+        fhsm_rv_t audit_rv = fhsm_audit_event(FHSM_EV_DIGEST, -1, (int)hSession,
+                                              fhsm_session_role(hSession),
+                                              (fhsm_rv_t)rv, "input", "key",
+                                              FHSM_AUDIT_END);
+        return audit_settle(audit_rv, rv, pDigest, pulDigestLen);
+    }
+    return rv;
 }
 
 /* ---------------------------------------------------------------------------

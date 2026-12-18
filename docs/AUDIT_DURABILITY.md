@@ -168,9 +168,16 @@ Each takes the rule above: no durable line, no result. The data a failed
 `Update` would have handed over is wiped and the operation ends; a
 verification that cannot be recorded answers `CKR_FUNCTION_FAILED`, not
 `CKR_OK`; a key value is withdrawn. `tests/test_audit_coverage.c` counts the
-lines each of these adds and fails the barrier of each kind of call. Not
-written yet: `C_DigestKey`, and key generation, which is recorded as the
-object it creates rather than as an event of its own.
+lines each of these adds and fails the barrier of each kind of call.
+
+Key generation and `C_DigestKey` were the last two. A generated key was
+recorded only as the object the store creates, the line an imported key
+also writes, and the digest of a key wrote nothing. Since 2.11.0
+`C_GenerateKey` writes `generate_key`, `C_GenerateKeyPair` writes
+`generate_keypair`, and `C_DigestFinal` after a `C_DigestKey` writes
+`digest` with `"input":"key"`. A key whose line cannot be made durable is
+destroyed, both halves of a pair; the digest is not handed over. A digest of
+data alone writes no line: it involves no key.
 
 ### Built, and what it did to the module
 
