@@ -239,6 +239,18 @@ project adheres to [Semantic Versioning](https://semver.org/).
   `fhsm_state_latch_error`, and would have been logged as `"to":"4"` with no
   reason; it now gives `pairwise consistency test failed (family N)`.
   `tests/test_pairwise_error.c`.
+* **Strict mode ran mechanisms NIST has not approved.** `freehsm.conf` says
+  `strict` refuses them. About twenty checks read the build profile alone,
+  so an `all-mechanisms` build in strict mode still ran SHA-1 and MD5
+  digests, MD5 as HKDF's hash, 3DES encryption and key generation, RSA
+  PKCS #1 v1.5 encryption and key transport, raw RSA, SHA-1 signatures,
+  the composite ML-DSA signature, X25519 and X448, and the curves outside
+  SP 800-186; and `C_GetMechanismList` listed every non-approved mechanism.
+  Strict mode now refuses what the `nist-approved-only` build refuses, and
+  lists what it lists: a call naming one of them answers
+  `CKR_MECHANISM_INVALID`. HMAC with RIPEMD-160 or BLAKE2b is also refused
+  as the PRF of the SP 800-108 KDFs, as it already was for IKE.
+  `tests/test_strict_refuses.c`.
 
 ### Removed
 * **`FHSM_FIPS_ONLY` and `fhsm_fips_mode()`.** Documented as restricting

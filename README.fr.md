@@ -106,8 +106,9 @@ Deux réglages décident de ce qu'offre un déploiement :
   les mécanismes approuvés, et un appel qui en nomme un autre répond
   `CKR_MECHANISM_INVALID` ; `PROFILE=all-mechanisms` les compile tous ;
 - le **mode d'exécution** (`FHSM_MODE=strict` ou `permissive`) : il resserre
-  l'usage d'un mécanisme compilé (tailles de clé, clés privées) et refuse à
-  l'appel la plupart des non approuvés, pas encore tous (`docs/AGD_OPE.md` §7bis).
+  l'usage d'un mécanisme compilé (tailles de clé, clés privées) et, comme la
+  construction `nist-approved-only`, ne liste ni n'exécute les non approuvés
+  (`docs/AGD_OPE.md` §7bis).
 
 Les familles couvertes comprennent AES (GCM, CCM, CBC, CTR, XTS, key wrap,
 CMAC, GMAC), SHA-2, SHA-3 et SHAKE, HMAC, RSA (PSS, OAEP, PKCS #1 v1.5), ECDSA
