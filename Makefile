@@ -946,6 +946,13 @@ tests/test_eddsa_variants: tests/test_eddsa_variants.c $(LIB)
 tests/test_strict_refuses: tests/test_strict_refuses.c $(LIB)
 	$(CC) $(CFLAGS) -o $@ $< -ldl
 
+# Every mechanism NIST has not approved, read from the generated table and
+# called through its operation, answers CKR_MECHANISM_INVALID wherever it is
+# not listed: strict mode in either build, permissive mode in the nist build.
+# Linked against the objects, not dlopen-ed: the table is not exported.
+tests/test_unlisted_refused: tests/test_unlisted_refused.c $(LIB_OBJ)
+	$(CC) $(CFLAGS) -o $@ $< $(LIB_OBJ) $(LDFLAGS)
+
 # Multipart digest knew three of the eleven digests C_DigestInit accepts,
 # and an Update error left the operation active. pkcs11-check 0.2.3,
 # TestMultipartDigest.
@@ -1619,6 +1626,7 @@ TEST_BINS = \
 	tests/test_eddsa_params \
 	tests/test_eddsa_variants \
 	tests/test_strict_refuses \
+	tests/test_unlisted_refused \
 	tests/test_digest_multipart \
 	tests/test_sensitive_value \
 	tests/test_hash_ml_dsa \
@@ -1825,6 +1833,10 @@ tests: $(TEST_BINS) tools/fhsm-token tools/fhsm-csr tools/fhsm-ca tools/fhsm-sig
 		$(TEST_LD) ./tests/test_eddsa_variants
 	FHSM_INTEGRITY_ALLOW_UNSIGNED=1 FHSM_TOKENS_DIR=$$(mktemp -d) OPENSSL_CONF=/dev/null \
 		$(TEST_LD) ./tests/test_strict_refuses
+	FHSM_MODE=strict FHSM_INTEGRITY_ALLOW_UNSIGNED=1 FHSM_TOKENS_DIR=$$(mktemp -d) OPENSSL_CONF=/dev/null \
+		$(TEST_LD) ./tests/test_unlisted_refused
+	FHSM_MODE=permissive FHSM_INTEGRITY_ALLOW_UNSIGNED=1 FHSM_TOKENS_DIR=$$(mktemp -d) OPENSSL_CONF=/dev/null \
+		$(TEST_LD) ./tests/test_unlisted_refused
 	FHSM_INTEGRITY_ALLOW_UNSIGNED=1 FHSM_TOKENS_DIR=$$(mktemp -d) OPENSSL_CONF=/dev/null \
 		$(TEST_LD) ./tests/test_digest_multipart
 	FHSM_INTEGRITY_ALLOW_UNSIGNED=1 FHSM_TOKENS_DIR=$$(mktemp -d) OPENSSL_CONF=/dev/null \
