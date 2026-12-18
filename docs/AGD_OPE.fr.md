@@ -224,7 +224,12 @@ flux, `fdatasync` y échouait, et le module s'arrêtait à son premier événeme
 **Désactiver le journal**, c'est `FHSM_AUDIT=off`, et seul un module compilé
 avec `-DFHSM_AUDIT_MANDATORY=0` l'accepte ; la construction par défaut refuse
 de démarrer (`docs/AUDIT_DURABILITY.md`). Le §8 l'interdit dans la
-configuration certifiée.
+configuration certifiée. Un module dont le journal est coupé, ou envoyé sur
+un flux (`/dev/null`, un FIFO), le dit dans la description de bibliothèque
+que rend `C_GetInfo`, et qu'affichent `pkcs11-tool --show-info` et
+`fhsm-token info` : `FreeHSM C - AUDIT OFF`, ou `FreeHSM C - TEST, AUDIT OFF`
+sous le contournement d'intégrité. La note sur stderr au démarrage est
+toujours écrite, mais stderr se perd facilement.
 
 La même prudence vaut pour un hyperviseur qui acquitte les barrières sans les
 honorer ; le cache d'E/S hôte de VirtualBox fait exactement cela, et **aucun

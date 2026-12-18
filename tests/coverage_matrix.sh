@@ -217,8 +217,11 @@ echo "$out" | grep -q "FreeHSM C" \
     || record C_GetInfo "libraryDescription" FAIL "product name not found"
 # Not an assertion: report whether this run is in test mode, so a matrix
 # collected as evidence says which configuration produced it.
-echo "$out" | grep -q "TEST MODE" \
+echo "$out" | grep -q "FreeHSM C - TEST" \
     && color_info "  NOTE  integrity bypass active -- this matrix is NOT evidence" \
+    || true
+echo "$out" | grep -q "AUDIT OFF" \
+    && color_info "  NOTE  audit log off or on a stream -- nothing was recorded" \
     || true
 out=$(p11 --slot 0 --list-mechanisms 2>&1)
 mech_count=$(echo "$out" | grep -c "^  ")

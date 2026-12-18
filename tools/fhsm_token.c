@@ -73,6 +73,14 @@ static int cmd_info(const char *module, long slot) {
     struct pkiops_token_info ti;
     if (pkiops_token_info(sid, &ti, &e)) fail(&e);
 
+    /* The module's own description first: FreeHSM says there whether it runs
+     * unsigned or with its audit log off, and an operator checking a token
+     * should not need pkcs11-tool to see it. C_GetInfo is optional to the
+     * loader; a module without it prints no line. */
+    struct pkiops_module_info mi;
+    struct p11_err me;
+    if (pkiops_module_info(&mi, &me) == 0)
+        printf("module %s\n", mi.description);
     printf("slot %lu\n", (unsigned long)sid);
     printf("  %-14s %s\n", "label",        ti.label);
     printf("  %-14s %s\n", "manufacturer", ti.manufacturer);

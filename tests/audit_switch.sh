@@ -44,6 +44,10 @@ out=$(FHSM_TOKENS_DIR="$D" "$TOOL" info --module "$LIB" 2>&1); rc=$?
 ok $rc "the module starts with the log on"
 echo "$out" | grep -q "audit log is OFF"
 ok $((1-$?)) "  and does not claim to be off"
+echo "$out" | grep -q "^module FreeHSM C"
+ok $? "  C_GetInfo's description is shown"
+echo "$out" | grep -q "AUDIT OFF"
+ok $((1-$?)) "  and does not say AUDIT OFF"
 rm -rf "$D"
 
 # --- FHSM_AUDIT=off ----------------------------------------------------------
@@ -64,6 +68,8 @@ else
     ok $? "  and it is announced, not silent"
     echo "$out" | grep -q "nothing to review"
     ok $? "  saying what is lost, not just that a flag was set"
+    echo "$out" | grep -q "^module FreeHSM C - TEST, AUDIT OFF"
+    ok $? "  and C_GetInfo says AUDIT OFF, where stderr is not read"
 fi
 rm -rf "$D"
 
@@ -76,6 +82,8 @@ out=$(FHSM_TOKENS_DIR="$D" FHSM_AUDIT_LOG=/dev/null "$TOOL" info --module "$LIB"
 ok $rc "a stream target still starts the module"
 echo "$out" | grep -q "not a regular"
 ok $? "  and is announced as a stream, not a log"
+echo "$out" | grep -q "^module FreeHSM C - TEST, AUDIT OFF"
+ok $? "  and C_GetInfo says AUDIT OFF: nothing on a stream is durable"
 rm -rf "$D"
 
 # --- a stream is usable --------------------------------------------------------
