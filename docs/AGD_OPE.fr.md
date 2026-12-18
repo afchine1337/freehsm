@@ -82,7 +82,7 @@ Après `C_Finalize`, le processus ne doit appeler aucun autre `C_*` avant un nou
 | Dérivation KEK par mot de passe          | `CKM_PKCS5_PBKD2` avec ≥ 200 000 itér.     |
 | Dérivation de clé protocole              | `CKM_HKDF_DERIVE` (SHA-256+)               |
 
-Un module construit avec `PROFILE=nist-approved-only` n'offre pas du tout les mécanismes non approuvés (`CKM_MD5`, `CKM_DES3_CBC`, `CKM_RSA_PKCS`...) : ils sont absents de `C_GetMechanismList`, et tout appel qui en nomme un répond `CKR_MECHANISM_INVALID (0x70)`. Les versions précédentes de ce guide indiquaient `FHSM_RV_FIPS_NOT_APPROVED (0x80000003)` ; aucun appel PKCS#11 ne rend ce code pour un mécanisme. Le mode d'exécution (§7bis) ne change pas les mécanismes offerts.
+Un module construit avec `PROFILE=nist-approved-only` n'offre pas du tout les mécanismes non approuvés (`CKM_MD5`, `CKM_DES3_CBC`, `CKM_RSA_PKCS`...) : ils sont absents de `C_GetMechanismList`, et tout appel qui en nomme un répond `CKR_MECHANISM_INVALID (0x70)`. Les versions précédentes de ce guide indiquaient `FHSM_RV_FIPS_NOT_APPROVED (0x80000003)` ; aucun appel PKCS#11 ne rend ce code pour un mécanisme. Le mode d'exécution (§7bis) ne change pas les mécanismes listés.
 
 ### 3.1 Approuvé ne veut pas dire adapté à votre usage
 
@@ -462,7 +462,7 @@ Deux réglages décident de ce que fait le module, et ce n'est pas la même chos
 | `permissive` (défaut) | rien, ou `FHSM_MODE=permissive` | Les seules règles du profil. |
 | `strict` | `FHSM_MODE=strict` ou `mode = strict` dans la conf | Resserre ce qu'accepte une construction `all-mechanisms` : tailles de clé minimales approuvées (RSA et DH 2048 bits), clés privées toujours privées et sensibles, valeur d'une clé privée jamais lue en clair. Une construction `nist-approved-only` applique les tailles minimales quel que soit le mode ; les règles sur les clés privées ne suivent que le mode, donc y mettre aussi `strict`. |
 
-Le mode ne retire aucun mécanisme : un mécanisme non approuvé compilé dans une construction `all-mechanisms` reste offert en mode strict. Les versions précédentes de ce guide disaient que le mode strict refusait tout mécanisme non approuvé avec `CKR_MECHANISM_INVALID` ; seul le profil de construction le fait. Les anciennes graphies `fips` (= `strict`) et `legacy` / `default` (= `permissive`) sont encore acceptées, avec un avertissement qui nomme la nouvelle.
+Le mode strict refuse aussi, à l'appel, la plupart des mécanismes non approuvés d'une construction `all-mechanisms` (`CKR_MECHANISM_INVALID`), bien que `C_GetMechanismList` les liste encore, et pas encore tous : les condensés MD5, SHA-1, RIPEMD-160 et BLAKE2b passent toujours. Seul le profil `nist-approved-only` les retire tous. Les versions précédentes de ce guide disaient que le mode strict refusait tout mécanisme non approuvé. Les anciennes graphies `fips` (= `strict`) et `legacy` / `default` (= `permissive`) sont encore acceptées, avec un avertissement qui nomme la nouvelle.
 
 Pour une évaluation FIPS 140-3, l'opérateur DOIT utiliser une construction `PROFILE=nist-approved-only` **et** poser `FHSM_MODE=strict` (ou `mode = strict` dans la conf) avant tout `C_Initialize` (AGD_PRE, point 6 de la liste de contrôle).
 
