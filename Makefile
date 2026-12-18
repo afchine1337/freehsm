@@ -940,6 +940,12 @@ tests/test_eddsa_params: tests/test_eddsa_params.c $(LIB)
 tests/test_eddsa_variants: tests/test_eddsa_variants.c $(LIB)
 	$(CC) $(CFLAGS) -o $@ $< -ldl
 
+# Strict mode refuses the mechanisms NIST has not approved in either build:
+# digests, HKDF's hash, signatures, encryption, key generation and key
+# transport. Runs itself again with FHSM_MODE=strict (2.11.0).
+tests/test_strict_refuses: tests/test_strict_refuses.c $(LIB)
+	$(CC) $(CFLAGS) -o $@ $< -ldl
+
 # Multipart digest knew three of the eleven digests C_DigestInit accepts,
 # and an Update error left the operation active. pkcs11-check 0.2.3,
 # TestMultipartDigest.
@@ -1612,6 +1618,7 @@ TEST_BINS = \
 	tests/test_cipher_final_no_update \
 	tests/test_eddsa_params \
 	tests/test_eddsa_variants \
+	tests/test_strict_refuses \
 	tests/test_digest_multipart \
 	tests/test_sensitive_value \
 	tests/test_hash_ml_dsa \
@@ -1816,6 +1823,8 @@ tests: $(TEST_BINS) tools/fhsm-token tools/fhsm-csr tools/fhsm-ca tools/fhsm-sig
 		$(TEST_LD) ./tests/test_eddsa_params
 	FHSM_INTEGRITY_ALLOW_UNSIGNED=1 FHSM_TOKENS_DIR=$$(mktemp -d) OPENSSL_CONF=/dev/null \
 		$(TEST_LD) ./tests/test_eddsa_variants
+	FHSM_INTEGRITY_ALLOW_UNSIGNED=1 FHSM_TOKENS_DIR=$$(mktemp -d) OPENSSL_CONF=/dev/null \
+		$(TEST_LD) ./tests/test_strict_refuses
 	FHSM_INTEGRITY_ALLOW_UNSIGNED=1 FHSM_TOKENS_DIR=$$(mktemp -d) OPENSSL_CONF=/dev/null \
 		$(TEST_LD) ./tests/test_digest_multipart
 	FHSM_INTEGRITY_ALLOW_UNSIGNED=1 FHSM_TOKENS_DIR=$$(mktemp -d) OPENSSL_CONF=/dev/null \
@@ -2276,7 +2285,7 @@ install: $(LIB)
 	install -o root -g root -m 0755 $(LIB) $(LIBDIR)/$(LIB)
 	id -u $(SYSUSER) >/dev/null 2>&1 || useradd -r -s /usr/sbin/nologin -d $(STATEDIR) $(SYSUSER)
 	install -d -o $(SYSUSER) -g $(SYSUSER) -m 700 $(STATEDIR)/tokens $(STATEDIR)/audit $(STATEDIR)/kek
-	test -f $(ETCDIR)/freehsm.conf || printf '# freehsm.conf --- runtime configuration.\n#\n# Every key below is read by the module. Nothing else is: the rest of the\n# module is configured at compile time (FHSM_PIN_MAX_FAILED, the PBKDF2\n# iteration count, the throttle curve) or through the environment\n# (FHSM_TOKENS_DIR, FHSM_MODE). Until v1.6.0 this file listed nine keys and\n# no code read any of them -- a file that promises controls nothing enforces.\n\n# Runtime mode: strict | permissive. Overridden by the FHSM_MODE environment\n# variable. `strict` refuses the thirteen mechanisms NIST has not approved;\n# `permissive` runs them. The former spellings `fips` and `legacy` are still\n# accepted and print a note naming the replacement.\n#\n# NOTE its narrow scope. This is one of two axes, and it is the second one:\n# which mechanisms the PKCS#11 API advertises at all is fixed when the module\n# is built (make generate PROFILE=nist-approved-only|all-mechanisms) and\n# cannot be changed here. A mechanism the build left out cannot be turned on\n# by this key; this key only decides whether a compiled-in but unapproved\n# mechanism is allowed to run.\nmode = permissive\n\n# Size of the mlock(2)-ed secure heap holding key material, in KiB.\n# Range 64..65536, rounded UP to a power of two (the arena allocator requires\n# one). Out-of-range or unparseable values fall back to the compiled default.\n# Raise this if the module reports CKR_DEVICE_MEMORY when loading a token with\n# many private keys.\nsecure_heap_kb = 8192\n' > $(ETCDIR)/freehsm.conf
+	test -f $(ETCDIR)/freehsm.conf || printf '# freehsm.conf --- runtime configuration.\n#\n# Every key below is read by the module. Nothing else is: the rest of the\n# module is configured at compile time (FHSM_PIN_MAX_FAILED, the PBKDF2\n# iteration count, the throttle curve) or through the environment\n# (FHSM_TOKENS_DIR, FHSM_MODE). Until v1.6.0 this file listed nine keys and\n# no code read any of them -- a file that promises controls nothing enforces.\n\n# Runtime mode: strict | permissive. Overridden by the FHSM_MODE environment\n# variable. `strict` refuses the mechanisms NIST has not approved, as a\n# nist-approved-only build does; `permissive` runs them. The former spellings `fips` and `legacy` are still\n# accepted and print a note naming the replacement.\n#\n# NOTE its narrow scope. This is one of two axes, and it is the second one:\n# which mechanisms the PKCS#11 API advertises at all is fixed when the module\n# is built (make generate PROFILE=nist-approved-only|all-mechanisms) and\n# cannot be changed here. A mechanism the build left out cannot be turned on\n# by this key; this key only decides whether a compiled-in but unapproved\n# mechanism is allowed to run.\nmode = permissive\n\n# Size of the mlock(2)-ed secure heap holding key material, in KiB.\n# Range 64..65536, rounded UP to a power of two (the arena allocator requires\n# one). Out-of-range or unparseable values fall back to the compiled default.\n# Raise this if the module reports CKR_DEVICE_MEMORY when loading a token with\n# many private keys.\nsecure_heap_kb = 8192\n' > $(ETCDIR)/freehsm.conf
 	chmod 0644 $(ETCDIR)/freehsm.conf
 	-setcap 'cap_ipc_lock=+ep' $(LIBDIR)/$(LIB)
 	install -d -o root -g root -m 755 $(PREFIX)/share/kat

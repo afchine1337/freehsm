@@ -101,8 +101,9 @@ Two settings decide what a deployment offers:
   mechanisms only, and a call naming any other answers
   `CKR_MECHANISM_INVALID`; `PROFILE=all-mechanisms` compiles all of them;
 - the **runtime mode** (`FHSM_MODE=strict` or `permissive`): it tightens how a
-  compiled mechanism is used (key sizes, private keys) and refuses most
-  non-approved ones when called, not yet all (`docs/AGD_OPE.md` §7bis).
+  compiled mechanism is used (key sizes, private keys) and, like the
+  `nist-approved-only` build, neither lists nor runs the non-approved ones
+  (`docs/AGD_OPE.md` §7bis).
 
 The families covered include AES (GCM, CCM, CBC, CTR, XTS, key wrap, CMAC,
 GMAC), SHA-2, SHA-3 and SHAKE, HMAC, RSA (PSS, OAEP, PKCS #1 v1.5), ECDSA and

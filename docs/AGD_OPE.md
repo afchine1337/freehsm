@@ -87,7 +87,7 @@ Pick mechanisms from the **approved set** listed in `docs/MECHANISMS.md` and `do
 | Password-based KEK derivation         | `CKM_PKCS5_PBKD2` with ≥ 200 000 iter  |
 | Key derivation in a protocol          | `CKM_HKDF_DERIVE` (SHA-256+)           |
 
-A module built with `PROFILE=nist-approved-only` does not offer the non-approved mechanisms at all (e.g. `CKM_MD5`, `CKM_DES3_CBC`, `CKM_RSA_PKCS`): they are absent from `C_GetMechanismList`, and every call that names one returns `CKR_MECHANISM_INVALID (0x70)`. Earlier revisions of this guide said `FHSM_RV_FIPS_NOT_APPROVED (0x80000003)`; no PKCS#11 call returns that code for a mechanism. The runtime mode (§7bis) does not change which mechanisms are listed.
+A module built with `PROFILE=nist-approved-only` does not offer the non-approved mechanisms at all (e.g. `CKM_MD5`, `CKM_DES3_CBC`, `CKM_RSA_PKCS`): they are absent from `C_GetMechanismList`, and every call that names one returns `CKR_MECHANISM_INVALID (0x70)`. Earlier revisions of this guide said `FHSM_RV_FIPS_NOT_APPROVED (0x80000003)`; no PKCS#11 call returns that code for a mechanism. Strict mode (§7bis) does the same in an `all-mechanisms` build.
 
 ### 3.1 Approved is not the same as safe for your use case
 
@@ -481,7 +481,7 @@ Two settings decide what the module does, and they are not the same thing:
 | `permissive` (default) | nothing, or `FHSM_MODE=permissive` | The profile's rules alone. |
 | `strict` | `FHSM_MODE=strict` or `mode = strict` in the conf | Tightens what an `all-mechanisms` build accepts: approved minimum key sizes (RSA and DH 2048 bits), private keys always private and sensitive, a private key's value never read in clear. A `nist-approved-only` build applies the key-size minimums whatever the mode; the private-key rules follow the mode alone, so set `strict` there too. |
 
-Strict mode also refuses most non-approved mechanisms of an `all-mechanisms` build when they are called (`CKR_MECHANISM_INVALID`), though `C_GetMechanismList` still lists them, and not all of them yet: the MD5, SHA-1, RIPEMD-160 and BLAKE2b digests still run. Only the `nist-approved-only` profile removes them all. Earlier revisions of this guide said strict mode refused every non-approved mechanism. The former spellings `fips` (= `strict`) and `legacy` / `default` (= `permissive`) are still accepted, with a warning naming the replacement.
+Strict mode also refuses the mechanisms NIST has not approved, as the `nist-approved-only` build does: `C_GetMechanismList` does not list them and a call naming one answers `CKR_MECHANISM_INVALID`. Until 2.11.0 strict mode listed them all, and an `all-mechanisms` build in strict mode still ran many of them (SHA-1 and MD5 digests, 3DES, RSA PKCS #1 v1.5 encryption, SHA-1 signatures among others): about twenty checks read the build profile alone. The former spellings `fips` (= `strict`) and `legacy` / `default` (= `permissive`) are still accepted, with a warning naming the replacement.
 
 For FIPS 140-3 evaluation runs the operator MUST use a `PROFILE=nist-approved-only` build **and** set `FHSM_MODE=strict` (or `mode = strict` in the conf) before any `C_Initialize` (AGD_PRE, the checklist's item 6).
 

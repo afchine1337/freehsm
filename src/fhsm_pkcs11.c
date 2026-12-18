@@ -1648,6 +1648,17 @@ const fhsm_mech_entry_t *fhsm_mechanism_lookup(uint32_t ckm);
  * this TU cannot include due to CKM_* macro collisions). Mirrored here
  * as an extern const emitted by the generator into the dispatch TU. */
 extern const int fhsm_build_fips_strict;
+/* 1 where a mechanism NIST has not approved is refused: in the
+ * nist-approved-only build, where it is not compiled in, and in strict mode
+ * in any build. Until 2.11.0 about twenty of these checks read the build
+ * flag alone, so strict mode in an all-mechanisms build still ran SHA-1 and
+ * MD5 digests, 3DES, RSA PKCS #1 v1.5 encryption and key transport, raw
+ * RSA, SHA-1 signatures, the composite signature, X25519 and X448 and the
+ * curves outside SP 800-186 -- while freehsm.conf said strict refused them.
+ * Checks that already read both keep their own spelling. */
+static int fhsm_na_refused(void) {
+    return fhsm_build_fips_strict || fhsm_mode_is_fips();
+}
 fhsm_rv_t dispatch_reject_fips(unsigned long, unsigned long,
                                 const void *, size_t, fhsm_slice_t,
                                 uint8_t *, size_t *);
@@ -2292,6 +2303,12 @@ static uint8_t blk_family_of(CK_ULONG m, CK_ULONG *aes_eq);
  * a mechanism whose algorithm no loaded provider can serve is not offered. */
 static int fhsm_mech_advertised(const fhsm_mech_entry_t *e) {
     if (e == NULL || e->handler == dispatch_reject_fips) return 0;
+    /* Strict mode offers what the nist-approved-only build offers: a
+     * mechanism NIST has not approved is neither listed nor accepted where
+     * a call asks this function (domain parameters, the recover pair). The
+     * explicit checks elsewhere read fhsm_na_refused(). Until 2.11.0 strict
+     * mode listed them all. */
+    if (!e->fips_approved && fhsm_mode_is_fips()) return 0;
     if (e->family && strcmp(e->family, "ECM") == 0 && !fhsm_ecm_available())
         return 0;
     if (!fhsm_provider_mech_available((CK_ULONG)e->ckm_value)) return 0;
@@ -4327,7 +4344,7 @@ CK_RV C_DigestInit(CK_SESSION_HANDLE hSession, CK_MECHANISM *pMechanism) {
     { int non_approved = 0;
       if (!digest_mech_to_hash(pMechanism->mechanism, &op->hash, &non_approved))
           return FHSM_RV_MECHANISM_INVALID;
-      if ((non_approved & FHSM_HASH_NA_DIGEST) && fhsm_build_fips_strict)
+      if ((non_approved & FHSM_HASH_NA_DIGEST) && fhsm_na_refused())
           return FHSM_RV_MECHANISM_INVALID;
       /* Refused here, as it is left out of the mechanism list, when no
        * loaded provider can compute it -- not accepted and then failed in
@@ -4817,7 +4834,7 @@ CK_RV C_GenerateKey(CK_SESSION_HANDLE hSession, CK_MECHANISM *pMechanism,
         key_len = (uint32_t)req;
     } else if (pMechanism->mechanism == 0x00000131UL
                || pMechanism->mechanism == 0x00000130UL /* CKM_DES2_KEY_GEN */) {
-        if (fhsm_build_fips_strict) return FHSM_RV_MECHANISM_INVALID;
+        if (fhsm_na_refused()) return FHSM_RV_MECHANISM_INVALID;
         /* CKM_DES2_KEY_GEN (2.8.0): a CKK_DES2 key, 16 bytes, by the same
          * rule as below. */
         const uint32_t dl = pMechanism->mechanism == 0x00000130UL ? 16u : 24u;
@@ -7059,6 +7076,11 @@ static CK_RV kbkdf_derive(fhsm_token_t *t, CK_SESSION_HANDLE hSession,
         fhsm_hash_t hh;
         if (prf > 0xFFFFFFFFUL || !fhsm_hmac_hash_of((uint32_t)prf, &hh, &h))
             return FHSM_RV_MECHANISM_PARAM_INVALID;
+        /* HMAC with RIPEMD-160 or BLAKE2b is not approved: refused as a PRF
+         * where those HMACs are refused, as ike_derive does. */
+        if (fhsm_na_refused() && (hh == FHSM_HASH_RIPEMD160
+                || (hh >= FHSM_HASH_BLAKE2B_160 && hh <= FHSM_HASH_BLAKE2B_512)))
+            return FHSM_RV_MECHANISM_PARAM_INVALID;
         mac_name = "HMAC"; sub_param = "digest"; sub_name = hmac_digest_name(hh);
     }
 
@@ -8292,7 +8314,7 @@ CK_RV C_DeriveKey(CK_SESSION_HANDLE hSession, CK_MECHANISM *pMechanism,
         /* The PRF is HMAC, so the question is whether HMAC with this hash is
          * approved -- not whether the bare digest is. SHA-1 passes here and
          * is refused by C_DigestInit above; MD5 is refused by both. */
-        if ((hh_non_approved & FHSM_HASH_NA_HMAC) && fhsm_build_fips_strict)
+        if ((hh_non_approved & FHSM_HASH_NA_HMAC) && fhsm_na_refused())
             return FHSM_RV_MECHANISM_PARAM_INVALID;
 
         /* The input keying material is the base key. */
@@ -9021,7 +9043,7 @@ CK_RV C_DeriveKey(CK_SESSION_HANDLE hSession, CK_MECHANISM *pMechanism,
     /* Same reason as CKM_EC_MONTGOMERY_KEY_PAIR_GEN: the FIPS provider has no
      * X25519 or X448 to fetch. A Montgomery key cannot exist in a strict
      * build, but a caller could still present one imported from elsewhere. */
-    if (base_is_ecm && (fhsm_build_fips_strict || !fhsm_ecm_available()))
+    if (base_is_ecm && (fhsm_na_refused() || !fhsm_ecm_available()))
         return FHSM_RV_MECHANISM_INVALID;
     if (!base_is_ecm && kt != (uint32_t)CKK_EC)
         return FHSM_RV_KEY_TYPE_INCONSISTENT;
@@ -9920,7 +9942,7 @@ static CK_RV wrap_key_value(CK_SESSION_HANDLE hSession, CK_MECHANISM *pMechanism
      * fhsm_rsa_v15_wrap for why these do not share the OAEP helpers. */
     if (pMechanism->mechanism == CKM_RSA_PKCS
         || pMechanism->mechanism == CKM_RSA_X_509) {
-        if (fhsm_build_fips_strict) return FHSM_RV_MECHANISM_INVALID;
+        if (fhsm_na_refused()) return FHSM_RV_MECHANISM_INVALID;
         if (wcl != CKO_PUBLIC_KEY || wkt != CKK_RSA)
             return 0x00000115UL;   /* CKR_WRAPPING_KEY_TYPE_INCONSISTENT */
         int raw = (pMechanism->mechanism == CKM_RSA_X_509);
@@ -10100,7 +10122,7 @@ static CK_RV unwrap_plain_cap(CK_MECHANISM *m, uint32_t ucl, uint32_t ukt,
                || mech == CKM_RSA_PKCS || mech == CKM_RSA_X_509) {
         /* PKCS#1 v1.5 / raw RSA key transport is non-FIPS: all-mechanisms
          * only. OAEP is the approved one. */
-        if (mech != CKM_RSA_PKCS_OAEP && fhsm_build_fips_strict)
+        if (mech != CKM_RSA_PKCS_OAEP && fhsm_na_refused())
             return FHSM_RV_MECHANISM_INVALID;
         if (ucl != CKO_PRIVATE_KEY || ukt != CKK_RSA)
             return 0x000000F2UL;   /* CKR_UNWRAPPING_KEY_TYPE_INCONSISTENT */
@@ -11450,7 +11472,7 @@ static const char *match_curve_ex(const uint8_t *der, size_t len,
 static const char *match_curve(const uint8_t *der, size_t len) {
     int na = 0;
     const char *name = match_curve_ex(der, len, &na);
-    if (name && na && fhsm_build_fips_strict) return NULL;
+    if (name && na && fhsm_na_refused()) return NULL;
     return name;
 }
 
@@ -11752,7 +11774,7 @@ CK_RV C_GenerateKeyPair(CK_SESSION_HANDLE hSession, CK_MECHANISM *pMechanism,
      * lives, so the gate is not hoisted into one shared helper that a
      * fourth path could later bypass. */
     if (pMechanism->mechanism == CKM_COMPOSITE_MLDSA65_ED25519) {
-        if (fhsm_build_fips_strict) return FHSM_RV_MECHANISM_INVALID;
+        if (fhsm_na_refused()) return FHSM_RV_MECHANISM_INVALID;
         uint8_t pv[FHSM_COMPOSITE_PRIV_MAX], pb[FHSM_COMPOSITE_PUB_MAX];
         size_t pvl = sizeof pv, pbl = sizeof pb;
         fhsm_rv_t crv = fhsm_composite_keygen(
@@ -11885,7 +11907,7 @@ CK_RV C_GenerateKeyPair(CK_SESSION_HANDLE hSession, CK_MECHANISM *pMechanism,
          * project has spent a week removing, and it was introduced here two
          * commits ago: tests/test_advertised_operational does not probe key
          * generation, so its ratchet could not catch it. */
-        if (fhsm_build_fips_strict) return FHSM_RV_MECHANISM_INVALID;
+        if (fhsm_na_refused()) return FHSM_RV_MECHANISM_INVALID;
         /* Not advertised when no loaded provider can make these keys (see
          * fhsm_ecm_available), and refused the same way rather than attempted
          * and failed with CKR_FUNCTION_FAILED. */
@@ -14707,7 +14729,7 @@ static fhsm_rv_t fhsm_rsa_oaep_unwrap(const uint8_t *priv_der, size_t priv_len,
 
 /* ---------------------------------------------------------------------------
  * RSA key transport under CKM_RSA_PKCS (PKCS#1 v1.5) and CKM_RSA_X_509 (raw).
- * Interop profile only -- the callers gate on fhsm_build_fips_strict.
+ * Interop profile only -- the callers gate on fhsm_na_refused().
  *
  * SECURITY NOTE, and it is the reason these are separate from the OAEP pair
  * rather than a padding argument bolted onto them.
@@ -15878,7 +15900,7 @@ static fhsm_rv_t op_init(fhsm_op_t *op, CK_SESSION_HANDLE hSession,
  * with C_SignInit, where e.g. CKM_RSA_PKCS is an approved signature
  * mechanism). #125. */
 static int fhsm_nonfips_enc_rejected(CK_ULONG mech) {
-    if (!fhsm_build_fips_strict) return 0;
+    if (!fhsm_na_refused()) return 0;
     switch (mech) {
         /* AES-ECB is FIPS-approved (NIST SP 800-38A) and now allowed in
          * nist-approved-only ; only genuinely non-approved encryption mechanisms
@@ -16570,7 +16592,7 @@ CK_RV C_Encrypt(CK_SESSION_HANDLE hSession, unsigned char *pData,
 
     /* --- RSA PKCS#1 v1.5 / X.509 raw encryption (non-FIPS ; interop) --- */
     if (op->mechanism == CKM_RSA_PKCS || op->mechanism == CKM_RSA_X_509) {
-        if (fhsm_build_fips_strict) { op->active = 0; return FHSM_RV_MECHANISM_INVALID; }
+        if (fhsm_na_refused()) { op->active = 0; return FHSM_RV_MECHANISM_INVALID; }
         if (cl != CKO_PUBLIC_KEY || kt != CKK_RSA) { op->active = 0; return FHSM_RV_KEY_TYPE_INCONSISTENT; }
         int pad = (op->mechanism == CKM_RSA_PKCS) ? RSA_PKCS1_PADDING : RSA_NO_PADDING;
         const uint8_t *pp = kv;
@@ -16779,7 +16801,7 @@ CK_RV C_Encrypt(CK_SESSION_HANDLE hSession, unsigned char *pData,
 
     /* --- 3DES ECB, CBC and CBC-PAD (non-FIPS ; all-mechanisms only) --- */
     if (des3_mode(op->mechanism)) {
-        if (fhsm_build_fips_strict) { op->active = 0; return FHSM_RV_MECHANISM_INVALID; }
+        if (fhsm_na_refused()) { op->active = 0; return FHSM_RV_MECHANISM_INVALID; }
         if (!is_des3_key_type(kt)) { op->active = 0; return FHSM_RV_KEY_TYPE_INCONSISTENT; }
         /* Unreachable since op_init refuses a missing IV with
          * CKR_MECHANISM_PARAM_INVALID. Kept as a second line, not as the check. */
@@ -17066,7 +17088,7 @@ CK_RV C_Decrypt(CK_SESSION_HANDLE hSession, unsigned char *pEnc, CK_ULONG ulEncL
 
     /* --- RSA PKCS#1 v1.5 / X.509 raw decryption (non-FIPS ; interop) --- */
     if (op->mechanism == CKM_RSA_PKCS || op->mechanism == CKM_RSA_X_509) {
-        if (fhsm_build_fips_strict) { op->active = 0; return FHSM_RV_MECHANISM_INVALID; }
+        if (fhsm_na_refused()) { op->active = 0; return FHSM_RV_MECHANISM_INVALID; }
         if (cl != CKO_PRIVATE_KEY || kt != CKK_RSA) { op->active = 0; return FHSM_RV_KEY_TYPE_INCONSISTENT; }
         int pad = (op->mechanism == CKM_RSA_PKCS) ? RSA_PKCS1_PADDING : RSA_NO_PADDING;
         const uint8_t *pp = kv;
@@ -17328,7 +17350,7 @@ CK_RV C_Decrypt(CK_SESSION_HANDLE hSession, unsigned char *pEnc, CK_ULONG ulEncL
 
     /* --- 3DES ECB, CBC and CBC-PAD (non-FIPS ; all-mechanisms only) --- */
     if (des3_mode(op->mechanism)) {
-        if (fhsm_build_fips_strict) { op->active = 0; return FHSM_RV_MECHANISM_INVALID; }
+        if (fhsm_na_refused()) { op->active = 0; return FHSM_RV_MECHANISM_INVALID; }
         if (!is_des3_key_type(kt)) { op->active = 0; return FHSM_RV_KEY_TYPE_INCONSISTENT; }
         if (op->mechanism != 0x00000132UL && !op->have_iv) {
             op->active = 0; return FHSM_RV_ARGUMENTS_BAD;
@@ -17708,7 +17730,7 @@ CK_RV C_SignInit(CK_SESSION_HANDLE hSession, CK_MECHANISM *pMechanism,
         case CKM_SHA1_RSA_PKCS: /* non-FIPS : all-mechanisms only */
         case CKM_SHA1_RSA_PKCS_PSS: /* non-FIPS : all-mechanisms only */
         case CKM_ECDSA_SHA1:        /* non-FIPS : all-mechanisms only */
-            if (fhsm_build_fips_strict) return FHSM_RV_MECHANISM_INVALID;
+            if (fhsm_na_refused()) return FHSM_RV_MECHANISM_INVALID;
             break;
         case CKM_AES_MAC:           /* CBC-MAC, not approved: refused in */
         case CKM_AES_MAC_GENERAL:   /* the nist build and in strict mode */
@@ -17734,7 +17756,7 @@ CK_RV C_SignInit(CK_SESSION_HANDLE hSession, CK_MECHANISM *pMechanism,
             break;
         case CKM_RSA_X_509:     /* raw RSA, no padding : all-mechanisms only */
         case CKM_COMPOSITE_MLDSA65_ED25519: /* Composite ML-DSA (#112) : all-mechanisms only */
-            if (fhsm_build_fips_strict) return FHSM_RV_MECHANISM_INVALID;
+            if (fhsm_na_refused()) return FHSM_RV_MECHANISM_INVALID;
             break;
         default:
             return FHSM_RV_MECHANISM_INVALID;
@@ -18752,7 +18774,7 @@ CK_RV C_VerifyInit(CK_SESSION_HANDLE hSession, CK_MECHANISM *pMechanism,
         case CKM_SHA1_RSA_PKCS: /* non-FIPS : all-mechanisms only */
         case CKM_SHA1_RSA_PKCS_PSS: /* non-FIPS : all-mechanisms only */
         case CKM_ECDSA_SHA1:        /* non-FIPS : all-mechanisms only */
-            if (fhsm_build_fips_strict) return FHSM_RV_MECHANISM_INVALID;
+            if (fhsm_na_refused()) return FHSM_RV_MECHANISM_INVALID;
             break;
         case CKM_AES_MAC:           /* CBC-MAC, not approved: refused in */
         case CKM_AES_MAC_GENERAL:   /* the nist build and in strict mode */
@@ -18778,7 +18800,7 @@ CK_RV C_VerifyInit(CK_SESSION_HANDLE hSession, CK_MECHANISM *pMechanism,
             break;
         case CKM_RSA_X_509:     /* raw RSA, no padding : all-mechanisms only */
         case CKM_COMPOSITE_MLDSA65_ED25519: /* Composite ML-DSA (#112) : all-mechanisms only */
-            if (fhsm_build_fips_strict) return FHSM_RV_MECHANISM_INVALID;
+            if (fhsm_na_refused()) return FHSM_RV_MECHANISM_INVALID;
             break;
         default: return FHSM_RV_MECHANISM_INVALID;
     }

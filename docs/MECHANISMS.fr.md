@@ -13,7 +13,7 @@ Ce wrapper français fournit le contexte général et les conventions de lecture
 ## Deux axes : profil de construction et mode d'exécution
 
 - Le **profil de construction** décide quels mécanismes existent. Avec `PROFILE=nist-approved-only`, le générateur remplace le handler de chaque mécanisme non approuvé par `dispatch_reject_fips` : le mécanisme n'est pas annoncé par `C_GetMechanismList`, et tout appel qui le nomme répond `CKR_MECHANISM_INVALID`. Avec `PROFILE=all-mechanisms`, tous sont offerts. `make show-profile` nomme le profil.
-- Le **mode d'exécution** (`FHSM_MODE=strict` ou `permissive`, ou `mode =` dans `/etc/freehsm/freehsm.conf`) resserre l'usage d'un mécanisme existant (tailles de clé minimales, clés privées privées et sensibles) et refuse à l'appel la plupart des non approuvés, pas encore tous ; seul le profil `nist-approved-only` les retire tous. Les anciennes graphies `fips` et `legacy` sont encore acceptées, avec un avertissement. Voir `AGD_OPE.fr.md` §7bis.
+- Le **mode d'exécution** (`FHSM_MODE=strict` ou `permissive`, ou `mode =` dans `/etc/freehsm/freehsm.conf`) resserre l'usage d'un mécanisme existant (tailles de clé minimales, clés privées privées et sensibles) et, comme la construction `nist-approved-only`, ne liste ni n'exécute les non approuvés (depuis la 2.11.0). Les anciennes graphies `fips` et `legacy` sont encore acceptées, avec un avertissement. Voir `AGD_OPE.fr.md` §7bis.
 
 Les versions précédentes de ce fichier décrivaient un mode `fips` qui renvoyait `FHSM_RV_FIPS_NOT_APPROVED` et un mode `legacy` où DES, 3DES et RC4 répondaient `CKR_MECHANISM_INVALID` ; ce n'est plus ce que fait le module.
 
