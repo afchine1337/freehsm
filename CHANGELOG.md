@@ -228,6 +228,17 @@ project adheres to [Semantic Versioning](https://semver.org/).
   made durable, nothing is handed over and the call fails with
   `CKR_FUNCTION_FAILED`. `docs/AUDIT_DURABILITY.md`,
   `tests/test_audit_coverage.c`.
+* **Key generation and the digest of a key wrote no audit line of their
+  own.** `generate_key` and `generate_keypair` were in the event list and
+  nothing wrote them: a key made by `C_GenerateKey` or `C_GenerateKeyPair`
+  left only the store's `object_create` line, with no session and no role,
+  the same line as an imported key. A digest that took a key
+  (`C_DigestKey`), a value computed from key material, wrote none at all.
+  Each now writes its event, `digest` with `"input":"key"` at
+  `C_DigestFinal`, under the same rule: a key whose generation cannot be
+  recorded is destroyed, both halves of a pair, and a digest is not handed
+  over. A digest of data alone writes no line, as before.
+  `tests/test_audit_coverage.c`.
 * **The audit log never recorded the module entering its error state.**
   The `state_transition` line that says why is written once the state is
   set, and its chain HMAC was refused in that state, so the line was

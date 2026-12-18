@@ -299,7 +299,9 @@ Two consequences to plan for:
 > `CKR_FUNCTION_FAILED` and hands nothing over (no signature, plaintext, key
 > value, or `CKR_OK` for a verification), and the module enters `ERROR`. Every
 > call that hands a result over writes a line, multi-part operations and MAC
-> verifications included; a key value read in clear writes `key_value_read`.
+> verifications included; a key value read in clear writes `key_value_read`,
+> a generated key `generate_key` or `generate_keypair`, and the digest of a
+> key (`C_DigestKey`) `digest`.
 >
 > Three limits remain, and an operator should know them before relying on this:
 >

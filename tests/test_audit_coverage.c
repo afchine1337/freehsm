@@ -14,6 +14,12 @@
  *     be tried without a line;
  *   - C_SignRecover and C_VerifyRecover;
  *   - C_GetAttributeValue handing over a key's value in clear.
+ * A second review (2.11.0) found the rest:
+ *   - C_GenerateKey and C_GenerateKeyPair: events generate_key and
+ *     generate_keypair were in the list and nothing wrote them, a generated
+ *     key left only the store's object_create line;
+ *   - C_DigestFinal after C_DigestKey, which hands over a value computed
+ *     from a key.
  *
  * Part 1 counts the lines each call adds to this process's log: one per
  * operation, however many parts it took. Part 2 fails the barrier of the
@@ -22,7 +28,7 @@
  * because a failed barrier latches the error state.
  *
  * Without the fix, every count in part 1 but the single-part controls is 0,
- * and every case in part 2 hands its result over.
+ * and every case in part 2 hands its result over (or keeps its key).
  * ========================================================================= */
 #include <stdio.h>
 #include <stdlib.h>
@@ -69,6 +75,11 @@ extern CK_RV C_SignRecover(CK_SESSION_HANDLE, CK_BYTE *, CK_ULONG, CK_BYTE *, CK
 extern CK_RV C_VerifyRecoverInit(CK_SESSION_HANDLE, CK_MECHANISM *, CK_OBJECT_HANDLE);
 extern CK_RV C_VerifyRecover(CK_SESSION_HANDLE, CK_BYTE *, CK_ULONG, CK_BYTE *, CK_ULONG *);
 extern CK_RV C_GetAttributeValue(CK_SESSION_HANDLE, CK_OBJECT_HANDLE, CK_ATTRIBUTE *, CK_ULONG);
+extern CK_RV C_DigestInit(CK_SESSION_HANDLE, CK_MECHANISM *);
+extern CK_RV C_Digest(CK_SESSION_HANDLE, CK_BYTE *, CK_ULONG, CK_BYTE *, CK_ULONG *);
+extern CK_RV C_DigestUpdate(CK_SESSION_HANDLE, CK_BYTE *, CK_ULONG);
+extern CK_RV C_DigestKey(CK_SESSION_HANDLE, CK_OBJECT_HANDLE);
+extern CK_RV C_DigestFinal(CK_SESSION_HANDLE, CK_BYTE *, CK_ULONG *);
 
 /* From fhsm_audit.c; the first only under -DFHSM_AUDIT_TEST_HOOKS. */
 extern void   fhsm_audit_test_fail_next_sync(void);
@@ -95,13 +106,16 @@ extern size_t fhsm_audit_current_path(char *out, size_t cap);
 #define CKA_PUBLIC_EXPONENT    0x122UL
 #define CKA_VALUE_LEN          0x161UL
 #define CKA_EXTRACTABLE        0x162UL
+#define CKA_EC_PARAMS          0x180UL
 #define CKO_SECRET_KEY         0x4UL
 #define CKK_AES                0x1fUL
 #define CKK_GENERIC_SECRET     0x10UL
 #define CKM_RSA_PKCS_KEY_PAIR_GEN 0x0UL
 #define CKM_RSA_PKCS           0x1UL
 #define CKM_GENERIC_SECRET_KEY_GEN 0x350UL
+#define CKM_SHA256             0x250UL
 #define CKM_SHA256_HMAC        0x251UL
+#define CKM_EC_KEY_PAIR_GEN    0x1040UL
 #define CKM_AES_KEY_GEN        0x1080UL
 #define CKM_AES_CBC_PAD        0x1085UL
 
@@ -184,6 +198,16 @@ static CK_OBJECT_HANDLE hmac_key(CK_SESSION_HANDLE s) {
     return h;
 }
 
+static CK_BYTE g_p256[] = { 0x06, 0x08, 0x2a, 0x86, 0x48, 0xce, 0x3d, 0x03, 0x01, 0x07 };
+
+static CK_RV ec_pair(CK_SESSION_HANDLE s, CK_OBJECT_HANDLE *pub, CK_OBJECT_HANDLE *priv) {
+    CK_ATTRIBUTE pt[] = { { CKA_EC_PARAMS, g_p256, sizeof g_p256 },
+                          { CKA_VERIFY, &g_true, 1 } };
+    CK_ATTRIBUTE vt[] = { { CKA_SIGN, &g_true, 1 } };
+    CK_MECHANISM m = { CKM_EC_KEY_PAIR_GEN, NULL, 0 };
+    return C_GenerateKeyPair(s, &m, pt, 2, vt, 1, pub, priv);
+}
+
 /* Multi-part encryption of g_msg into ct; returns its length. */
 static CK_ULONG enc_parts(CK_SESSION_HANDLE s, CK_OBJECT_HANDLE k, CK_BYTE *ct) {
     CK_MECHANISM m = { CKM_AES_CBC_PAD, g_iv, sizeof g_iv };
@@ -199,7 +223,31 @@ static CK_ULONG enc_parts(CK_SESSION_HANDLE s, CK_OBJECT_HANDLE k, CK_BYTE *ct) 
 
 static void part1(const char *base) {
     CK_SESSION_HANDLE s = open_user(base, "counts");
+    int g0 = count("generate_key");
     CK_OBJECT_HANDLE ak = aes_key(s), hk = hmac_key(s);
+    ck("two C_GenerateKey calls write two generate_key lines",
+       count("generate_key") == g0 + 2);
+    int p0 = count("generate_keypair");
+    CK_OBJECT_HANDLE epub = 0, epriv = 0;
+    ck("C_GenerateKeyPair (P-256) writes a generate_keypair line",
+       ec_pair(s, &epub, &epriv) == CKR_OK && epub && epriv
+       && count("generate_keypair") == p0 + 1);
+    {
+        CK_MECHANISM sha = { CKM_SHA256, NULL, 0 };
+        CK_BYTE dg[32]; CK_ULONG dl = sizeof dg;
+        int h0 = count("digest");
+        int ok1 = C_DigestInit(s, &sha) == CKR_OK
+               && C_Digest(s, g_msg, sizeof g_msg, dg, &dl) == CKR_OK;
+        ck("a digest of data alone writes no digest line",
+           ok1 && count("digest") == h0);
+        dl = sizeof dg;
+        int ok2 = C_DigestInit(s, &sha) == CKR_OK
+               && C_DigestUpdate(s, g_msg, 10) == CKR_OK
+               && C_DigestKey(s, ak) == CKR_OK
+               && C_DigestFinal(s, dg, &dl) == CKR_OK && dl == 32;
+        ck("C_DigestKey then C_DigestFinal works", ok2);
+        ck("  and writes one digest line", count("digest") == h0 + 1);
+    }
     CK_MECHANISM cbc  = { CKM_AES_CBC_PAD, g_iv, sizeof g_iv };
     CK_MECHANISM hmac = { CKM_SHA256_HMAC, NULL, 0 };
     CK_BYTE ct[128], pt[128], mac[64];
@@ -376,6 +424,44 @@ static void fail_key_read(const char *base) {
        && all_zero(kv, sizeof kv));
 }
 
+static void fail_generate_key(const char *base) {
+    CK_SESSION_HANDLE s = open_user(base, "fail-keygen");
+    CK_ULONG cls = CKO_SECRET_KEY, kt = CKK_AES, len = 32;
+    CK_ATTRIBUTE t[] = {
+        { CKA_CLASS, &cls, sizeof cls }, { CKA_KEY_TYPE, &kt, sizeof kt },
+        { CKA_VALUE_LEN, &len, sizeof len }, { CKA_ENCRYPT, &g_true, 1 },
+    };
+    CK_MECHANISM m = { CKM_AES_KEY_GEN, NULL, 0 };
+    CK_OBJECT_HANDLE h = 0;
+    fhsm_audit_test_fail_next_sync();
+    CK_RV rv = C_GenerateKey(s, &m, t, 4, &h);
+    ck("C_GenerateKey fails and returns no key when its line cannot be made durable",
+       rv == CKR_FUNCTION_FAILED && h == 0);
+}
+
+static void fail_generate_keypair(const char *base) {
+    CK_SESSION_HANDLE s = open_user(base, "fail-keypair");
+    CK_OBJECT_HANDLE pub = 0, priv = 0;
+    fhsm_audit_test_fail_next_sync();
+    CK_RV rv = ec_pair(s, &pub, &priv);
+    ck("C_GenerateKeyPair fails and returns neither half when its line cannot be made durable",
+       rv == CKR_FUNCTION_FAILED && pub == 0 && priv == 0);
+}
+
+static void fail_digest_key(const char *base) {
+    CK_SESSION_HANDLE s = open_user(base, "fail-digest-key");
+    CK_OBJECT_HANDLE ak = aes_key(s);
+    CK_MECHANISM sha = { CKM_SHA256, NULL, 0 };
+    CK_BYTE dg[32]; memset(dg, 0, sizeof dg);
+    CK_ULONG dl = sizeof dg;
+    ck("C_DigestInit + C_DigestKey",
+       C_DigestInit(s, &sha) == CKR_OK && C_DigestKey(s, ak) == CKR_OK);
+    fhsm_audit_test_fail_next_sync();
+    CK_RV rv = C_DigestFinal(s, dg, &dl);
+    ck("the digest of a key is withheld when its line cannot be made durable",
+       rv == CKR_FUNCTION_FAILED && dl == 0 && all_zero(dg, sizeof dg));
+}
+
 static int run(void (*fn)(const char *), const char *base, const char *what) {
     printf("[%s]\n", what);
     fflush(stdout);
@@ -398,6 +484,9 @@ int main(void) {
     bad += run(fail_sign_final,     base, "HMAC final, barrier fails")    != 0;
     bad += run(fail_verify,         base, "HMAC verify, barrier fails")   != 0;
     bad += run(fail_key_read,       base, "key value read, barrier fails") != 0;
+    bad += run(fail_generate_key,   base, "key generation, barrier fails") != 0;
+    bad += run(fail_generate_keypair, base, "key pair generation, barrier fails") != 0;
+    bad += run(fail_digest_key,     base, "digest of a key, barrier fails") != 0;
     printf("\n%s : %d case(s) failed\n", bad ? "FAIL" : "PASS", bad);
     return bad ? 1 : 0;
 }

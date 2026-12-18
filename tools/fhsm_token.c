@@ -47,12 +47,13 @@ static void fail(const struct p11_err *e) {
 static void usage(void) {
     fprintf(stderr,
       "fhsm-token --- provision a token\n\n"
-      "  fhsm-token init [--label TEXT] [--slot N] [--module PATH]\n"
+      "  fhsm-token init [--label TEXT] [--slot N] [--module PATH] [--force]\n"
       "  fhsm-token info [--slot N] [--module PATH]\n\n"
       "  --label TEXT    token label, at most 32 characters (default \"freehsm\")\n"
       "  --slot N        slot to address. Default: the lowest empty slot for\n"
       "                  init, the one initialised token for info.\n"
-      "  --module PATH   PKCS#11 module (default ./libfreehsm.so)\n\n"
+      "  --module PATH   PKCS#11 module (default ./libfreehsm.so)\n"
+      "  --force         init: re-initialise a token that already is one\n\n"
       "  init reads the Security Officer PIN from FHSM_SO_PIN and the user PIN\n"
       "  from FHSM_PIN. Neither can be passed as an argument: arguments are\n"
       "  visible in ps to every user on the machine.\n\n"

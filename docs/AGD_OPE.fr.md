@@ -279,7 +279,9 @@ Deux conséquences à anticiper :
 > clair, ni valeur de clé, ni `CKR_OK` pour une vérification), et le module
 > passe en `ERREUR`. Tout appel qui rend un résultat écrit une ligne, y compris
 > les opérations en plusieurs appels et les vérifications de MAC ; la lecture
-> d'une valeur de clé en clair écrit `key_value_read`.
+> d'une valeur de clé en clair écrit `key_value_read`, une clé générée
+> `generate_key` ou `generate_keypair`, et le condensat d'une clé
+> (`C_DigestKey`) `digest`.
 >
 > Trois limites subsistent, à connaître avant de s'appuyer sur ce contrôle :
 >
