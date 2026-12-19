@@ -136,6 +136,11 @@ project adheres to [Semantic Versioning](https://semver.org/).
   loop's `vec_idx` counter, never read, into a build failure.
   pkcs11-provider's CI built FreeHSM with
   `-Wno-error=unused-but-set-variable` for it. The counter is removed.
+  GCC 16.2 (Debian 16.2.0-9) also stopped on two more: `alg` in
+  `tools/pkiops.h`, 16 bytes, into which `snprintf` could write past the
+  end as far as the compiler could tell (now 32), and a 32-byte test key
+  initialised from a 32-character string, which drops its NUL (marked
+  `nonstring`). Reported and fixed by Sebastian Andrzej Siewior (#68).
 * **`CKR_DEVICE_MEMORY` was returned as `0x131`.** PKCS#11 defines it as
   `0x31`. The module's constant, which it returns to the application
   unchanged, has been `0x131` since 1.5.0, a value PKCS#11 does not
