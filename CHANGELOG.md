@@ -5,6 +5,8 @@ All notable changes to FreeHSM C are documented in this file.
 The format follows [Keep a Changelog](https://keepachangelog.com/), and the
 project adheres to [Semantic Versioning](https://semver.org/).
 
+## [Unreleased]
+
 ## [2.11.0] --- 2026-12-19
 
 *Minor, no advisory. `fhsm-gui` gains an expert mode, which makes the
