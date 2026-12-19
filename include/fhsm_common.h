@@ -163,9 +163,15 @@ extern "C" {
  * and C_VerifyRecover, domain parameter objects and DSA/DH parameter
  * generation. The first C_InitToken takes a 4-byte SO PIN and short data in
  * an *_ENCRYPT_DATA derivation is CKR_DATA_LEN_RANGE: new answers, hence
- * the minor. */
+ * the minor.
+ *
+ * 2.11.0, MINOR: new capabilities, no advisory: the ANSI X9.63 KDFs in
+ * CKM_ECDH1_DERIVE, the RFC 8032 EdDSA variants through CK_EDDSA_PARAMS, the
+ * PIN retry flags in C_GetTokenInfo; fhsm-gui's expert mode; builds against
+ * OpenSSL 4. A KDF, a context or phFlag that was
+ * CKR_MECHANISM_PARAM_INVALID now runs: new answers, hence the minor. */
 #define FHSM_VERSION_MAJOR   2
-#define FHSM_VERSION_MINOR   10
+#define FHSM_VERSION_MINOR   11
 #define FHSM_VERSION_PATCH   0
 /* No -FIPS suffix. It rode into LIB_VER (libfreehsm.so.2.0.0-FIPS), the
  * source tarball prefix and the build seed, asserting in three more places
@@ -173,7 +179,7 @@ extern "C" {
  * binary was built with is readable from CK_TOKEN_INFO and from
  * `fhsm-service --profile`; a version string is the wrong place for it,
  * and it was saying something worse than the profile anyway. */
-#define FHSM_VERSION_STRING  "2.10.0"
+#define FHSM_VERSION_STRING  "2.11.0"
 
 /* SHA-256 of the entire signed binary --- declaration moved to
  * include/fhsm_integrity.h (the canonical location). Including

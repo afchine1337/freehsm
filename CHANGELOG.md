@@ -5,7 +5,26 @@ All notable changes to FreeHSM C are documented in this file.
 The format follows [Keep a Changelog](https://keepachangelog.com/), and the
 project adheres to [Semantic Versioning](https://semver.org/).
 
-## [Unreleased]
+## [2.11.0] --- 2026-12-19
+
+*Minor, no advisory. `fhsm-gui` gains an expert mode, which makes the
+PKCS#11 calls of any module one by one: module and slots, sessions and
+PINs, objects, operations, import and export. The ANSI X9.63 KDFs in
+`CKM_ECDH1_DERIVE`, so CMS with ECDH works on the token; Ed25519ctx,
+Ed25519ph, Ed448 with a context and Ed448ph through `CK_EDDSA_PARAMS`;
+the PIN retry flags in `C_GetTokenInfo`. The module no longer leaves
+OpenSSL errors on the caller's error queue, which broke TLS through
+pkcs11-provider (#49), and builds with GCC 16. pkcs11-provider's CI
+worked around each of these; it no longer needs to. `CKR_DEVICE_MEMORY`
+is returned as PKCS#11's `0x31`, not `0x131` (#52). The module also
+builds and passes its tests against OpenSSL 4, and a process using it
+through pkcs11-provider no longer crashes there on its way out (#55).
+A result no longer leaves the module before its audit line is durable,
+and every call that hands one over writes one, key generation included
+(#59, #62, #66); a module in its error state refuses every operation
+(#60) and logs why it entered it (#63); strict mode refuses what the
+`nist-approved-only` build refuses (#64); `C_GetInfo` says when the audit
+log is off (#67).*
 
 ### Added
 * **`C_GetInfo` says when the audit log is off.** With `FHSM_AUDIT=off`
