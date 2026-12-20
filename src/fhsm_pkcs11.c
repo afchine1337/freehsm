@@ -110,6 +110,13 @@
 #include "fhsm_create_attrs.h"
 #include "fhsm_attr_utils.h"
 
+/* HSS/LMS verification (RFC 8554, SP 800-208): src/fhsm_hss.c. The key type
+ * and the mechanism are written out here, as this file does for the others;
+ * src/fhsm_hss.c, which can include the generated table, checks the value. */
+#include "fhsm_hss.h"
+#define CKK_HSS_KT   0x00000046UL
+#define CKM_HSS_OP   0x00004033UL
+
 /* CK_RV is identical to fhsm_rv_t numerically. */
 typedef unsigned long  CK_RV;
 typedef unsigned long  CK_ULONG;
@@ -2277,6 +2284,11 @@ static int fhsm_provider_mech_available(CK_ULONG m) {
             return fhsm_md_available("RIPEMD160");
         case 0x0000000BUL: case 0x0000000CUL:   /* CKM_RSA_X9_31, CKM_SHA1_RSA_X9_31 */
             return fhsm_rsa_x931_available();
+        case CKM_HSS_OP:
+            /* Strict mode verifies with the provider's LMS only (OpenSSL
+             * 3.6+, enable-lms), never with src/fhsm_hss.c's own code.
+             * Elsewhere that code serves when the provider cannot. */
+            return !fhsm_mode_is_fips() || fhsm_hss_openssl_available();
         default:
             /* The twenty BLAKE2b mechanisms, 0x400C to 0x401F: digest, HMAC,
              * HMAC_GENERAL, KEY_DERIVE and KEY_GEN at four sizes. */
@@ -2338,6 +2350,7 @@ static CK_ULONG fhsm_mech_flags_for_one(const char *op, size_t len) {
     #define FHSM_OP_IS(s) (len == sizeof(s) - 1 && !strncmp(op, s, len))
     if (FHSM_OP_IS("digest"))  return CKF_DIGEST;
     if (FHSM_OP_IS("sign"))    return CKF_SIGN | CKF_VERIFY;
+    if (FHSM_OP_IS("verify"))  return CKF_VERIFY;     /* CKM_HSS: no signing */
     if (FHSM_OP_IS("encrypt")) return CKF_ENCRYPT | CKF_DECRYPT;
     if (FHSM_OP_IS("encap"))   return CKF_ENCAPSULATE | CKF_DECAPSULATE;
     if (FHSM_OP_IS("wrap"))    return CKF_WRAP | CKF_UNWRAP_MECH;
@@ -3590,6 +3603,8 @@ static uint8_t fhsm_usage_possible(uint32_t cko_class, uint32_t kt) {
         case 0x0000004BUL:   /* CKK_SLH_DSA */
         case 0x80004202UL:   /* CKK_COMPOSITE_MLDSA65_ED25519 */
             return priv ? FHSM_USAGE_SIGN : FHSM_USAGE_VERIFY;
+        case 0x00000046UL:   /* CKK_HSS: public keys only, verification only */
+            return priv ? 0 : FHSM_USAGE_VERIFY;
         case 0x00000049UL:   /* CKK_ML_KEM: CKA_ENCAPSULATE / CKA_DECAPSULATE, kept apart */
             return 0;
         default:
@@ -5896,6 +5911,13 @@ CK_RV C_CreateObject(CK_SESSION_HANDLE hSession,
         /* An XTS key is 32 or 64 bytes, and its two halves differ. */
         if (a.cko == CKO_SECRET_KEY && a.ckk == 0x35 /* CKK_AES_XTS */ && a.value_data
             && !xts_key_ok(a.value_data, a.value_len))
+            return FHSM_RV_ATTRIBUTE_VALUE_INVALID;
+        /* An HSS public key is stored as given, so it is read here: L from 1
+         * to 8, known LMS and LM-OTS types of one hash and one length, and
+         * exactly the bytes they call for. A key that will not parse would
+         * otherwise be accepted and fail every verification. */
+        if (a.cko == CKO_PUBLIC_KEY && a.ckk == CKK_HSS_KT
+            && !fhsm_hss_pub_parse(a.value_data, a.value_len, NULL))
             return FHSM_RV_ATTRIBUTE_VALUE_INVALID;
         uint8_t flags = (a.cko == CKO_PRIVATE_KEY)
                         ? private_key_sensitive_flag(pTemplate, ulCount) : 0;
@@ -12885,6 +12907,19 @@ CK_RV C_GetAttributeValue(CK_SESSION_HANDLE hSession, CK_OBJECT_HANDLE hObject,
                     pTemplate[i].ulValueLen = (CK_ULONG)-1; fhsm_type_invalid = 1; continue;
                 }
                 src = &pset_sel; src_len = sizeof(CK_ULONG); break;
+            /* CKA_HSS_LEVELS, CKA_HSS_LMS_TYPE, CKA_HSS_LMOTS_TYPE of an HSS
+             * public key (PKCS#11 v3.2 §6.14): what the key says about
+             * itself, L and the top tree's two types, read from CKA_VALUE. */
+            case 0x00000617UL: case 0x00000618UL: case 0x00000619UL: {
+                fhsm_hss_pub_info_t hi;
+                if (cko_class != CKO_PUBLIC_KEY || ckk_type != CKK_HSS_KT
+                    || !fhsm_hss_pub_parse(value, value_len, &hi)) {
+                    pTemplate[i].ulValueLen = (CK_ULONG)-1; fhsm_type_invalid = 1; continue;
+                }
+                pset_sel = pTemplate[i].type == 0x00000617UL ? hi.levels
+                         : pTemplate[i].type == 0x00000618UL ? hi.lms_type : hi.ots_type;
+                src = &pset_sel; src_len = sizeof(CK_ULONG); break;
+            }
             /* CKA_ENCAPSULATE / CKA_DECAPSULATE (§5.14.7, §5.14.8).
              *
              * Reported only on the class each belongs to, and only for a KEM
@@ -13419,6 +13454,8 @@ static int fhsm_key_material_attr(uint32_t cls, uint32_t kt, CK_ATTRIBUTE_TYPE t
         if (type == 0x180UL /* CKA_EC_PARAMS */) return 1;
         return cls == CKO_PUBLIC_KEY && type == 0x181UL;      /* CKA_EC_POINT */
     }
+    if (kt == 0x46UL /* CKK_HSS */)                             /* HSS_LEVELS, _LMS_TYPE, _LMOTS_TYPE */
+        return type >= 0x617UL && type <= 0x619UL;
     return 0;
 }
 
@@ -16423,6 +16460,7 @@ static CK_RV fhsm_check_key_mech_type(fhsm_token_t *t, CK_OBJECT_HANDLE hKey,
         case 0x003A: case 0x003B: case 0x003C: case 0x003D: /* HASH_SLH_DSA_SHA3_* */
         case 0x003E: case 0x003F:                           /* HASH_SLH_DSA_SHAKE* */
             want = 0x4B; break;                             /* CKK_SLH_DSA */
+        case 0x4033: want = 0x46; break;                    /* HSS -> CKK_HSS */
         case 0x1081: case 0x1082: case 0x1085: case 0x1086: /* AES ECB/CBC/CBC_PAD/CTR */
         case 0x2104: case 0x2106: case 0x2107: case 0x2108: /* AES OFB/CFB8/CFB128/CFB1 */
         case 0x1089:                                        /* AES CTS */
@@ -18832,6 +18870,9 @@ CK_RV C_VerifyInit(CK_SESSION_HANDLE hSession, CK_MECHANISM *pMechanism,
         case 0x3EUL: case 0x3FUL:                           /* CKM_HASH_SLH_DSA_SHAKE* */
         case 0x3E4UL: case 0x3D8UL:                         /* CKM_TLS_MAC, CKM_TLS12_MAC */
             break;
+        case CKM_HSS_OP:        /* verification only; strict mode: the provider's LMS */
+            if (!fhsm_provider_mech_available(CKM_HSS_OP)) return FHSM_RV_MECHANISM_INVALID;
+            break;
         case CKM_SHA1_RSA_PKCS: /* non-FIPS : all-mechanisms only */
         case CKM_SHA1_RSA_PKCS_PSS: /* non-FIPS : all-mechanisms only */
         case CKM_ECDSA_SHA1:        /* non-FIPS : all-mechanisms only */
@@ -19054,10 +19095,25 @@ static fhsm_rv_t verify_asymmetric(CK_SESSION_HANDLE hSession, fhsm_token_t *t,
     const uint8_t *kv = NULL; size_t kvl = 0; uint32_t cl = 0, kt = 0;
     fhsm_rv_t rv = fhsm_token_object_get(t, op->key_handle, &kv, &kvl, &cl, &kt);
     if (rv != FHSM_RV_OK) { op->active = 0; return rv; }
-    (void)kt;
     if (cl != CKO_PUBLIC_KEY) {
         op->active = 0;
         return FHSM_RV_KEY_TYPE_INCONSISTENT;
+    }
+    /* HSS (RFC 8554, SP 800-208). The key is the raw HSS public key, stored
+     * as imported, and the message is the whole message: the parts of a
+     * multipart verification were gathered by C_VerifyUpdate. Strict mode
+     * asks for the provider's LMS, and C_VerifyInit refused the mechanism
+     * there if it is missing; elsewhere the provider's is used when it is
+     * built, src/fhsm_hss.c's own code when not. */
+    if (op->mechanism == CKM_HSS_OP) {
+        op->active = 0;
+        if (kt != CKK_HSS_KT) return FHSM_RV_KEY_TYPE_INCONSISTENT;
+        rv = fhsm_hss_verify(kv, kvl, pData, (size_t)ulDataLen, pSig, (size_t)ulSigLen,
+                             fhsm_mode_is_fips() ? FHSM_HSS_BACKEND_OPENSSL
+                                                 : FHSM_HSS_BACKEND_AUTO);
+        fhsm_rv_t audit_rv = fhsm_audit_event(FHSM_EV_VERIFY, -1, (int)hSession,
+                                          fhsm_session_role(hSession), rv, "alg", "hss", FHSM_AUDIT_END);
+        return (fhsm_rv_t)audit_settle(audit_rv, rv, NULL, NULL);
     }
     /* A context over 255 bytes: Verify returns false (FIPS 204 Algorithms 3
      * and 5, FIPS 205 Algorithms 23 and 25). It was CKR_FUNCTION_FAILED --

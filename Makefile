@@ -190,6 +190,7 @@ LIB_SRC = \
     src/fhsm_integrity.c              \
     src/fhsm_pairwise.c               \
     src/fhsm_composite.c              \
+    src/fhsm_hss.c                    \
     src/fhsm_drbg.c                   \
     src/fhsm_tpm.c                    \
     src/fhsm_token_tpm.c              \
@@ -980,6 +981,17 @@ tests/test_slh_dsa_sets: tests/test_slh_dsa_sets.c $(LIB)
 tests/test_slh_dsa_kat: tests/test_slh_dsa_kat.c $(LIB)
 	$(CC) $(CFLAGS) -o $@ $< -ldl
 
+# HSS/LMS verification (CKM_HSS) through the PKCS#11 surface: RFC 8554's two
+# test cases and the SP 800-208 parameter sets (scripts/gen_hss_vectors.py),
+# altered signatures refused, the key's attributes, what is not offered.
+tests/test_hss_kat: tests/test_hss_kat.c $(LIB)
+	$(CC) $(CFLAGS) -o $@ $< -ldl
+
+# The module's own HSS verifier and OpenSSL's LMS give the same verdicts,
+# where OpenSSL has LMS (3.6+, enable-lms); the own one alone elsewhere.
+tests/test_hss_backends: tests/test_hss_backends.c $(LIB_OBJ)
+	$(CC) $(CFLAGS) -o $@ $< $(LIB_OBJ) $(LDFLAGS)
+
 # A curve the module does not take is CKR_CURVE_NOT_SUPPORTED, an EC_PARAMS
 # that names no curve CKR_ATTRIBUTE_VALUE_INVALID, at import and keygen.
 tests/test_ec_curve_refusal: tests/test_ec_curve_refusal.c $(LIB)
@@ -1632,6 +1644,8 @@ TEST_BINS = \
 	tests/test_hash_ml_dsa \
 	tests/test_slh_dsa_sets \
 	tests/test_slh_dsa_kat \
+	tests/test_hss_kat \
+	tests/test_hss_backends \
 	tests/test_ec_curve_refusal \
 	tests/test_ecdsa_verify_edge \
 	tests/test_copyable_oneway \
@@ -1847,6 +1861,10 @@ tests: $(TEST_BINS) tools/fhsm-token tools/fhsm-csr tools/fhsm-ca tools/fhsm-sig
 		$(TEST_LD) ./tests/test_slh_dsa_sets
 	FHSM_INTEGRITY_ALLOW_UNSIGNED=1 FHSM_TOKENS_DIR=$$(mktemp -d) OPENSSL_CONF=/dev/null \
 		$(TEST_LD) ./tests/test_slh_dsa_kat
+	FHSM_INTEGRITY_ALLOW_UNSIGNED=1 FHSM_TOKENS_DIR=$$(mktemp -d) OPENSSL_CONF=/dev/null \
+		$(TEST_LD) ./tests/test_hss_kat
+	FHSM_INTEGRITY_ALLOW_UNSIGNED=1 FHSM_TOKENS_DIR=$$(mktemp -d) OPENSSL_CONF=/dev/null \
+		$(TEST_LD) ./tests/test_hss_backends
 	FHSM_INTEGRITY_ALLOW_UNSIGNED=1 FHSM_TOKENS_DIR=$$(mktemp -d) OPENSSL_CONF=/dev/null \
 		$(TEST_LD) ./tests/test_ec_curve_refusal
 	FHSM_INTEGRITY_ALLOW_UNSIGNED=1 FHSM_TOKENS_DIR=$$(mktemp -d) OPENSSL_CONF=/dev/null \

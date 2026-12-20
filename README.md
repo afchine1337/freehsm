@@ -92,8 +92,8 @@ The mechanism table is not hand-written: it is generated from a **single
 source of truth** (`scripts/gen_p11_thunks.py`), which lets an evaluator diff
 one file against §4 of the Security Policy. The generated reference,
 [`docs/MECHANISMS.md`](docs/MECHANISMS.md), lists every mechanism with its
-approval status, handler and reference, and its header gives the counts: 261
-mechanisms at the time of writing, 150 of them approved.
+approval status, handler and reference, and its header gives the counts: 262
+mechanisms at the time of writing, 151 of them approved.
 
 Two settings decide what a deployment offers:
 
@@ -108,7 +108,7 @@ Two settings decide what a deployment offers:
 The families covered include AES (GCM, CCM, CBC, CTR, XTS, key wrap, CMAC,
 GMAC), SHA-2, SHA-3 and SHAKE, HMAC, RSA (PSS, OAEP, PKCS #1 v1.5), ECDSA and
 ECDH, EdDSA, X25519 and X448, ML-KEM, ML-DSA and HashML-DSA, SLH-DSA and
-HashSLH-DSA, a composite ML-DSA-65 + Ed25519 signature
+HashSLH-DSA, HSS/LMS verification, a composite ML-DSA-65 + Ed25519 signature
 (`all-mechanisms`), DSA and DH, HKDF, PBKDF2, SP 800-108 KDFs and the TLS and
 IKE derivations. KMAC and the two early hybrid constructions were withdrawn
 in 2026; `docs/AGD_OPE.md` §3 says why.

@@ -424,6 +424,11 @@ jobs:
   # test_conf could not find libcrypto.so.4 because its run line lacked
   # TEST_LD. The default provider only, under the integrity bypass, as in
   # test-default-provider; the FIPS provider of 4.x is not tried here.
+  #
+  # Built with enable-lms (off by default in OpenSSL): this is the job where
+  # OpenSSL has LMS, so tests/test_hss_backends compares the module's own HSS
+  # verifier with OpenSSL's here and nowhere else. The step after the suite
+  # fails if the test reports it could not.
   test-openssl-4:
     runs-on: ubuntu-latest
     needs: lint
@@ -449,7 +454,7 @@ jobs:
         uses: actions/cache@v6
         with:
           path: ${{ env.OSSL_PREFIX }}
-          key: openssl-${{ env.OSSL_VERSION }}-debian13-20261006
+          key: openssl-${{ env.OSSL_VERSION }}-lms-debian13-20261006
 
       - name: Build OpenSSL ${{ env.OSSL_VERSION }}
         if: steps.ossl.outputs.cache-hit != 'true'
@@ -462,7 +467,7 @@ jobs:
           echo "${OSSL_SHA256}  openssl-${OSSL_VERSION}.tar.gz" | sha256sum -c
           tar xzf "openssl-${OSSL_VERSION}.tar.gz"
           cd "openssl-${OSSL_VERSION}"
-          ./Configure --prefix="${OSSL_PREFIX}" --libdir=lib64 shared no-docs
+          ./Configure --prefix="${OSSL_PREFIX}" --libdir=lib64 enable-lms shared no-docs
           make -j"$(nproc)" >/dev/null
           make install_sw >/dev/null
 
@@ -475,6 +480,11 @@ jobs:
           make OPENSSL_PREFIX="${OSSL_PREFIX}" PROFILE=$P generate 2>&1 | tee -a suite.log
           make OPENSSL_PREFIX="${OSSL_PREFIX}" PROFILE=$P 2>&1 | tee -a suite.log
           make OPENSSL_PREFIX="${OSSL_PREFIX}" PROFILE=$P test 2>&1 | tee -a suite.log
+
+      - name: The two HSS verifiers were compared
+        run: |
+          grep -q 'OpenSSL has LMS: both compared' suite.log \
+            || { echo "::error::test_hss_backends did not find OpenSSL's LMS"; exit 1; }
 
       - name: Upload log
         if: always()
