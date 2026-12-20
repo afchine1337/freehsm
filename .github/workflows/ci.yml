@@ -443,6 +443,9 @@ jobs:
       # published .sha256 when it was pinned.
       OSSL_SHA256: cb6a1080edd2f71fd0cf785d57df479fe67998aa166151f407cb50e50db8fc62
       OSSL_PREFIX: /opt/openssl-4
+      # OpenSSL here has LMS, so test_hss_kat's strict-mode run must find
+      # CKM_HSS offered and verified by the provider.
+      FHSM_TEST_HSS_STRICT: 1
     container:
       image: ghcr.io/${{ github.repository_owner }}/freehsm-c-build:debian13-20261006
       options: --user root
@@ -500,6 +503,11 @@ jobs:
   # on 4.x would go unobserved. First run by hand on 2026-12-13: 160 of 160
   # in both profiles. Its own OpenSSL build and cache key (enable-fips), so
   # test-openssl-4 is left as it is. OpenSSL 3.5 stays the release target.
+  #
+  # Built with enable-lms too: the FIPS provider then carries LMS, which is
+  # the configuration where strict mode offers CKM_HSS. test_hss_kat's
+  # strict-mode run checks it does, FHSM_TEST_HSS_STRICT=1 below, and
+  # test_hss_backends compares the module's verifier with the provider's.
   test-openssl-4-fips:
     runs-on: ubuntu-latest
     needs: lint
@@ -516,6 +524,7 @@ jobs:
       # library path from it.
       OPENSSL_PREFIX: /opt/openssl-4-fips
       PROFILE: ${{ matrix.profile }}
+      FHSM_TEST_HSS_STRICT: 1
     container:
       image: ghcr.io/${{ github.repository_owner }}/freehsm-c-build:debian13-20261006
       options: --user root
@@ -527,9 +536,9 @@ jobs:
         uses: actions/cache@v6
         with:
           path: ${{ env.OSSL_PREFIX }}
-          key: openssl-${{ env.OSSL_VERSION }}-fips-debian13-20261006
+          key: openssl-${{ env.OSSL_VERSION }}-fips-lms-debian13-20261006
 
-      - name: Build OpenSSL ${{ env.OSSL_VERSION }} with enable-fips
+      - name: Build OpenSSL ${{ env.OSSL_VERSION }} with enable-fips enable-lms
         if: steps.ossl.outputs.cache-hit != 'true'
         run: |
           set -euo pipefail
@@ -540,7 +549,7 @@ jobs:
           echo "${OSSL_SHA256}  openssl-${OSSL_VERSION}.tar.gz" | sha256sum -c
           tar xzf "openssl-${OSSL_VERSION}.tar.gz"
           cd "openssl-${OSSL_VERSION}"
-          ./Configure --prefix="${OSSL_PREFIX}" --libdir=lib64 enable-fips shared no-docs
+          ./Configure --prefix="${OSSL_PREFIX}" --libdir=lib64 enable-fips enable-lms shared no-docs
           make -j"$(nproc)" >/dev/null
           make install_sw install_fips >/dev/null
 
