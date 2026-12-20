@@ -25,7 +25,10 @@ project adheres to [Semantic Versioning](https://semver.org/).
   against RFC 8554's two test cases and vectors for the SP 800-208 sets,
   altered signatures refused (`scripts/gen_hss_vectors.py`,
   `tests/test_hss_kat.c`); `tests/test_hss_backends.c` checks the two
-  verifiers agree where both are built.
+  verifiers agree where both are built. `test_hss_kat` runs itself again
+  in strict mode: `CKM_HSS` offered and verified by the provider where it
+  has LMS, refused where it has not. CI's two OpenSSL 4 jobs, the FIPS
+  provider's included, are built with `enable-lms` and require the first.
 
 ## [2.11.0] --- 2026-12-19
 

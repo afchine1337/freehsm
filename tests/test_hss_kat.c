@@ -23,11 +23,18 @@
  *   (5) refused at import: an HSS private key, a public key one byte short,
  *       one with L = 9, one whose LM-OTS type uses another hash
  *   (6) the file held 7 valid signatures and 66 altered ones
+ *   (7) strict mode, this program again on the same token: where the
+ *       provider has LMS, CKM_HSS is offered and (1) to (6) hold again, now
+ *       verified by the provider; where it has not, C_GetMechanismInfo and
+ *       C_VerifyInit refuse CKM_HSS, and FHSM_TEST_HSS_STRICT=1 makes that a
+ *       failure (CI's OpenSSL 4 jobs, built with enable-lms)
  * ======================================================================== */
 #include <dlfcn.h>
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
+#include <sys/wait.h>
+#include <unistd.h>
 
 typedef unsigned long CK_RV, CK_ULONG, CK_SLOT_ID, CK_SESSION_HANDLE,
                       CK_OBJECT_HANDLE, CK_FLAGS;
@@ -187,58 +194,48 @@ static void key_checks(CK_SESSION_HANDLE s, CK_BYTE *pk, CK_ULONG pl) {
     if (bad) (void)C_DestroyObject(s, bad);
 }
 
-int main(void)
-{
-    void *h = dlopen("./libfreehsm.so", RTLD_NOW);
-    if (!h) { fprintf(stderr, "dlopen: %s\n", dlerror()); return 2; }
+static CK_RV (*C_Initialize)(void*);
+static CK_RV (*C_Finalize)(void*);
+static CK_RV (*C_InitToken)(CK_SLOT_ID,CK_BYTE*,CK_ULONG,CK_BYTE*);
+static CK_RV (*C_OpenSession)(CK_SLOT_ID,CK_FLAGS,void*,void*,CK_SESSION_HANDLE*);
+static CK_RV (*C_Login)(CK_SESSION_HANDLE,CK_ULONG,CK_BYTE*,CK_ULONG);
+static CK_RV (*C_Logout)(CK_SESSION_HANDLE);
+static CK_RV (*C_InitPIN)(CK_SESSION_HANDLE,CK_BYTE*,CK_ULONG);
 
-    CK_RV (*C_Initialize)(void*);
-    CK_RV (*C_Finalize)(void*);
-    CK_RV (*C_InitToken)(CK_SLOT_ID,CK_BYTE*,CK_ULONG,CK_BYTE*);
-    CK_RV (*C_OpenSession)(CK_SLOT_ID,CK_FLAGS,void*,void*,CK_SESSION_HANDLE*);
-    CK_RV (*C_Login)(CK_SESSION_HANDLE,CK_ULONG,CK_BYTE*,CK_ULONG);
-    CK_RV (*C_Logout)(CK_SESSION_HANDLE);
-    CK_RV (*C_InitPIN)(CK_SESSION_HANDLE,CK_BYTE*,CK_ULONG);
-    #define SYM(n) *(void**)&n = dlsym(h,#n)
-    SYM(C_Initialize); SYM(C_Finalize); SYM(C_InitToken); SYM(C_OpenSession);
-    SYM(C_Login); SYM(C_Logout); SYM(C_InitPIN);
-    SYM(C_CreateObject); SYM(C_DestroyObject); SYM(C_GetAttributeValue);
-    SYM(C_GetMechanismInfo); SYM(C_SignInit);
-    SYM(C_VerifyInit); SYM(C_Verify); SYM(C_VerifyUpdate); SYM(C_VerifyFinal);
-    if (!C_CreateObject || !C_DestroyObject || !C_GetAttributeValue || !C_GetMechanismInfo
-        || !C_SignInit || !C_VerifyInit || !C_Verify || !C_VerifyUpdate || !C_VerifyFinal) {
-        fprintf(stderr, "missing symbols\n"); return 2;
-    }
-
-    FILE *f = fopen(KAT_FILE, "r");
-    if (!f) { fprintf(stderr, "%s: cannot open (run from the tree's root)\n", KAT_FILE); return 2; }
-
-    printf("HSS/LMS verification against RFC 8554 and the SP 800-208 parameter sets\n\n");
-
+/* A user session on slot 0; the token is initialised first when `init`. */
+static int open_user(int init, CK_SESSION_HANDLE *s) {
     CK_BYTE label[32];
-    if (C_Initialize(NULL) != CKR_OK) { fprintf(stderr, "C_Initialize\n"); return 2; }
-    if (C_InitToken(0, (CK_BYTE*)SO_PIN, strlen(SO_PIN), pad_label(label, "hsskat")) != CKR_OK) {
-        fprintf(stderr, "C_InitToken\n"); return 2;
+    if (C_Initialize(NULL) != CKR_OK) { fprintf(stderr, "C_Initialize\n"); return 0; }
+    if (init && C_InitToken(0, (CK_BYTE*)SO_PIN, strlen(SO_PIN), pad_label(label, "hsskat")) != CKR_OK) {
+        fprintf(stderr, "C_InitToken\n"); return 0;
     }
-    CK_SESSION_HANDLE s = 0;
-    if (C_OpenSession(0, CKF_RW, NULL, NULL, &s) != CKR_OK) { fprintf(stderr, "C_OpenSession\n"); return 2; }
-    if (C_Login(s, 0, (CK_BYTE*)SO_PIN, strlen(SO_PIN)) != CKR_OK) { fprintf(stderr, "C_Login SO\n"); return 2; }
-    if (C_InitPIN(s, (CK_BYTE*)USER_PIN, strlen(USER_PIN)) != CKR_OK) { fprintf(stderr, "C_InitPIN\n"); return 2; }
-    (void)C_Logout(s);
-    if (C_Login(s, 1, (CK_BYTE*)USER_PIN, strlen(USER_PIN)) != CKR_OK) { fprintf(stderr, "C_Login USER\n"); return 2; }
-
-    {
-        CK_MECHANISM_INFO mi = { 0, 0, 0 };
-        CK_RV rv = C_GetMechanismInfo(0, CKM_HSS, &mi);
-        char what[160];
-        snprintf(what, sizeof what, "(3) CKM_HSS: CKF_VERIFY, not CKF_SIGN (rv 0x%lx, flags 0x%lx)",
-                 rv, mi.flags);
-        ok(rv == CKR_OK && (mi.flags & CKF_VERIFY) && !(mi.flags & CKF_SIGN), what);
-        rv = C_GetMechanismInfo(0, CKM_HSS_KEY_PAIR_GEN, &mi);
-        snprintf(what, sizeof what, "(3) CKM_HSS_KEY_PAIR_GEN is not offered (rv 0x%lx)", rv);
-        ok(rv == CKR_MECHANISM_INVALID, what);
+    if (C_OpenSession(0, CKF_RW, NULL, NULL, s) != CKR_OK) { fprintf(stderr, "C_OpenSession\n"); return 0; }
+    if (init) {
+        if (C_Login(*s, 0, (CK_BYTE*)SO_PIN, strlen(SO_PIN)) != CKR_OK) { fprintf(stderr, "C_Login SO\n"); return 0; }
+        if (C_InitPIN(*s, (CK_BYTE*)USER_PIN, strlen(USER_PIN)) != CKR_OK) { fprintf(stderr, "C_InitPIN\n"); return 0; }
+        (void)C_Logout(*s);
     }
+    if (C_Login(*s, 1, (CK_BYTE*)USER_PIN, strlen(USER_PIN)) != CKR_OK) { fprintf(stderr, "C_Login USER\n"); return 0; }
+    return 1;
+}
 
+/* (3): CKF_VERIFY and not CKF_SIGN; no key pair generation. */
+static void mechanism_checks(void) {
+    CK_MECHANISM_INFO mi = { 0, 0, 0 };
+    CK_RV rv = C_GetMechanismInfo(0, CKM_HSS, &mi);
+    char what[160];
+    snprintf(what, sizeof what, "(3) CKM_HSS: CKF_VERIFY, not CKF_SIGN (rv 0x%lx, flags 0x%lx)",
+             rv, mi.flags);
+    ok(rv == CKR_OK && (mi.flags & CKF_VERIFY) && !(mi.flags & CKF_SIGN), what);
+    rv = C_GetMechanismInfo(0, CKM_HSS_KEY_PAIR_GEN, &mi);
+    snprintf(what, sizeof what, "(3) CKM_HSS_KEY_PAIR_GEN is not offered (rv 0x%lx)", rv);
+    ok(rv == CKR_MECHANISM_INVALID, what);
+}
+
+/* (1), (2), (4), (5) and (6): every vector of the file. */
+static void run_vectors(CK_SESSION_HANDLE s) {
+    FILE *f = fopen(KAT_FILE, "r");
+    if (!f) { ok(0, "the vector file opens (run from the tree's root)"); return; }
     char *line = NULL; size_t cap = 0;
     char what[160];
     int valid = 0, altered = 0, keyed = 0;
@@ -284,8 +281,104 @@ int main(void)
     fclose(f);
     ok(keyed, "(4) RFC 8554 test case 1 was in the file");
     ok(valid == 7 && altered == 66, "(6) the vector file had 7 valid and 66 altered signatures");
+}
 
+/* (7), strict mode: the provider's LMS or nothing. Offered, the whole file
+ * again, now verified by the provider. Not offered, the mechanism is refused
+ * where a caller would meet it, and FHSM_TEST_HSS_STRICT=1 -- set where
+ * OpenSSL is built with enable-lms -- makes that a failure. */
+static void run_strict(CK_SESSION_HANDLE s) {
+    CK_MECHANISM_INFO mi = { 0, 0, 0 };
+    const int offered = C_GetMechanismInfo(0, CKM_HSS, &mi) == CKR_OK;
+    const char *req = getenv("FHSM_TEST_HSS_STRICT");
+    if (offered) {
+        printf("  strict mode offers CKM_HSS: the provider has LMS\n");
+        mechanism_checks();
+        run_vectors(s);
+        return;
+    }
+    printf("  strict mode does not offer CKM_HSS: the provider has no LMS\n");
+    ok(!(req && !strcmp(req, "1")), "(7) CKM_HSS offered, as FHSM_TEST_HSS_STRICT=1 requires");
+    /* RFC 8554 test case 1's public key, first line of the file. */
+    FILE *f = fopen(KAT_FILE, "r");
+    char *line = NULL; size_t cap = 0;
+    CK_BYTE *pk = NULL; CK_ULONG pl = 0;
+    while (f && getline(&line, &cap, f) > 0) {
+        if (line[0] != 'V') continue;
+        char *fld[8] = { 0 };
+        int nf = 0;
+        for (char *tok = strtok(line, " \r\n"); tok && nf < 8; tok = strtok(NULL, " \r\n"))
+            fld[nf++] = tok;
+        if (nf == 7) pk = unhex(fld[3], &pl);
+        break;
+    }
+    free(line);
+    if (f) fclose(f);
+    CK_RV rv = CKR_OK;
+    CK_OBJECT_HANDLE k = pk ? import_key(s, CKO_PUBLIC_KEY, pk, pl, &rv) : 0;
+    ok(k != 0, "(7) the public key imports in strict mode");
+    if (k) {
+        CK_MECHANISM m = { CKM_HSS, NULL, 0 };
+        rv = C_VerifyInit(s, &m, k);
+        char what[160];
+        snprintf(what, sizeof what, "(7) C_VerifyInit refuses CKM_HSS (rv 0x%lx)", rv);
+        ok(rv == CKR_MECHANISM_INVALID, what);
+        (void)C_DestroyObject(s, k);
+    }
+    free(pk);
+}
+
+int main(int argc, char **argv)
+{
+    void *h = dlopen("./libfreehsm.so", RTLD_NOW);
+    if (!h) { fprintf(stderr, "dlopen: %s\n", dlerror()); return 2; }
+
+    #define SYM(n) *(void**)&n = dlsym(h,#n)
+    SYM(C_Initialize); SYM(C_Finalize); SYM(C_InitToken); SYM(C_OpenSession);
+    SYM(C_Login); SYM(C_Logout); SYM(C_InitPIN);
+    SYM(C_CreateObject); SYM(C_DestroyObject); SYM(C_GetAttributeValue);
+    SYM(C_GetMechanismInfo); SYM(C_SignInit);
+    SYM(C_VerifyInit); SYM(C_Verify); SYM(C_VerifyUpdate); SYM(C_VerifyFinal);
+    if (!C_Initialize || !C_Finalize || !C_InitToken || !C_OpenSession || !C_Login
+        || !C_Logout || !C_InitPIN || !C_CreateObject || !C_DestroyObject
+        || !C_GetAttributeValue || !C_GetMechanismInfo || !C_SignInit || !C_VerifyInit
+        || !C_Verify || !C_VerifyUpdate || !C_VerifyFinal) {
+        fprintf(stderr, "missing symbols\n"); return 2;
+    }
+
+    CK_SESSION_HANDLE s = 0;
+    if (argc > 1 && strcmp(argv[1], "strict") == 0) {
+        printf("\nStrict mode (FHSM_MODE=strict)\n");
+        if (!open_user(0, &s)) return 2;
+        run_strict(s);
+        (void)C_Finalize(NULL);
+        return fails ? 1 : 0;
+    }
+
+    printf("HSS/LMS verification against RFC 8554 and the SP 800-208 parameter sets\n\n");
+    printf("Permissive mode\n");
+    setenv("FHSM_MODE", "permissive", 1);
+    if (!open_user(1, &s)) return 2;
+    mechanism_checks();
+    run_vectors(s);
     (void)C_Finalize(NULL);
+
+    /* The mode is read once per process: strict mode is this program again,
+     * on the same token. */
+    fflush(stdout);
+    pid_t pid = fork();
+    if (pid == 0) {
+        setenv("FHSM_MODE", "strict", 1);
+        char *const av[] = { argv[0], (char *)"strict", NULL };
+        execv("/proc/self/exe", av);
+        _exit(3);
+    }
+    int st = 0;
+    if (pid < 0 || waitpid(pid, &st, 0) != pid || !WIFEXITED(st) || WEXITSTATUS(st) != 0) {
+        printf("  %-70s FAIL\n", "strict-mode run");
+        fails++;
+    }
+
     printf("\n%s: %d failure%s\n", fails ? "FAIL" : "PASS", fails, fails == 1 ? "" : "s");
     return fails ? 1 : 0;
 }
