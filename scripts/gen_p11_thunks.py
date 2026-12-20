@@ -60,7 +60,7 @@ class Mech:
     family: str               # "AES" / "RSA" / "ML-KEM" / ...
     op: str                   # "encrypt", "sign", "digest", "keygen",
                               # "keypair", "wrap", "derive", "encap",
-                              # "decap"
+                              # "decap", "verify" (verification only)
                               #
                               # A mechanism may belong to more than one
                               # operation family: join them with '+', as in
@@ -712,6 +712,20 @@ MECHANISMS: tuple[Mech, ...] = (
     Mech("CKM_HASH_SLH_DSA_SHAKE256", 0x0000003f, "SLH-DSA","sign",  "dispatch_slh_dsa",
          fips="approved", key_type="CKK_SLH_DSA",
          refs=("FIPS 205",)),
+
+    # === HSS / LMS (RFC 8554, SP 800-208) =============================
+    # Verification only ("verify": CKF_VERIFY, not CKF_SIGN). HSS signing is
+    # stateful -- a one-time key used twice gives the key away -- and waits
+    # for a token store that keeps the counter across a crash, so
+    # CKM_HSS_KEY_PAIR_GEN (0x4032) is not listed. Strict mode verifies with
+    # OpenSSL's LMS only (3.6+, enable-lms) and does not offer the mechanism
+    # where it is missing; elsewhere src/fhsm_hss.c verifies when OpenSSL
+    # cannot.
+    Mech("CKM_HSS",                 0x00004033, "HSS",    "verify", "dispatch_hss",
+         fips="approved", key_type="CKK_HSS",
+         refs=("RFC 8554", "SP 800-208"),
+         notes="Verification only. Public key imported with C_CreateObject, "
+               "CKA_VALUE the HSS public key (u32 L || LMS public key)."),
 
     # === HKDF =========================================================
     Mech("CKM_HKDF_DERIVE",        0x0000402A, "HKDF", "derive",  "dispatch_hkdf",

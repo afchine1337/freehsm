@@ -7,6 +7,26 @@ project adheres to [Semantic Versioning](https://semver.org/).
 
 ## [Unreleased]
 
+### Added
+* **HSS/LMS signature verification, `CKM_HSS`** (RFC 8554, SP 800-208).
+  An HSS public key is imported with `C_CreateObject` (`CKO_PUBLIC_KEY`,
+  `CKK_HSS`, `CKA_VALUE` the HSS public key) and checked there: L from 1
+  to 8, known LMS and LM-OTS types of one hash and one output length, the
+  exact length they call for. `C_Verify`, in one part or in several, and
+  the message-based functions verify with it; `CKA_HSS_LEVELS`,
+  `CKA_HSS_LMS_TYPE` and `CKA_HSS_LMOTS_TYPE` read back. All twenty LMS
+  types and sixteen LM-OTS types: SHA-256, SHA-256/192, SHAKE256 and
+  SHAKE256/192. Verification only: signing is stateful, and neither
+  `CKM_HSS_KEY_PAIR_GEN` nor an HSS private key is accepted. OpenSSL's
+  LMS verifies where the provider has it (OpenSSL 3.6 and later, built
+  with `enable-lms`); elsewhere the module's own verifier does, over the
+  provider's SHA-256 and SHAKE256 (`src/fhsm_hss.c`). Strict mode uses the
+  provider's only, and does not offer the mechanism without it. Tested
+  against RFC 8554's two test cases and vectors for the SP 800-208 sets,
+  altered signatures refused (`scripts/gen_hss_vectors.py`,
+  `tests/test_hss_kat.c`); `tests/test_hss_backends.c` checks the two
+  verifiers agree where both are built.
+
 ## [2.11.0] --- 2026-12-19
 
 *Minor, no advisory. `fhsm-gui` gains an expert mode, which makes the

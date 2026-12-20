@@ -222,6 +222,9 @@ extern "C" {
 #define CKM_HASH_SLH_DSA_SHAKE128            0x0000003Eu
 #define CKM_HASH_SLH_DSA_SHAKE256            0x0000003Fu
 
+/* --- HSS --- */
+#define CKM_HSS                              0x00004033u
+
 /* --- HKDF --- */
 #define CKM_HKDF_DERIVE                      0x0000402Au
 #define CKM_HKDF_DATA                        0x0000402Bu
@@ -462,6 +465,7 @@ extern fhsm_rv_t dispatch_ml_dsa_keypair(unsigned long, unsigned long, const voi
 extern fhsm_rv_t dispatch_ml_dsa(unsigned long, unsigned long, const void*, size_t, fhsm_slice_t, uint8_t*, size_t*);
 extern fhsm_rv_t dispatch_slh_dsa_keypair(unsigned long, unsigned long, const void*, size_t, fhsm_slice_t, uint8_t*, size_t*);
 extern fhsm_rv_t dispatch_slh_dsa(unsigned long, unsigned long, const void*, size_t, fhsm_slice_t, uint8_t*, size_t*);
+extern fhsm_rv_t dispatch_hss(unsigned long, unsigned long, const void*, size_t, fhsm_slice_t, uint8_t*, size_t*);
 extern fhsm_rv_t dispatch_hkdf(unsigned long, unsigned long, const void*, size_t, fhsm_slice_t, uint8_t*, size_t*);
 extern fhsm_rv_t dispatch_hkdf_data(unsigned long, unsigned long, const void*, size_t, fhsm_slice_t, uint8_t*, size_t*);
 extern fhsm_rv_t dispatch_hkdf_keygen(unsigned long, unsigned long, const void*, size_t, fhsm_slice_t, uint8_t*, size_t*);

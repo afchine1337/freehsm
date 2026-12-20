@@ -476,6 +476,16 @@ __attribute__((weak)) fhsm_rv_t dispatch_hmac_sha512_256(
     return FHSM_RV_FUNCTION_FAILED;
 }
 
+__attribute__((weak)) fhsm_rv_t dispatch_hss(
+    unsigned long session, unsigned long key,
+    const void *params, size_t plen,
+    fhsm_slice_t in, uint8_t *out, size_t *outlen)
+{
+    (void)session; (void)key; (void)params; (void)plen;
+    (void)in; (void)out; (void)outlen;
+    return FHSM_RV_FUNCTION_FAILED;
+}
+
 __attribute__((weak)) fhsm_rv_t dispatch_md5(
     unsigned long session, unsigned long key,
     const void *params, size_t plen,
@@ -1138,6 +1148,7 @@ const fhsm_mech_entry_t fhsm_mechanism_table[] = {
     { 0x0000402Fu, "CKM_IKE_PRF_DERIVE", "IKE", "derive", 1, dispatch_xor_base_and_data },
     { 0x00004030u, "CKM_IKE1_PRF_DERIVE", "IKE", "derive", 1, dispatch_xor_base_and_data },
     { 0x00004031u, "CKM_IKE1_EXTENDED_DERIVE", "IKE", "derive", 0, dispatch_reject_fips },
+    { 0x00004033u, "CKM_HSS", "HSS", "verify", 1, dispatch_hss },
     { 0x0000403Au, "CKM_PUB_KEY_FROM_PRIV_KEY", "KDF-pub", "derive", 1, dispatch_xor_base_and_data },
     { 0x80004202u, "CKM_COMPOSITE_MLDSA65_ED25519", "Composite-Sig", "sign", 0, dispatch_reject_fips },
 };

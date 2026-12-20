@@ -54,6 +54,7 @@
 #define FHSM_CKK_ML_KEM             0x00000049UL
 #define FHSM_CKK_ML_DSA             0x0000004AUL
 #define FHSM_CKK_SLH_DSA            0x0000004BUL
+#define FHSM_CKK_HSS                0x00000046UL
 
 /* ---------------------------------------------------------------------------
  * Curve OID -> group-name lookup. Three NIST curves only, hardcoded for
@@ -439,7 +440,7 @@ fhsm_parse_rv_t fhsm_parse_create_attrs(
                       || kt == FHSM_CKK_EC_EDWARDS
                       || kt == 0x00000041UL                 /* CKK_EC_MONTGOMERY */
                       || kt == FHSM_CKK_ML_KEM || kt == FHSM_CKK_ML_DSA
-                      || kt == FHSM_CKK_SLH_DSA;
+                      || kt == FHSM_CKK_SLH_DSA || kt == FHSM_CKK_HSS;
         const int sym = (kt >= 0x10UL && kt <= 0x3FUL       /* GENERIC_SECRET .. X2RATCHET */
                          && kt != 0x30UL)                   /* but CKK_GOSTR3410 */
                      || kt == 0x00000042UL;                 /* CKK_HKDF */
@@ -473,6 +474,16 @@ fhsm_parse_rv_t fhsm_parse_create_attrs(
     if (attrs->cko == FHSM_CKO_PRIVATE_KEY && is_ffc(attrs->ckk)
         && fhsm_find_attr(pTemplate, ulCount, FHSM_CKA_PRIME) >= 0)
         return parse_ffc(pTemplate, ulCount, 1, attrs);
+
+    /* HSS (RFC 8554): verification only. A private key is a stateful
+     * signing key -- each one-time key may sign once -- and an imported one
+     * would carry a counter the module cannot trust, so none is accepted.
+     * The public key is stored as given, the HSS public key PKCS#11 v3.2
+     * defines CKA_VALUE to be; C_CreateObject checks its structure. */
+    if (attrs->ckk == FHSM_CKK_HSS) {
+        if (attrs->cko != FHSM_CKO_PUBLIC_KEY) return FHSM_PARSE_TEMPLATE_INCONSISTENT;
+        return parse_verbatim(pTemplate, ulCount, attrs);
+    }
 
     if (attrs->cko == FHSM_CKO_SECRET_KEY
         || attrs->cko == FHSM_CKO_PRIVATE_KEY)

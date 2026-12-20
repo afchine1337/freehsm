@@ -7,8 +7,8 @@
 | **ML-DSA-44/65/87** | `CKM_ML_DSA*` (0x4023,0x4024) | ✅ FIPS 204 | OpenSSL 3.5 FIPS | **WIRED + tested** (`mldsa_e2e`) |
 | **HashML-DSA** | `CKM_HASH_ML_DSA` (0x1F), `CKM_HASH_ML_DSA_<hash>` (0x23–0x2C) | ✅ FIPS 204 Algorithm 4 | OpenSSL 3.5 FIPS (M' built by the module) | **WIRED + tested** (`test_hash_ml_dsa`, NIST ACVP known answers) |
 | **SLH-DSA-SHA2-128s/192s/256s** | `CKM_SLH_DSA*` (0x4025,0x4026) | ✅ FIPS 205 | OpenSSL 3.5 FIPS | **WIRED + tested** (`slhdsa_e2e`) |
-| **Falcon / FN-DSA** | `CKM_FALCON*` (0x4032,0x4033) | ⚠️ FIPS 206 (draft) | oqsprovider required | **Constants declared**, dispatch returns NOT_APPROVED until oqsprovider loaded |
-| **LMS** | `CKM_LMS*` (0x4034,0x4035) | ✅ NIST SP 800-208 | oqsprovider | **Constants declared**, awaiting provider integration |
+| **Falcon / FN-DSA** | none in PKCS#11 v3.2 | ⚠️ FIPS 206 (draft) | oqsprovider required | **Constants declared**, dispatch returns NOT_APPROVED until oqsprovider loaded |
+| **HSS / LMS** | `CKM_HSS` (0x4033); `CKM_HSS_KEY_PAIR_GEN` (0x4032) not offered | ✅ NIST SP 800-208 | OpenSSL 3.6+ with `enable-lms`, else the module's own verifier (`src/fhsm_hss.c`) | **Verification wired + tested** (`test_hss_kat`, `test_hss_backends`); no signing |
 | **XMSS** | `CKM_XMSS*` (0x4036,0x4037) | ✅ NIST SP 800-208 | oqsprovider | **Constants declared**, awaiting provider integration |
 | **HQC** | `CKM_HQC*` (0x4038,0x4039) | ❌ NIST round 4 (alt KEM) | oqsprovider | **Constants declared**, not FIPS, legacy mode only |
 
@@ -20,6 +20,10 @@ LMS and XMSS are **stateful** hash-based signatures. NIST SP 800-208 makes them 
 3. Refuse to load a state that has been rolled back (anti-clone detection via monotonic counter).
 
 This is more complex than stateless signatures and will be tracked as a follow-on task.
+
+HSS/LMS **verification** needs no state and is wired: `CKM_HSS` with a
+`CKK_HSS` public key imported through `C_CreateObject`. Key generation and
+signing wait for the store described above.
 
 ## Falcon / FN-DSA status
 
