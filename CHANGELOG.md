@@ -47,6 +47,22 @@ project adheres to [Semantic Versioning](https://semver.org/).
   `CKR_ARGUMENTS_BAD` and left it active; PKCS#11 v3.0 and later has them
   cancel it, as the message, recover and `C_VerifySignatureInit` forms
   already did. `tests/test_init_null_cancel.c`. Reported by AlexLaroche.
+* **A secret key has a length its type allows, however it was made**
+  (#71). `C_UnwrapKey` and `C_CreateObject` checked AES, DES2 and DES3
+  among others but not `CKK_DES`, so an AES-128 key's blob unwrapped as a
+  16-byte DES key; no mechanism of the module takes one, but the key
+  existed. `CKK_DES` and `CKK_CDMF` are 8 bytes there, in `C_DeriveKey`
+  and in the ML-KEM calls. `tests/test_secret_len.c`. Reported by
+  AlexLaroche.
+* **The concatenations and `CKM_XOR_BASE_AND_DATA` read `CKA_VALUE_LEN`**
+  (#74). It was ignored: any value got the whole result and `CKR_OK`. A
+  length the result does not reach is now refused
+  (`CKR_ATTRIBUTE_VALUE_INVALID`), a shorter one takes its leading bytes,
+  as does a DES type. One that would leave out bytes of a sensitive or
+  unextractable key, the second key of `CKM_CONCATENATE_BASE_AND_KEY`
+  included, is `CKR_KEY_FUNCTION_NOT_PERMITTED` (#48). `C_DeriveKey` also
+  refuses a result that does not fit the key type: 48 bytes were stored
+  as a `CKK_AES` key. Reported by AlexLaroche.
 
 ## [2.11.0] --- 2026-12-19
 

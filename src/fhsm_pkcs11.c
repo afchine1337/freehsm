@@ -2470,6 +2470,29 @@ static int xts_key_ok(const uint8_t *k, size_t n) {
     return CRYPTO_memcmp(k, k + n / 2, n / 2) != 0;
 }
 
+/* Whether n bytes make a secret key of type kt. Asked by every path that
+ * stores bytes it did not generate -- C_CreateObject, C_UnwrapKey,
+ * C_DeriveKey, C_EncapsulateKey and C_DecapsulateKey -- each with its own
+ * answer when they do not. Each had its own list, and none named CKK_DES: an
+ * AES-128 key's blob unwrapped as a 16-byte DES key (#71). C_DeriveKey had
+ * none, so 48 bytes concatenated made a CKK_AES key no mechanism takes (#74).
+ * A type with no length of its own -- a generic secret, an HMAC key -- and
+ * one not listed take any. */
+static int secret_len_ok(CK_ULONG kt, const uint8_t *v, size_t n) {
+    switch (kt) {
+        case 0x13UL: case 0x1EUL:                 /* CKK_DES, CKK_CDMF */
+            return n == 8;
+        case 0x14UL: return n == 16;              /* CKK_DES2 */
+        case 0x15UL: return n == 24;              /* CKK_DES3 */
+        case 0x1FUL: case 0x25UL: case 0x26UL:    /* CKK_AES, CAMELLIA, ARIA */
+            return n == 16 || n == 24 || n == 32;
+        case 0x33UL: case 0x34UL:                 /* CKK_CHACHA20, POLY1305 */
+            return n == 32;
+        case 0x35UL: return xts_key_ok(v, n);     /* CKK_AES_XTS */
+        default: return 1;
+    }
+}
+
 static void fhsm_mech_keysizes_for(const char *fam,
                                     CK_ULONG *mn, CK_ULONG *mx) {
     *mn = 0; *mx = 0;
@@ -5906,22 +5929,10 @@ CK_RV C_CreateObject(CK_SESSION_HANDLE hSession,
          * of another length was stored as given, and the object read back
          * CKK_AES with CKA_VALUE_LEN 13: a key no AES mechanism could take.
          * C_GenerateKey, C_UnwrapKey and C_DeriveKey refuse such a length;
-         * the import did not (#37 K2). */
+         * the import did not (#37 K2). The other types with a length of their
+         * own are held to it too, as secret_len_ok lists them. */
         if (a.cko == CKO_SECRET_KEY && a.value_data
-            && (a.ckk == CKK_AES || a.ckk == 0x25 /* CKK_CAMELLIA */ || a.ckk == 0x26 /* CKK_ARIA */)
-            && a.value_len != 16 && a.value_len != 24 && a.value_len != 32)
-            return FHSM_RV_ATTRIBUTE_VALUE_INVALID;
-        /* A DES2 key is 16 bytes and a DES3 key 24: any other length is a key
-         * no 3DES mechanism could take, as for AES above. */
-        if (a.cko == CKO_SECRET_KEY && a.value_data
-            && ((a.ckk == 0x14 /* CKK_DES2 */ && a.value_len != 16)
-                || (a.ckk == 0x15 /* CKK_DES3 */ && a.value_len != 24)
-                || ((a.ckk == 0x33 /* CKK_CHACHA20 */ || a.ckk == 0x34 /* CKK_POLY1305 */)
-                    && a.value_len != 32)))
-            return FHSM_RV_ATTRIBUTE_VALUE_INVALID;
-        /* An XTS key is 32 or 64 bytes, and its two halves differ. */
-        if (a.cko == CKO_SECRET_KEY && a.ckk == 0x35 /* CKK_AES_XTS */ && a.value_data
-            && !xts_key_ok(a.value_data, a.value_len))
+            && !secret_len_ok(a.ckk, a.value_data, a.value_len))
             return FHSM_RV_ATTRIBUTE_VALUE_INVALID;
         /* An HSS public key is stored as given, so it is read here: L from 1
          * to 8, known LMS and LM-OTS types of one hash and one length, and
@@ -6725,9 +6736,10 @@ static CK_RV fhsm_check_allowed_mech(fhsm_token_t *t, CK_OBJECT_HANDLE hKey,
  *   CKM_XOR_BASE_AND_DATA       data shorter than the base
  *   CKM_EXTRACT_KEY_FROM_KEY    a run of bits shorter than the base
  *   CKM_IKE1_EXTENDED_DERIVE    SKEYID_e cut (RFC 2409 appendix B)
+ *   the concatenations          CKA_VALUE_LEN, or the length of a DES type,
+ *                               leaving out bytes of either key (#74)
  *
- * The concatenations make a longer key, and CKA_VALUE_LEN does not shorten
- * them. A base whose flags cannot be read is taken as protected. */
+ * A base whose flags cannot be read is taken as protected. */
 static int fhsm_protected_key_shrinks(fhsm_token_t *t, CK_OBJECT_HANDLE hBase,
                                       size_t base_len, size_t out_len) {
     uint8_t bf = 0;
@@ -8996,10 +9008,27 @@ CK_RV C_DeriveKey(CK_SESSION_HANDLE hSession, CK_MECHANISM *pMechanism,
                       ? ovl : bvl + ovl;
         if (need == 0 || need > FHSM_DERIVE_MAX)
             return FHSM_RV_MECHANISM_PARAM_INVALID;
-        /* Data shorter than a protected base cuts it: refused (#48). */
-        if (pMechanism->mechanism == CKM_XOR_BASE_AND_DATA_OP
-            && fhsm_protected_key_shrinks(t, hBaseKey, bvl, need))
-            return FHSM_RV_KEY_FUNCTION_NOT_PERMITTED;
+        /* The key's length: by its type, then CKA_VALUE_LEN, then all of
+         * the result (6.43.3 to 6.43.6). CKA_VALUE_LEN was not read: a
+         * template asking for 17 bytes, or for CK_ULONG_MAX, got the whole
+         * result and CKR_OK (#74). Longer than the result is an error,
+         * shorter takes its leading bytes. */
+        size_t klen = 0;
+        { CK_RV lr = ecdh_key_len(pTemplate, ulCount, need, &klen);
+          if (lr != FHSM_RV_OK) return lr; }
+        /* Unless that leaves out bytes of a protected key, which is refused
+         * (#48): the base's, or the second key's. Each one's place in the
+         * result says how many of its bytes the new key keeps. */
+        {
+            const size_t boff = pMechanism->mechanism == CKM_CONCATENATE_DATA_AND_BASE_OP
+                                ? ovl : 0;
+            const size_t bkept = klen > boff ? klen - boff : 0;
+            if (fhsm_protected_key_shrinks(t, hBaseKey, bvl, bkept))
+                return FHSM_RV_KEY_FUNCTION_NOT_PERMITTED;
+            if (base2 && fhsm_protected_key_shrinks(t, base2, ovl,
+                                                    klen > bvl ? klen - bvl : 0))
+                return FHSM_RV_KEY_FUNCTION_NOT_PERMITTED;
+        }
 
         uint8_t *buf = OPENSSL_malloc(need);
         if (!buf) return FHSM_RV_HOST_MEMORY;
@@ -9022,7 +9051,7 @@ CK_RV C_DeriveKey(CK_SESSION_HANDLE hSession, CK_MECHANISM *pMechanism,
                 break;
         }
         CK_RV crv = derive_store_secret(t, hSession, pTemplate, ulCount,
-                                         buf, need, CKO_SECRET_KEY,
+                                         buf, klen, CKO_SECRET_KEY,
                                          hBaseKey, base2, 1, phKey);
         OPENSSL_cleanse(buf, need);
         OPENSSL_free(buf);
@@ -9394,6 +9423,11 @@ static CK_RV derive_store_secret(fhsm_token_t *t, CK_SESSION_HANDLE hSession,
           derived_ckk = (uint32_t)req;
       }
     }
+    /* The bytes must make a key of that type. Most mechanisms settle the
+     * length from the template before they come here; this holds for all of
+     * them (#74). */
+    if (obj_class == CKO_SECRET_KEY && !secret_len_ok(derived_ckk, secret, secret_len))
+        return CKR_TEMPLATE_INCONSISTENT;
     /* A DES, DES2, DES3 or CDMF key derived here gets its parity bits set:
      * PKCS#11 v3.2 has the derivation mechanisms adjust them for those key
      * types, and the bytes came out of a concatenation, an XOR or a KDF with
@@ -10410,17 +10444,7 @@ static CK_RV unwrap_import(fhsm_token_t *t, CK_SESSION_HANDLE hSession,
      * the claimed CKA_KEY_TYPE, otherwise a blob wrapped as one key type is
      * being reinterpreted as an incompatible one. A CKA_VALUE_LEN in the
      * template must also match the recovered length. */
-    if ((key_type == CKK_AES || key_type == 0x25 || key_type == 0x26)
-        && pt_len != 16 && pt_len != 24 && pt_len != 32)
-        return FHSM_RV_KEY_TYPE_INCONSISTENT;
-    if (key_type == 0x15 /* CKK_DES3 */ && pt_len != 24)
-        return FHSM_RV_KEY_TYPE_INCONSISTENT;
-    if (key_type == 0x14 /* CKK_DES2 */ && pt_len != 16)
-        return FHSM_RV_KEY_TYPE_INCONSISTENT;
-    if ((key_type == 0x33 /* CKK_CHACHA20 */ || key_type == 0x34 /* CKK_POLY1305 */)
-        && pt_len != 32)
-        return FHSM_RV_KEY_TYPE_INCONSISTENT;
-    if (key_type == 0x35 /* CKK_AES_XTS */ && !xts_key_ok(pt, pt_len))
+    if (!secret_len_ok(key_type, pt, pt_len))
         return FHSM_RV_KEY_TYPE_INCONSISTENT;
     { long vli = find_attr(pTemplate, ulCount, CKA_VALUE_LEN);
       if (vli >= 0 && pTemplate[vli].pValue
@@ -10669,18 +10693,7 @@ static CK_RV kem_store_secret(fhsm_token_t *t, CK_SESSION_HANDLE hSession,
     /* The lengths C_UnwrapKey holds an AES or DES3 key to. An ML-KEM secret
      * is 32 bytes, so CKK_AES alone gives AES-256, and CKK_DES3 needs
      * CKA_VALUE_LEN = 24. */
-    if ((new_ckk == CKK_AES || new_ckk == 0x25 || new_ckk == 0x26)
-        && out_len != 16 && out_len != 24 && out_len != 32)
-        return CKR_TEMPLATE_INCONSISTENT;
-    if (new_ckk == 0x15 /* CKK_DES3 */ && out_len != 24)
-        return CKR_TEMPLATE_INCONSISTENT;
-    if (new_ckk == 0x14 /* CKK_DES2 */ && out_len != 16)
-        return CKR_TEMPLATE_INCONSISTENT;
-    if ((new_ckk == 0x33 /* CKK_CHACHA20 */ || new_ckk == 0x34 /* CKK_POLY1305 */)
-        && out_len != 32)
-        return CKR_TEMPLATE_INCONSISTENT;
-    if (new_ckk == 0x35 /* CKK_AES_XTS */ && !xts_key_ok(ss, out_len))
-        return CKR_TEMPLATE_INCONSISTENT;
+    if (!secret_len_ok(new_ckk, ss, out_len)) return CKR_TEMPLATE_INCONSISTENT;
 
     uint32_t handle = 0;
     size_t id_len = 0;
