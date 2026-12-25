@@ -114,6 +114,13 @@
  * and the mechanism are written out here, as this file does for the others;
  * src/fhsm_hss.c, which can include the generated table, checks the value. */
 #include "fhsm_hss.h"
+
+/* The check of an imported Ed25519 or Ed448 public key (#76). */
+#include "fhsm_edwards.h"
+
+#ifndef CKA_SEED
+#define CKA_SEED 0x00000637UL   /* PKCS#11 v3.2: ML-KEM, ML-DSA private keys */
+#endif
 #define CKK_HSS_KT   0x00000046UL
 #define CKM_HSS_OP   0x00004033UL
 
@@ -5700,6 +5707,38 @@ static const char *fhsm_pqc_alg_from_priv_len(size_t len, CK_ULONG ckk) {
     return NULL;
 }
 
+/* Whether the CKA_SEED given with an ML-KEM or ML-DSA private key is that
+ * key's. FIPS 203 has 64 bytes of seed (d || z) and FIPS 204 has 32, and the
+ * private key follows from them alone, so the seed is expanded and the two
+ * keys compared. CKA_SEED was not read at all: one of any length, or another
+ * key's, was accepted beside CKA_VALUE (#76). It is not stored, and an empty
+ * one says nothing. The value's length is known to be right here. */
+static CK_RV pqc_seed_check(const char *alg, CK_ULONG ckk, const CK_ATTRIBUTE *seed,
+                            const uint8_t *value, size_t value_len) {
+    if (seed->ulValueLen == 0) return FHSM_RV_OK;
+    if (!seed->pValue || seed->ulValueLen != (ckk == CKK_ML_KEM ? 64u : 32u))
+        return FHSM_RV_ATTRIBUTE_VALUE_INVALID;
+    CK_RV rv = FHSM_RV_FUNCTION_FAILED;
+    EVP_PKEY *k = NULL;
+    OSSL_PARAM params[2] = {
+        OSSL_PARAM_construct_octet_string("seed", seed->pValue, seed->ulValueLen),
+        OSSL_PARAM_construct_end()
+    };
+    size_t n = value_len;
+    uint8_t *sk = fhsm_secure_malloc(value_len);
+    EVP_PKEY_CTX *ctx = EVP_PKEY_CTX_new_from_name(NULL, alg, NULL);
+    if (!sk) rv = FHSM_RV_HOST_MEMORY;
+    else if (ctx && EVP_PKEY_fromdata_init(ctx) == 1
+             && EVP_PKEY_fromdata(ctx, &k, EVP_PKEY_KEYPAIR, params) == 1
+             && EVP_PKEY_get_raw_private_key(k, sk, &n) == 1)
+        rv = n == value_len && CRYPTO_memcmp(sk, value, n) == 0
+             ? FHSM_RV_OK : CKR_TEMPLATE_INCONSISTENT;
+    EVP_PKEY_free(k);
+    EVP_PKEY_CTX_free(ctx);
+    fhsm_secure_free(sk);
+    return rv;
+}
+
 /* C_CreateObject of a domain parameter object: p, g and, but for CKK_DH, q,
  * which Table 13's footnote 1 requires, and CKA_PRIME_BITS and
  * CKA_SUBPRIME_BITS, which footnote 2 forbids; or CKA_EC_PARAMS on a curve
@@ -6031,6 +6070,13 @@ CK_RV C_CreateObject(CK_SESSION_HANDLE hSession,
                 if (!alg) return FHSM_RV_ATTRIBUTE_VALUE_INVALID;
                 ipk = EVP_PKEY_new_raw_private_key_ex(NULL, alg, NULL,
                                                        a.value_data, a.value_len);
+                const long si = a.ckk == CKK_SLH_DSA ? -1   /* has no seed */
+                              : find_attr(pTemplate, ulCount, CKA_SEED);
+                if (ipk && si >= 0) {
+                    const CK_RV sr = pqc_seed_check(alg, a.ckk, &pTemplate[si],
+                                                    a.value_data, a.value_len);
+                    if (sr != FHSM_RV_OK) { EVP_PKEY_free(ipk); return sr; }
+                }
                 from_raw = 1;
             } else if (a.ckk == CKK_EC_EDWARDS_CREATEOBJECT
                        || a.ckk == CKK_EC_MONTGOMERY_KT) {
@@ -6240,6 +6286,16 @@ CK_RV C_CreateObject(CK_SESSION_HANDLE hSession,
                || a.path == FHSM_CREATE_PATH_ED448_PUB) {
         const char *algo = (a.path == FHSM_CREATE_PATH_ED25519_PUB)
                            ? "ED25519" : "ED448";
+        /* A point of the curve, and not one of small order: under such a key
+         * a signature made without any private key verifies, for the neutral
+         * element on every message (#76). */
+        {
+            const int pok = fhsm_ed_pub_ok(a.path == FHSM_CREATE_PATH_ED25519_PUB
+                                           ? FHSM_ED25519 : FHSM_ED448,
+                                           a.ec_point, a.ec_point_len);
+            if (pok < 0) return FHSM_RV_HOST_MEMORY;
+            if (!pok) return FHSM_RV_ATTRIBUTE_VALUE_INVALID;
+        }
         OSSL_PARAM params[2] = {
             OSSL_PARAM_construct_octet_string("pub",
                 (void *)a.ec_point, a.ec_point_len),
@@ -6259,6 +6315,10 @@ CK_RV C_CreateObject(CK_SESSION_HANDLE hSession,
          * and reported CKR_OK -- four ACVP EDDSA-KeyVer vectors, two per curve
          * (pkcs11-check, 2026-09-07). Nothing downstream re-checks: a key that
          * enters the token is treated as valid by everything after.
+         *
+         * EVP_PKEY_public_check answers for the point only in OpenSSL's FIPS
+         * provider; the default one takes any string here too, which is why
+         * fhsm_ed_pub_ok is asked first. The check stays for the rest.
          *
          * Note for the EC path above, which does not check either: it was left
          * alone because nothing measured says it is wrong, and adding a check

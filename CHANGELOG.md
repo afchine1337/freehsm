@@ -63,6 +63,21 @@ project adheres to [Semantic Versioning](https://semver.org/).
   included, is `CKR_KEY_FUNCTION_NOT_PERMITTED` (#48). `C_DeriveKey` also
   refuses a result that does not fit the key type: 48 bytes were stored
   as a `CKK_AES` key. Reported by AlexLaroche.
+* **An imported Ed25519 or Ed448 public key is a point of the curve**
+  (#76). OpenSSL's default provider takes any string of the right length,
+  so `C_CreateObject` stored keys that decode to no point, and points of
+  small order, under which a signature made without a private key verifies:
+  for the neutral element, on any message. The module now decodes the point
+  itself as RFC 8032 has it and refuses both with
+  `CKR_ATTRIBUTE_VALUE_INVALID`, whichever provider is loaded
+  (`src/fhsm_edwards.c`). Keys imported by an earlier version are not
+  checked again. `tests/test_import_checks.c`. Reported by AlexLaroche.
+* **`CKA_SEED` is checked against the `CKA_VALUE` beside it** (#76) when an
+  ML-KEM or ML-DSA private key is imported. It was not read: a seed of any
+  length, or another key's, was accepted. The wrong length is
+  `CKR_ATTRIBUTE_VALUE_INVALID`, a seed that does not give that key
+  `CKR_TEMPLATE_INCONSISTENT`. The seed is not stored, and a seed without
+  the value is still refused. Reported by AlexLaroche.
 
 ## [2.11.0] --- 2026-12-19
 

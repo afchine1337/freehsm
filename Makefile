@@ -191,6 +191,7 @@ LIB_SRC = \
     src/fhsm_pairwise.c               \
     src/fhsm_composite.c              \
     src/fhsm_hss.c                    \
+    src/fhsm_edwards.c                \
     src/fhsm_drbg.c                   \
     src/fhsm_tpm.c                    \
     src/fhsm_token_tpm.c              \
@@ -1273,6 +1274,12 @@ tests/test_session_slots: tests/test_session_slots.c libfreehsm.so
 tests/test_secret_len: tests/test_secret_len.c libfreehsm.so
 	$(CC) $(CFLAGS) -o $@ $< -ldl
 
+# An Ed25519 or Ed448 public key is a point of the curve, not of small order;
+# CKA_SEED is the seed of the CKA_VALUE beside it (#76). libcrypto expands the
+# seeds.
+tests/test_import_checks: tests/test_import_checks.c libfreehsm.so
+	$(CC) $(CFLAGS) -o $@ $< $(OPENSSL_LDFLAGS)
+
 # C_*Init with a NULL mechanism ends the active operation (#75).
 tests/test_init_null_cancel: tests/test_init_null_cancel.c libfreehsm.so
 	$(CC) $(CFLAGS) -o $@ $< -ldl
@@ -1715,6 +1722,7 @@ TEST_BINS = \
 	tests/test_session_slots \
 	tests/test_init_null_cancel \
 	tests/test_secret_len \
+	tests/test_import_checks \
 	tests/test_gcm_multipart_decrypt \
 	tests/test_single_part_after_update \
 	tests/test_usage_defaults \
@@ -1994,6 +2002,8 @@ tests: $(TEST_BINS) tools/fhsm-token tools/fhsm-csr tools/fhsm-ca tools/fhsm-sig
 		$(TEST_LD) ./tests/test_init_null_cancel
 	FHSM_INTEGRITY_ALLOW_UNSIGNED=1 FHSM_TOKENS_DIR=$$(mktemp -d) OPENSSL_CONF=/dev/null \
 		$(TEST_LD) ./tests/test_secret_len
+	FHSM_INTEGRITY_ALLOW_UNSIGNED=1 FHSM_TOKENS_DIR=$$(mktemp -d) OPENSSL_CONF=/dev/null \
+		$(TEST_LD) ./tests/test_import_checks
 	FHSM_INTEGRITY_ALLOW_UNSIGNED=1 FHSM_TOKENS_DIR=$$(mktemp -d) OPENSSL_CONF=/dev/null \
 		$(TEST_LD) ./tests/test_gcm_multipart_decrypt
 	FHSM_INTEGRITY_ALLOW_UNSIGNED=1 FHSM_TOKENS_DIR=$$(mktemp -d) OPENSSL_CONF=/dev/null \
