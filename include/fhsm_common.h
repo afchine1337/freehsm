@@ -237,6 +237,7 @@ typedef uint32_t fhsm_rv_t;
 #define FHSM_RV_PIN_INCORRECT               0x000000A0u
 #define FHSM_RV_PIN_LOCKED                  0x000000A4u
 #define FHSM_RV_SESSION_CLOSED              0x000000B0u
+#define FHSM_RV_SESSION_COUNT               0x000000B1u
 #define FHSM_RV_SESSION_HANDLE_INVALID      0x000000B3u
 #define FHSM_RV_SIGNATURE_INVALID           0x000000C0u
 #define FHSM_RV_TOKEN_NOT_PRESENT           0x000000E0u

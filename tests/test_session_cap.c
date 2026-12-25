@@ -84,8 +84,8 @@ int main(int argc, char **argv)
            n, (unsigned long)last);
 
     ok(n > 0, "the module opens at least one session");
-    ok(last == 0x00000002UL /* CKR_HOST_MEMORY */,
-       "the refusal past the cap is CKR_HOST_MEMORY, not a crash");
+    ok(last == 0x000000B1UL /* CKR_SESSION_COUNT */,
+       "the refusal past the cap is CKR_SESSION_COUNT (#73)");
     ok(n < CAP, "the cap is reached rather than exhausting the test");
 
     /* The last handle, which is the one every off-by-one lands on. */

@@ -380,7 +380,7 @@ PKCS#11 login state is per token per application; the second session's
 state. One process cannot hold two clients authenticated as different roles —
 which is §2b's isolation argument arriving from the other direction.
 
-**The cap is `FHSM_MAX_SESSIONS - 1`, 127 by default**, then `CKR_HOST_MEMORY`.
+**The cap is `FHSM_MAX_SESSIONS - 1`, 127 by default**, then `CKR_SESSION_COUNT`.
 It is a compile-time constant. Raising it is the obvious move for a service and
 was, until this measurement, unsafe: see the CHANGELOG entry for the four
 bounds that had to agree and did not. It is now one constant, checked by

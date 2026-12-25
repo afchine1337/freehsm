@@ -149,6 +149,12 @@ static void exercise(CK_SESSION_HANDLE s, const char *name, CK_ULONG mech,
        && C_VerifySignatureInit(s, NULL, 0, NULL, 0) == CKR_OK
        && C_VerifySignature(s, g_data, dl) == CKR_OPERATION_NOT_INITIALIZED,
        "a NULL mechanism cancels it");
+    ok(C_VerifySignatureInit(s, &m, vk, sig, sl) == CKR_OK
+       && C_VerifyInit(s, NULL, 0) == CKR_OK
+       && C_VerifySignature(s, g_data, dl) == CKR_OPERATION_NOT_INITIALIZED
+       && C_VerifyInit(s, &m, vk) == CKR_OK
+       && C_Verify(s, g_data, dl, sig, sl) == CKR_OK,
+       "  so does C_VerifyInit's (#75), and it can start its own");
 
     CK_RV r1 = ~0UL;
     ok(C_VerifySignatureInit(s, &m, vk, sig, sl) == CKR_OK

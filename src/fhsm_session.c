@@ -23,8 +23,9 @@
  * lives in fhsm_token.c; multiple sessions share the same token but
  * each is independent at the PKCS#11 level (operations, find-results).
  *
- * Allocated count is bounded by FHSM_MAX_SESSIONS (compile-time, default
- * 128). Beyond that, C_OpenSession returns FHSM_RV_HOST_MEMORY.
+ * Allocated count is bounded by FHSM_MAX_SESSIONS - 1 (compile-time, 127 by
+ * default: handle 0 is CK_INVALID_HANDLE), for all the slots together.
+ * Beyond that, C_OpenSession returns CKR_SESSION_COUNT.
  * ========================================================================= */
 
 #include "fhsm_common.h"
@@ -61,7 +62,10 @@ fhsm_rv_t fhsm_session_open(unsigned long slot, unsigned long flags,
         }
     }
     pthread_mutex_unlock(&g_sess_mu);
-    return FHSM_RV_HOST_MEMORY;
+    /* The answer PKCS#11 has for it (C_OpenSession). This was
+     * CKR_HOST_MEMORY, which told the caller to free memory rather than
+     * close a session (#73). */
+    return FHSM_RV_SESSION_COUNT;
 }
 
 fhsm_rv_t fhsm_session_close(unsigned long h) {
@@ -101,6 +105,21 @@ int fhsm_session_exists_on_slot(unsigned long slot) {
         found = g_sessions[i].in_use && g_sessions[i].slot == slot;
     pthread_mutex_unlock(&g_sess_mu);
     return found;
+}
+
+/* The sessions open on `slot`, and the read-write ones among them. */
+void fhsm_session_count(unsigned long slot, unsigned long *out_all,
+                         unsigned long *out_rw) {
+    unsigned long all = 0, rw = 0;
+    pthread_mutex_lock(&g_sess_mu);
+    for (size_t i = 1; i < FHSM_MAX_SESSIONS; ++i) {
+        if (!g_sessions[i].in_use || g_sessions[i].slot != slot) continue;
+        all++;
+        if (g_sessions[i].flags & 0x2UL) rw++;   /* CKF_RW_SESSION */
+    }
+    pthread_mutex_unlock(&g_sess_mu);
+    if (out_all) *out_all = all;
+    if (out_rw)  *out_rw  = rw;
 }
 
 /* 1 if a read-only session is open on token t. CKF_RW_SESSION is 0x2. */

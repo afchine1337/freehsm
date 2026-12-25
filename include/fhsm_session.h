@@ -49,6 +49,11 @@ int fhsm_session_ro_exists(const fhsm_token_t *t);
  * exists (CKR_SESSION_EXISTS). */
 int fhsm_session_exists_on_slot(unsigned long slot);
 
+/* The sessions open on `slot`, and how many of them are read-write, for
+ * C_GetTokenInfo. Either out pointer may be NULL. */
+void fhsm_session_count(unsigned long slot, unsigned long *out_all,
+                         unsigned long *out_rw);
+
 /* Drop every session without touching the tokens they point at. Used by the
  * post-fork reset in C_Initialize: a forked child inherits the parent's whole
  * session table -- handles, roles, token pointers -- and must not keep using

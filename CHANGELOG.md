@@ -30,6 +30,24 @@ project adheres to [Semantic Versioning](https://semver.org/).
   has LMS, refused where it has not. CI's two OpenSSL 4 jobs, the FIPS
   provider's included, are built with `enable-lms` and require the first.
 
+### Fixed
+* **`C_CloseAllSessions` closes the sessions of the slot it is given**
+  (#72). It refused every slot but 0 with `CKR_SLOT_ID_INVALID`, and on
+  slot 0 closed the sessions of all four: an application with tokens in
+  two slots that was done with one lost both. `tests/test_session_slots.c`.
+  Reported by AlexLaroche.
+* **The session limit is the one advertised, and says so when reached**
+  (#73). `C_GetTokenInfo` gave 128 where 127 can be opened, shared by the
+  slots, and counts of 0 whatever was open; it now gives 127 and the
+  sessions open on that slot, read-write ones apart. `C_OpenSession` past
+  the limit answers `CKR_SESSION_COUNT`, not `CKR_HOST_MEMORY`. Reported
+  by AlexLaroche.
+* **A NULL mechanism ends the active operation** (#75). `C_EncryptInit`,
+  `C_DecryptInit`, `C_DigestInit`, `C_SignInit` and `C_VerifyInit` answered
+  `CKR_ARGUMENTS_BAD` and left it active; PKCS#11 v3.0 and later has them
+  cancel it, as the message, recover and `C_VerifySignatureInit` forms
+  already did. `tests/test_init_null_cancel.c`. Reported by AlexLaroche.
+
 ## [2.11.0] --- 2026-12-19
 
 *Minor, no advisory. `fhsm-gui` gains an expert mode, which makes the
