@@ -1265,6 +1265,14 @@ tests/test_set_pin: tests/test_set_pin.c libfreehsm.so
 tests/test_set_pin_race: tests/test_set_pin_race.c libfreehsm.so
 	$(CC) $(CFLAGS) -pthread -o $@ $< -ldl
 
+# Sessions per slot: C_CloseAllSessions and the counts (#72, #73).
+tests/test_session_slots: tests/test_session_slots.c libfreehsm.so
+	$(CC) $(CFLAGS) -o $@ $< -ldl
+
+# C_*Init with a NULL mechanism ends the active operation (#75).
+tests/test_init_null_cancel: tests/test_init_null_cancel.c libfreehsm.so
+	$(CC) $(CFLAGS) -o $@ $< -ldl
+
 # AES-GCM decryption in parts: the tag is held back, then verified (#35).
 tests/test_gcm_multipart_decrypt: tests/test_gcm_multipart_decrypt.c libfreehsm.so
 	$(CC) $(CFLAGS) -o $@ $< -ldl
@@ -1700,6 +1708,8 @@ TEST_BINS = \
 	tests/test_public_token \
 	tests/test_set_pin \
 	tests/test_set_pin_race \
+	tests/test_session_slots \
+	tests/test_init_null_cancel \
 	tests/test_gcm_multipart_decrypt \
 	tests/test_single_part_after_update \
 	tests/test_usage_defaults \
@@ -1973,6 +1983,10 @@ tests: $(TEST_BINS) tools/fhsm-token tools/fhsm-csr tools/fhsm-ca tools/fhsm-sig
 		$(TEST_LD) ./tests/test_set_pin
 	FHSM_INTEGRITY_ALLOW_UNSIGNED=1 FHSM_TOKENS_DIR=$$(mktemp -d) OPENSSL_CONF=/dev/null \
 		$(TEST_LD) ./tests/test_set_pin_race
+	FHSM_INTEGRITY_ALLOW_UNSIGNED=1 FHSM_TOKENS_DIR=$$(mktemp -d) OPENSSL_CONF=/dev/null \
+		$(TEST_LD) ./tests/test_session_slots
+	FHSM_INTEGRITY_ALLOW_UNSIGNED=1 FHSM_TOKENS_DIR=$$(mktemp -d) OPENSSL_CONF=/dev/null \
+		$(TEST_LD) ./tests/test_init_null_cancel
 	FHSM_INTEGRITY_ALLOW_UNSIGNED=1 FHSM_TOKENS_DIR=$$(mktemp -d) OPENSSL_CONF=/dev/null \
 		$(TEST_LD) ./tests/test_gcm_multipart_decrypt
 	FHSM_INTEGRITY_ALLOW_UNSIGNED=1 FHSM_TOKENS_DIR=$$(mktemp -d) OPENSSL_CONF=/dev/null \

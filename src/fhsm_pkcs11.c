@@ -769,20 +769,18 @@ CK_RV C_WaitForSlotEvent(CK_FLAGS flags, CK_SLOT_ID *pSlot,
 
 /* PKCS#11 v3.2 §C.6.6.2 : C_CloseAllSessions
  *
- * Closes every open session that belongs to the given slot. The module
- * is a single-slot software token (slotID must be 0) ; we iterate the
- * session-handle range (1 .. FHSM_MAX_SESSIONS) and close each
- * handle that resolves to a non-NULL token via fhsm_session_token.
- * C_CloseSession is idempotent on stale handles and returns
- * CKR_SESSION_HANDLE_INVALID which we silently consume here. */
+ * Closes the sessions open on the given slot, and those only. It was
+ * written when the module had one slot and stayed so when it had four: any
+ * slot but 0 was refused, and slot 0 closed the sessions of every slot, so
+ * an application with two tokens that was done with one lost both (#72). */
 CK_RV C_CloseAllSessions(CK_SLOT_ID slotID) {
     FHSM_API_EXCLUSIVE(); FHSM_REQUIRE_INITIALIZED();
     if (fhsm_state_get() == FHSM_STATE_ERROR) return FHSM_RV_FUNCTION_FAILED;
-    if (slotID != 0) return 0x00000003UL;   /* CKR_SLOT_ID_INVALID */
+    if (slotID >= FHSM_MAX_SLOTS) return FHSM_RV_SLOT_ID_INVALID;
     for (CK_SESSION_HANDLE h = 1; h < FHSM_MAX_SESSIONS; h++) {
-        if (fhsm_session_token(h) != NULL) {
+        unsigned long on = 0;
+        if (fhsm_session_info(h, &on, NULL, NULL) == FHSM_RV_OK && on == slotID)
             (void)C_CloseSession(h);
-        }
     }
     return FHSM_RV_OK;
 }
@@ -1453,10 +1451,15 @@ CK_RV C_GetTokenInfo(CK_SLOT_ID slotID, CK_VOID_PTR pInfo) {
         else if (fs + 1 == FHSM_PIN_MAX_FAILED) info->flags |= CKF_SO_PIN_FINAL_TRY;
         if (fs > 0 && fs < FHSM_PIN_MAX_FAILED) info->flags |= CKF_SO_PIN_COUNT_LOW;
     }
-    info->ulMaxSessionCount     = 128;
-    info->ulSessionCount         = 0;
-    info->ulMaxRwSessionCount    = 128;
-    info->ulRwSessionCount       = 0;
+    /* What C_OpenSession can give, not the size of the table: handle 0 is
+     * never issued. The slots share it, so this is the most one token can
+     * have, while the others have none. The counts were always 0 (#73). */
+    unsigned long n_all = 0, n_rw = 0;
+    fhsm_session_count(slotID, &n_all, &n_rw);
+    info->ulMaxSessionCount     = FHSM_MAX_SESSIONS - 1;
+    info->ulSessionCount         = n_all;
+    info->ulMaxRwSessionCount    = FHSM_MAX_SESSIONS - 1;
+    info->ulRwSessionCount       = n_rw;
     info->ulMaxPinLen            = FHSM_PIN_MAX_LEN;
     info->ulMinPinLen            = FHSM_PIN_MIN_LEN;
     info->ulTotalPublicMemory    = 0;
@@ -3377,6 +3380,14 @@ static fhsm_op_t *op_slot(fhsm_op_t *table, CK_SESSION_HANDLE h) {
     return &table[h];
 }
 
+/* C_EncryptInit, C_DecryptInit, C_DigestInit, C_SignInit and C_VerifyInit
+ * with a NULL mechanism: the session's active operation of that kind ends,
+ * and what it held is released. With none active there is nothing to end,
+ * and that is CKR_OK too, as for the message, recover and
+ * C_VerifySignatureInit forms. These five answered CKR_ARGUMENTS_BAD and
+ * left the operation active (#75). Defined after op_reset. */
+static CK_RV op_cancel(fhsm_op_t *table, CK_SESSION_HANDLE h);
+
 /* Look up an attribute in a template ; returns the index or -1. */
 static long find_attr(CK_ATTRIBUTE *t, CK_ULONG n, CK_ATTRIBUTE_TYPE type) {
     for (CK_ULONG i = 0; i < n; ++i) if (t[i].type == type) return (long)i;
@@ -4361,7 +4372,7 @@ CK_RV C_DigestInit(CK_SESSION_HANDLE hSession, CK_MECHANISM *pMechanism) {
     FHSM_API_SHARED(); FHSM_REQUIRE_INITIALIZED();
     if (fhsm_state_get() == FHSM_STATE_ERROR) return FHSM_RV_FUNCTION_FAILED;
     if (fhsm_session_token(hSession) == NULL) return FHSM_RV_SESSION_HANDLE_INVALID;
-    if (!pMechanism) return FHSM_RV_ARGUMENTS_BAD;
+    if (!pMechanism) return op_cancel(g_op_dig, hSession);
     fhsm_op_t *op = op_slot(g_op_dig, hSession);
     if (!op) return FHSM_RV_SESSION_HANDLE_INVALID;
     if (op->active) return FHSM_RV_OPERATION_ACTIVE;
@@ -15118,6 +15129,18 @@ static void op_reset(fhsm_op_t *op) {
     memset(op, 0, sizeof(*op));
 }
 
+static CK_RV op_cancel(fhsm_op_t *table, CK_SESSION_HANDLE h) {
+    fhsm_op_t *op = op_slot(table, h);
+    if (!op) return FHSM_RV_SESSION_HANDLE_INVALID;
+    op_reset(op);
+    if (table == g_op_enc) memset(&g_oaep_enc[h], 0, sizeof(g_oaep_enc[h]));
+    if (table == g_op_dec) memset(&g_oaep_dec[h], 0, sizeof(g_oaep_dec[h]));
+    /* The verification may be C_VerifySignatureInit's, which keeps the
+     * signature apart. */
+    if (table == g_op_ver) vsig_clear(h);
+    return FHSM_RV_OK;
+}
+
 static void fhsm_session_ops_reset(CK_SESSION_HANDLE h) {
     if (h == 0 || h >= FHSM_MAX_SESSIONS) return;
     fhsm_op_t *tabs[] = { &g_op_enc[h], &g_op_dec[h], &g_op_sig[h],
@@ -16597,7 +16620,7 @@ CK_RV C_EncryptInit(CK_SESSION_HANDLE hSession, CK_MECHANISM *pMechanism,
     FHSM_API_SHARED(); FHSM_REQUIRE_INITIALIZED();
     if (fhsm_state_get() == FHSM_STATE_ERROR) return FHSM_RV_FUNCTION_FAILED;
     if (fhsm_session_token(hSession) == NULL) return FHSM_RV_SESSION_HANDLE_INVALID;
-    if (!pMechanism) return FHSM_RV_ARGUMENTS_BAD;
+    if (!pMechanism) return op_cancel(g_op_enc, hSession);
     if (fhsm_nonfips_enc_rejected(pMechanism->mechanism)) return FHSM_RV_MECHANISM_INVALID;
     if (!fhsm_cipher_mech_valid(pMechanism->mechanism)) return FHSM_RV_MECHANISM_INVALID;
     { CK_RV kc = fhsm_require_key(fhsm_session_token(hSession), hKey); if (kc != FHSM_RV_OK) return kc; }
@@ -17046,7 +17069,7 @@ CK_RV C_DecryptInit(CK_SESSION_HANDLE hSession, CK_MECHANISM *pMechanism,
     FHSM_API_SHARED(); FHSM_REQUIRE_INITIALIZED();
     if (fhsm_state_get() == FHSM_STATE_ERROR) return FHSM_RV_FUNCTION_FAILED;
     if (fhsm_session_token(hSession) == NULL) return FHSM_RV_SESSION_HANDLE_INVALID;
-    if (!pMechanism) return FHSM_RV_ARGUMENTS_BAD;
+    if (!pMechanism) return op_cancel(g_op_dec, hSession);
     if (fhsm_nonfips_enc_rejected(pMechanism->mechanism)) return FHSM_RV_MECHANISM_INVALID;
     if (!fhsm_cipher_mech_valid(pMechanism->mechanism)) return FHSM_RV_MECHANISM_INVALID;
     { CK_RV kc = fhsm_require_key(fhsm_session_token(hSession), hKey); if (kc != FHSM_RV_OK) return kc; }
@@ -17781,7 +17804,7 @@ CK_RV C_SignInit(CK_SESSION_HANDLE hSession, CK_MECHANISM *pMechanism,
     FHSM_API_SHARED(); FHSM_REQUIRE_INITIALIZED();
     if (fhsm_state_get() == FHSM_STATE_ERROR) return FHSM_RV_FUNCTION_FAILED;
     if (fhsm_session_token(hSession) == NULL) return FHSM_RV_SESSION_HANDLE_INVALID;
-    if (!pMechanism) return FHSM_RV_ARGUMENTS_BAD;
+    if (!pMechanism) return op_cancel(g_op_sig, hSession);
     switch (pMechanism->mechanism) {
         case CKM_SHA_1_HMAC_INIT_VAL:
         case CKM_SHA224_HMAC_INIT_VAL:
@@ -18825,7 +18848,7 @@ CK_RV C_VerifyInit(CK_SESSION_HANDLE hSession, CK_MECHANISM *pMechanism,
     FHSM_API_SHARED(); FHSM_REQUIRE_INITIALIZED();
     if (fhsm_state_get() == FHSM_STATE_ERROR) return FHSM_RV_FUNCTION_FAILED;
     if (fhsm_session_token(hSession) == NULL) return FHSM_RV_SESSION_HANDLE_INVALID;
-    if (!pMechanism) return FHSM_RV_ARGUMENTS_BAD;
+    if (!pMechanism) return op_cancel(g_op_ver, hSession);
     switch (pMechanism->mechanism) {
         case CKM_SHA_1_HMAC_INIT_VAL:
         case CKM_SHA224_HMAC_INIT_VAL:
