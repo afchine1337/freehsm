@@ -1706,13 +1706,36 @@ static const uint8_t *section_find(const uint8_t *body, size_t n, size_t *len) {
     return p;
 }
 
+/* Did the operator ask for this token's store to be recovered from 32 zero
+ * bytes? By its serial number, so that a setting left behind opens no other
+ * token to a store anyone could have written. */
+static int zero_key_asked(const fhsm_token_t *t) {
+    const char *v = getenv("FHSM_RECOVER_ZERO_KEY_STORE");
+    return v && *v && strcmp(v, t->serial) == 0;
+}
+
+static void zero_key_report(const fhsm_token_t *t, int taken, fhsm_rv_t rv) {
+    (void)fhsm_audit_event(FHSM_EV_STORE_ZERO_KEY, -1, -1, t->logged_in, rv,
+                           "store", taken ? "recovered" : "refused",
+                           "serial", t->serial, FHSM_AUDIT_END);
+    if (taken) return;
+    fprintf(stderr,
+        "[freehsm-c] WARNING : the objects of token %s are encrypted under a\n"
+        "  key of 32 zero bytes, and were not loaded. FreeHSM 2.5.0 and earlier\n"
+        "  could leave them so after a wrong PIN; anyone able to write the token\n"
+        "  file can also have put them there. The file is unchanged. See\n"
+        "  docs/AGD_OPE.md, 4.5b, before recovering them.\n",
+        t->serial);
+}
+
 /* Decrypt the store in `body` with the DEK and take it into objects[].
  *
- * With `login`, a store under 32 zero bytes is accepted too. Up to 2.5.0 a
- * wrong PIN after a logout re-encrypted the blob under a DEK of 32 zero bytes
- * (see dek_live). Such a store is readable by anyone and by nobody else; it
- * is read here once more so that the owner gets the objects back, and the
- * write that follows the login puts them back under the real DEK. */
+ * Up to 2.5.0 a wrong PIN after a logout re-encrypted the blob under a DEK of
+ * 32 zero bytes (see dek_live). From 2.5.1 a login read such a store like any
+ * other, so that its owner got the objects back -- but anyone can encrypt
+ * under 32 zero bytes, so whoever could write the file could put objects in
+ * the token. With `login`, such a store is still recognized; it is taken in
+ * only if zero_key_asked, and refused, untouched on disk, otherwise. */
 static fhsm_rv_t store_take(fhsm_token_t *t, const uint8_t *body, size_t n,
                             int login) {
     size_t sec_len = 0;
@@ -1736,6 +1759,7 @@ static fhsm_rv_t store_take(fhsm_token_t *t, const uint8_t *body, size_t n,
             FHSM_SLICE(t->dek, DEK_LEN), FHSM_SLICE(nonce, 12),
             FHSM_SLICE(t->serial, strlen(t->serial)),
             FHSM_SLICE(ct, ct_len), ct + ct_len, pt, &pt_len);
+    int zero_key = 0;
     if (rv != FHSM_RV_OK && login) {
         static const uint8_t zero_dek[DEK_LEN];
         pt_len = ct_len;
@@ -1743,8 +1767,21 @@ static fhsm_rv_t store_take(fhsm_token_t *t, const uint8_t *body, size_t n,
                 FHSM_SLICE(zero_dek, DEK_LEN), FHSM_SLICE(nonce, 12),
                 FHSM_SLICE(t->serial, strlen(t->serial)),
                 FHSM_SLICE(ct, ct_len), ct + ct_len, pt, &pt_len);
+        zero_key = rv == FHSM_RV_OK;
+        if (zero_key && !zero_key_asked(t)) {
+            rv = FHSM_RV_FUNCTION_FAILED;
+            zero_key_report(t, 0, rv);
+        }
     }
     if (rv == FHSM_RV_OK) rv = reconcile(t, pt, pt_len, 0, sec, sec_len, login);
+    if (rv == FHSM_RV_OK && zero_key) {
+        /* Nothing says who wrote these: CKA_TRUSTED is the SO's to give
+         * again, as for a pending object. */
+        for (uint32_t i = 0; i < t->object_count; ++i)
+            if (t->objects[i].owner_session == 0)
+                t->objects[i].flags &= (uint8_t)~FHSM_OBJF_TRUSTED;
+        zero_key_report(t, 1, rv);
+    }
     if (rv == FHSM_RV_OK) {
         t->have_blob = 1;
         memcpy(t->blob_nonce, nonce, sizeof(t->blob_nonce));

@@ -418,9 +418,10 @@ from the file; it fails three times without the fix.
 
 **If you ran an affected version.**
 
-- A store re-encrypted under the zero key is read by v2.5.1 at the next
-  correct login and re-encrypted at once under the token's DEK. Log in once
-  after upgrading. Any copy of the token file taken while it was in that
+- A store re-encrypted under the zero key is read by v2.5.1 to v2.11.0 at
+  the next correct login and re-encrypted at once under the token's DEK. Log
+  in once after upgrading. From v2.12.0 it is read only on request: see
+  `docs/AGD_OPE.md` §4.5b. Any copy of the token file taken while it was in that
   state — a backup, a snapshot, a file copied elsewhere — still opens with
   the zero key: if such copies may have left your control, treat the keys
   in it as exposed and replace them.

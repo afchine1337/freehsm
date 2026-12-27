@@ -339,7 +339,8 @@ regular file; each is HMAC-chained. The SO MUST :
    ```
 2. Investigate every `login_fail` and `login_locked` event, every
    `state_transition` with `"to":"ERROR"` (its `reason` says what latched the
-   module), every `key_value_read`, and runs of `verify` lines refused with
+   module), every `key_value_read`, every `store_zero_key` (§4.5b), and runs of
+   `verify` lines refused with
    `CKR_SIGNATURE_INVALID` (`0xc0`): forged MACs or signatures being tried.
    `login_throttled` and `integrity_fail` are defined but no longer written: a
    PIN attempt waits out its delay instead of being refused (§4.2), and a
@@ -385,6 +386,33 @@ Token files are encrypted at rest under the operator PIN(s). Backups are therefo
 - Use `cp --preserve=mode,ownership,timestamps` (or `rsync -a`).
 - Store backups on encrypted media (LUKS, GCM-encrypted tar, KMS-sealed envelope).
 - Back up the audit logs with the token files, and the audit key (§4.4) separately from both: the chain is authenticated by that key, not by anything in the token file, so a log is verifiable only as long as its key survives.
+
+### 4.5b Store under a zero key
+
+Up to 2.5.0 a wrong PIN could leave a token's objects encrypted under a key
+of 32 zero bytes. Anyone able to write the token file can also make such a
+store, so from 2.12.0 a login does not load one. The PIN still opens the
+token, but its objects are missing, nothing can be added to them, and the
+file is not changed. The audit log has a `store_zero_key` line saying
+`refused`, and stderr a warning with the token's full serial number
+(`C_GetTokenInfo` has room for its first 16 characters only).
+
+Recover the store only if this token was used with 2.5.0 or earlier and has
+not been opened with the right PIN since. Otherwise treat the file as
+tampered with, and restore a backup.
+
+1. Copy the token file somewhere safe.
+2. Log in once, as the user, with the serial number from the warning:
+   ```bash
+   FHSM_RECOVER_ZERO_KEY_STORE=FHSM-0123456789abcdef \
+     pkcs11-tool --module /path/to/libfreehsm.so --login -O
+   ```
+   The objects are loaded and encrypted under the token's own key again.
+   Do not set the variable anywhere permanent.
+3. Check that every object listed is one of yours. `CKA_TRUSTED` is cleared
+   on all of them: the SO sets it again where it belongs.
+4. Replace the keys. Whoever read the file while it was in that state could
+   decrypt them.
 
 ### 4.6 Logout discipline
 
