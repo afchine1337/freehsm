@@ -2700,6 +2700,11 @@ CK_RV C_InitToken(CK_SLOT_ID slotID, CK_UTF8CHAR_PTR pPin, CK_ULONG ulPinLen,
      * the objects. fhsm_token_verify_pin counts and throttles the failures,
      * as C_Login does. */
     fhsm_rv_t rv;
+    /* The slots are looked at once. A token another process has created there
+     * since is a token too, and not to be written over without its SO PIN. */
+    struct stat tok_st;
+    if (!g_slots[slotID].present && stat(g_slots[slotID].path, &tok_st) == 0)
+        g_slots[slotID].present = 1;
     if (g_slots[slotID].present) {
         fhsm_token_t *t = fhsm_slot_token(slotID);
         if (!t) { fhsm_zeroize(pin, sizeof(pin)); return FHSM_RV_FUNCTION_FAILED; }

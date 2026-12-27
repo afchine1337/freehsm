@@ -78,7 +78,7 @@ object_count × 5 620-byte records
 
 | Offset | Size | Field | Notes |
 |---|---|---|---|
-| 0 | 4 | `handle` | CK_OBJECT_HANDLE, opaque |
+| 0 | 4 | `handle` | the object's number in the file (see "Several processes on one token") |
 | 4 | 4 | `class` | `CKO_SECRET_KEY`, … |
 | 8 | 4 | `key_type` | `CKK_AES`, … |
 | 12 | 4 | `value_len` | actual bytes used in `value` |
@@ -265,11 +265,9 @@ store (#45).
   the record came from a section anyone who can write the file can write,
   and only the SO sets `CKA_TRUSTED`. The write that follows encrypts them in
   the blob.
-* **Several processes.** Each write, with or without the DEK, first reads the
-  section on disk and takes in the pending objects another process made
-  since, by the same rule, so that rewriting the section or the blob from
-  memory does not drop them. A pending object this process destroyed is not
-  taken back.
+* **Several processes.** Pending objects follow the rule below, "Several
+  processes on one token". Between processes a pending record is known by
+  its tag.
 * **Not authenticated.** Whoever can write the file can add a pending
   object, which the next login takes into the store. It is an object a
   public session could have made through the module, with `CKA_TRUSTED`
@@ -282,6 +280,54 @@ store (#45).
 
 `tests/test_public_token.c` follows pending objects across `C_Initialize`, a
 second process and the login.
+
+## Several processes on one token
+
+Every process that uses a token holds it in memory, and a change rewrites the
+whole file. Up to 2.11.0 the file was rewritten from that memory as it had
+been read at the login. With two processes on one token, the second to write
+dropped the keys the first had made since, brought back the ones it had
+destroyed, and put back its old PIN and its old count of failed logins. Every
+call had answered `CKR_OK`. Only pending objects were merged.
+
+Since 2.12.0 a change is made under a lock, on what the file holds then:
+
+1. **Lock.** `<path>.lock` is created beside the token file (`0600`), locked
+   with `flock(2)` and left in place. It holds nothing. A login holds the
+   lock while it derives the key from the PIN, so failures in several
+   processes are counted one by one.
+2. **Read.** The header is read again, and the blob when its nonce is not the
+   one last seen; every write of the blob draws a fresh nonce. Objects other
+   processes made are added, those they destroyed are removed, attributes
+   they changed are taken.
+3. **Change and write**, as before: `<path>.tmp`, `fsync`, `rename`. A write
+   that only concerns the header -- a PIN, a failure count -- copies the rest
+   of the file as it is.
+
+A change to a session object, which is not in the file, does none of this. If
+the lock cannot be had or the file cannot be read, the change is refused and
+nothing is written. A login still works in a directory the process may only
+read; there its failure count is kept in memory.
+
+`C_FindObjectsInit` and `C_GetTokenInfo` read the file again when it has
+changed, without the lock.
+
+**Numbers and handles.** The `handle` field of a record is the object's number
+in the file, the same for every process and given once under the lock. The
+handle an application sees is usually that number, but not always: a session
+object of one process and a token object made by another take the same next
+number. The module keeps the two apart, and an object keeps its handle in a
+process whatever the others do. The record formats are unchanged.
+
+**A re-initialized token.** `C_InitToken` in another process gives the file a
+new serial. A process that was logged in to the old token finds this at its
+next change or search: it is logged out, its private objects are gone, and it
+answers `CKR_USER_NOT_LOGGED_IN`.
+
+**Versions.** Every process on a token must run 2.12.0 or later. An older one
+takes no lock and rewrites the file from its memory.
+
+`tests/test_multiproc_store.c` runs each case with processes of its own.
 
 ## Regression note: a wrong PIN and the blob (2.5.1)
 

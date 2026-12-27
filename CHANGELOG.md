@@ -31,6 +31,19 @@ project adheres to [Semantic Versioning](https://semver.org/).
   provider's included, are built with `enable-lms` and require the first.
 
 ### Fixed
+* **Several processes on one token no longer undo each other's changes.**
+  A change rewrites the token file, and it was rewritten from what the
+  process had read at its login. A second process logged in to the same
+  token dropped the keys the first had made since, brought back the ones
+  it had destroyed, and put back the PIN and the count of failed logins it
+  had read; every call answered `CKR_OK`. A change is now made under a lock
+  (`<token file>.lock`), after reading the file again, and a search finds
+  what other processes made. Handles do not change. `C_InitToken` in
+  another process logs this one out, and `C_InitToken` on a slot where
+  another process has just created a token asks for its SO PIN instead of
+  replacing it. The file format is unchanged. Every process on a token must
+  run this version: an older one takes no lock
+  (`docs/TOKEN_STORE_FORMAT.md`). `tests/test_multiproc_store.c`.
 * **`C_CloseAllSessions` closes the sessions of the slot it is given**
   (#72). It refused every slot but 0 with `CKR_SLOT_ID_INVALID`, and on
   slot 0 closed the sessions of all four: an application with tokens in
