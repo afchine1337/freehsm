@@ -1258,6 +1258,10 @@ tests/test_public_session: tests/test_public_session.c libfreehsm.so
 tests/test_public_token: tests/test_public_token.c libfreehsm.so
 	$(CC) $(CFLAGS) -o $@ $< -ldl
 
+# Several processes on one token: no change of one undoes another's.
+tests/test_multiproc_store: tests/test_multiproc_store.c libfreehsm.so
+	$(CC) $(CFLAGS) -o $@ $< -ldl
+
 # C_SetPIN changes a PIN in an R/W user, R/W SO or R/W public session (#36).
 tests/test_set_pin: tests/test_set_pin.c libfreehsm.so
 	$(CC) $(CFLAGS) -o $@ $< -ldl
@@ -1717,6 +1721,7 @@ TEST_BINS = \
 	tests/test_private_attr \
 	tests/test_public_session \
 	tests/test_public_token \
+	tests/test_multiproc_store \
 	tests/test_set_pin \
 	tests/test_set_pin_race \
 	tests/test_session_slots \
@@ -1992,6 +1997,8 @@ tests: $(TEST_BINS) tools/fhsm-token tools/fhsm-csr tools/fhsm-ca tools/fhsm-sig
 		$(TEST_LD) ./tests/test_public_session
 	FHSM_INTEGRITY_ALLOW_UNSIGNED=1 FHSM_TOKENS_DIR=$$(mktemp -d) OPENSSL_CONF=/dev/null \
 		$(TEST_LD) ./tests/test_public_token
+	FHSM_INTEGRITY_ALLOW_UNSIGNED=1 FHSM_TOKENS_DIR=$$(mktemp -d) OPENSSL_CONF=/dev/null \
+		$(TEST_LD) ./tests/test_multiproc_store
 	FHSM_INTEGRITY_ALLOW_UNSIGNED=1 FHSM_TOKENS_DIR=$$(mktemp -d) OPENSSL_CONF=/dev/null \
 		$(TEST_LD) ./tests/test_set_pin
 	FHSM_INTEGRITY_ALLOW_UNSIGNED=1 FHSM_TOKENS_DIR=$$(mktemp -d) OPENSSL_CONF=/dev/null \

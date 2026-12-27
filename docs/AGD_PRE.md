@@ -107,6 +107,7 @@ sudo install -d -o freehsm -g freehsm -m 700 \
 | `/opt/freehsm/lib/libfreehsm.so` | root       | 0755 | The cryptographic module             |
 | `/etc/freehsm/freehsm.conf`            | root       | 0644 | Module config, the only path read     |
 | `/var/lib/freehsm/tokens/slot*.tok`     | freehsm    | 0600 | Encrypted token files                |
+| `/var/lib/freehsm/tokens/slot*.tok.lock` | freehsm   | 0600 | Empty lock files, one per token; leave in place |
 | `/var/lib/freehsm/audit/slot*.audit.log` | freehsm   | 0600 | HMAC-chained audit logs              |
 | `/var/lib/freehsm/kek/*.kek`            | freehsm    | 0600 | Local KMS KEK material (if used)     |
 

@@ -40,6 +40,7 @@
 #include "fhsm_token_tpm.h"
 #include "fhsm_apilock.h"
 
+#include <errno.h>
 #include <fcntl.h>
 #include <pthread.h>
 #include <stdio.h>
@@ -47,6 +48,7 @@
 #include <string.h>
 #include <time.h>
 #include <unistd.h>
+#include <sys/file.h>
 #include <sys/stat.h>
 
 /* ---------------------------------------------------------------------------
@@ -129,6 +131,8 @@ _Static_assert(FHSM_SECURE_HEAP_BYTES
 
 typedef struct fhsm_object_s {
     uint32_t handle;        /* CK_OBJECT_HANDLE, opaque to PKCS#11 caller */
+    uint32_t sid;           /* a token object's number in the file, the same
+                             * for every process; 0 for a session object */
     uint32_t class;         /* CKO_SECRET_KEY, CKO_DATA, ... */
     uint32_t key_type;      /* CKK_AES, CKK_GENERIC_SECRET, ... */
     uint32_t value_len;     /* actual key bytes used */
@@ -214,6 +218,7 @@ typedef struct fhsm_object_s {
      * while the object is pending, and kept in memory after. Handles cannot
      * serve: two processes give the same one to different objects. */
     uint8_t  pending_tag[FHSM_PENDING_TAG_LEN];
+    uint8_t  seen;          /* reconcile()'s own mark */
 } fhsm_object_t;
 
 
@@ -255,6 +260,8 @@ struct fhsm_token_s {
     fhsm_object_t  objects[FHSM_MAX_OBJECTS];
     uint32_t       object_count;
     uint32_t       next_handle;
+    uint32_t       next_sid;         /* the next number to give in the file */
+    uint32_t       ident_below;      /* see handle_for */
     int            objects_dirty;
     int            objects_loaded;   /* 1 after first successful load */
     /* 1 while objects[] holds only the public view, read in clear from the
@@ -269,6 +276,16 @@ struct fhsm_token_s {
      * that same write replaces it. A ring of the last FHSM_PENDING_GONE_MAX. */
     struct { uint8_t tag[FHSM_PENDING_TAG_LEN]; } pending_gone[FHSM_PENDING_GONE_MAX];
     uint32_t       pending_gone_n;
+
+    /* The file as this process last read or wrote it: see "Several processes
+     * on one token file". */
+    int            lock_fd;          /* the lock file while held, else -1 */
+    int            have_blob;        /* objects[] came from a blob, */
+    uint8_t        blob_nonce[12];   /* with this nonce */
+    int            stale;            /* a write failed: memory may be ahead */
+    int            fail_unsaved;     /* a failed PIN is not in the file yet */
+    int            file_seen;
+    struct stat    file_st;
 };
 
 #define DEK_LEN   32
@@ -292,8 +309,9 @@ static uint64_t throttle_delay_ms(uint32_t fails) {
     return d > FHSM_PIN_THROTTLE_MAX_MS ? FHSM_PIN_THROTTLE_MAX_MS : d;
 }
 
-/* Sleep `ms` with t->mu released; the caller holds it before and after, and
- * must look at the token again since anything may have changed meanwhile.
+/* Sleep `ms` with t->mu and the file lock released; the caller holds t->mu
+ * before and after, and must lock the file and look at the token again since
+ * anything may have changed meanwhile.
  *
  * A PIN attempt inside the throttle waits instead of being refused. Up to
  * 2.5.0 it got FHSM_RV_PIN_THROTTLED; but a load re-imposes the delay from
@@ -302,7 +320,9 @@ static uint64_t throttle_delay_ms(uint32_t fails) {
  * throttle running every time, and after a single wrong PIN the correct one
  * was refused in every new process, for good. Waiting keeps one attempt per
  * delay, and a restart still does not skip it. */
+static void file_unlock(fhsm_token_t *t);
 static void throttle_sleep(fhsm_token_t *t, uint64_t ms) {
+    file_unlock(t);
     pthread_mutex_unlock(&t->mu);
     struct timespec ts = { (time_t)(ms / 1000), (long)(ms % 1000) * 1000000L };
     while (nanosleep(&ts, &ts) != 0) { }
@@ -681,7 +701,8 @@ static int tag_set(const uint8_t *g) {
 }
 
 /* Is the pending object `o`, read from the section on disk, one this process
- * holds already or destroyed? Held: a token object with its tag -- the same
+ * holds already or destroyed? (Or `o` is itself in objects[], and the question
+ * is whether another one there is the same.) Held: a token object with its tag -- the same
  * object, renamed or not, taken into the store or not; or, the tag being
  * written only while an object is pending, a token object of the same class,
  * key type, value, label and CKA_ID: another process's login took it into the
@@ -690,7 +711,7 @@ static int pending_held(const fhsm_token_t *t, const fhsm_object_t *o) {
     const int tagged = tag_set(o->pending_tag);
     for (uint32_t i = 0; i < t->object_count; ++i) {
         const fhsm_object_t *m = &t->objects[i];
-        if (m->owner_session != 0) continue;
+        if (m == o || m->owner_session != 0) continue;
         if (tagged && memcmp(m->pending_tag, o->pending_tag, FHSM_PENDING_TAG_LEN) == 0)
             return 1;
         if (m->class != o->class || m->key_type != o->key_type
@@ -713,6 +734,14 @@ static int pending_held(const fhsm_token_t *t, const fhsm_object_t *o) {
 static int handle_taken(const fhsm_token_t *t, uint32_t h) {
     for (uint32_t i = 0; i < t->object_count; ++i)
         if (t->objects[i].handle == h) return 1;
+    return 0;
+}
+
+/* Does a token object other than `self` have this number in the file? */
+static int sid_taken(const fhsm_token_t *t, uint32_t sid, const fhsm_object_t *self) {
+    for (uint32_t i = 0; i < t->object_count; ++i)
+        if (&t->objects[i] != self && t->objects[i].owner_session == 0
+            && t->objects[i].sid == sid) return 1;
     return 0;
 }
 
@@ -771,6 +800,24 @@ static fhsm_rv_t obj_alloc_value(fhsm_object_t *o, size_t len, int sensitive) {
     }
     return FHSM_RV_OK;
 }
+/* An object that is sensitive has its value in the secure heap. CKA_SENSITIVE
+ * is one-way FALSE->TRUE, so a value allocated in plain malloc can become
+ * sensitive after the fact. Migrate it rather than leave the newly-sensitive
+ * key pageable -- the guarantee has to follow the attribute, not the moment
+ * of allocation (#127). The old block may be borrowed by a running C_Sign:
+ * parked, not freed, until no call is in flight (#111-prep). */
+static fhsm_rv_t obj_value_secure(fhsm_object_t *o) {
+    if (!(o->flags & FHSM_OBJF_SENSITIVE) || o->value_secure
+        || !o->value || !o->value_len) return FHSM_RV_OK;
+    uint8_t *sec = fhsm_secure_malloc(o->value_len);
+    if (!sec) return FHSM_RV_DEVICE_MEMORY;
+    memcpy(sec, o->value, o->value_len);
+    fhsm_api_free_value(o->value, o->value_len, 0);
+    o->value = sec;
+    o->value_secure = 1;
+    return FHSM_RV_OK;
+}
+
 /* Free every object value slot (not just [0,object_count)) so partial
  * allocations from a failed load are also reclaimed, then reset count. */
 static void objects_free_all(fhsm_token_t *t) {
@@ -830,7 +877,7 @@ static size_t serialize_record(const fhsm_object_t *o, uint8_t *out) {
     uint32_t rec_len = FHSM_OBJ_REC_V5_FIXED + o->value_len;
     put_u32_le(out, rec_len);
     uint8_t *r = out + 4;
-    put_u32_le(r + 0,  o->handle);
+    put_u32_le(r + 0,  o->sid);
     put_u32_le(r + 4,  o->class);
     put_u32_le(r + 8,  o->key_type);
     put_u32_le(r + 12, o->value_len);
@@ -906,7 +953,7 @@ static size_t serialize_objects(const fhsm_token_t *t, uint8_t *out,
     for (uint32_t i = 0; i < t->object_count; ++i)
         if (obj_serialized(&t->objects[i], public_only)) token_count++;
     put_u32_le(out + 4, token_count);
-    put_u32_le(out + 8, t->next_handle);
+    put_u32_le(out + 8, t->next_sid);
     size_t off = 12;
     for (uint32_t i = 0; i < t->object_count; ++i) {
         const fhsm_object_t *o = &t->objects[i];
@@ -1107,9 +1154,10 @@ static fhsm_rv_t get_policy_tmpl(const uint8_t *p, uint8_t *out_count,
 /* One v4 or v5 record at `r`, after its length, into `o`, zeroed by the
  * caller. `rec_len` is bounded by the caller. On failure a value may have been
  * allocated: the caller frees it. */
-static fhsm_rv_t parse_record(fhsm_object_t *o, const uint8_t *r,
-                              uint32_t rec_len, uint32_t fixed) {
+static fhsm_rv_t parse_record_fields(fhsm_object_t *o, const uint8_t *r,
+                                     uint32_t rec_len, uint32_t fixed) {
     o->handle    = get_u32_le(r + 0);
+    o->sid       = o->handle;
     o->class     = get_u32_le(r + 4);
     o->key_type  = get_u32_le(r + 8);
     o->value_len = get_u32_le(r + 12);
@@ -1171,6 +1219,14 @@ static fhsm_rv_t parse_record(fhsm_object_t *o, const uint8_t *r,
         memcpy(o->hash_subj, q + 8, o->hash_subj_len);
         memcpy(o->hash_iss, q + 8 + FHSM_OBJ_CERT_HASH_MAX, o->hash_iss_len);
     }
+    return FHSM_RV_OK;
+}
+
+/* The same, with the value copied. */
+static fhsm_rv_t parse_record(fhsm_object_t *o, const uint8_t *r,
+                              uint32_t rec_len, uint32_t fixed) {
+    fhsm_rv_t rv = parse_record_fields(o, r, rec_len, fixed);
+    if (rv != FHSM_RV_OK) return rv;
     if (o->value_len) {
         fhsm_rv_t ar = obj_alloc_value(o, o->value_len,
                                         (o->flags & FHSM_OBJF_SENSITIVE) != 0);
@@ -1228,180 +1284,656 @@ static fhsm_rv_t parse_objects(fhsm_token_t *t, const uint8_t *buf, size_t len) 
 }
 
 /* ---------------------------------------------------------------------------
- * Read the encrypted object blob (if any) from the on-disk file, decrypt
- * with the DEK, and populate t->objects. Called from fhsm_token_login.
- * If there is no blob (e.g. fresh token), objects_loaded is set to 1
- * with object_count=0. objects_decrypt_load, below, keeps the session
- * objects across it.
+ * Several processes on one token file.
+ *
+ * Every process holds the token in memory and a change rewrites the whole
+ * file. Until 2.12.0 it was rewritten from that memory alone, as it had been
+ * read at the login: the keys another process had made since were gone, the
+ * ones it had destroyed came back, and so did the PIN it had changed and the
+ * failed logins it had counted. Only the pending objects of a public session
+ * were merged (#45).
+ *
+ * A change is now made in three steps, under a lock on `<path>.lock` that
+ * every process takes: read what the others wrote, make the change, write.
+ * Between two changes the memory of a process holds nothing the file does
+ * not, so there is nothing to merge: what the file says is taken.
+ *
+ *  - token_edit_begin / token_unlock bracket a change. A session object is
+ *    never in the file, and changing one takes no lock and reads nothing.
+ *  - token_sync reads the file. It costs two short reads when the encrypted
+ *    store has not changed, which its nonce tells: every write of it draws a
+ *    fresh one.
+ *  - token_refresh is the same for a search, without the lock: the file is
+ *    replaced by rename, so one open sees one version of it. It does nothing
+ *    while the file is the one last seen.
+ *
+ * An object is named in the file by the number it was given there (`sid`),
+ * and to the application by its handle. The two are the same for most
+ * objects, and cannot be for all: a session object here and a token object
+ * made by another process take the same next number. The file keeps its
+ * format: `sid` is what the record's handle field holds.
+ *
+ * All the processes must run a version that does this. An older one takes no
+ * lock and rewrites the file from its memory.
  * ----------------------------------------------------------------------- */
-static fhsm_rv_t objects_load_blob(fhsm_token_t *t) {
-    objects_free_all(t);   /* reclaim any values from a prior login (#125) */
-    t->objects_public = 0; /* the public view gives way to the store */
-    int fd = open(t->path, O_RDONLY | O_CLOEXEC);
-    if (fd < 0) return FHSM_RV_TOKEN_NOT_PRESENT;
-    struct stat st;
-    if (fstat(fd, &st) < 0) { close(fd); return FHSM_RV_FUNCTION_FAILED; }
-    if ((size_t)st.st_size <= FHSM_TOK_FILE_SZ) {
-        /* No blob appended : empty object store. */
-        close(fd);
-        t->object_count = 0;
-        t->next_handle  = 1;
-        t->objects_loaded = 1;
-        t->objects_dirty  = 0;
-        return FHSM_RV_OK;
-    }
-    /* Skip the 317-byte header. */
-    if (lseek(fd, FHSM_TOK_FILE_SZ, SEEK_SET) < 0) {
-        close(fd); return FHSM_RV_FUNCTION_FAILED;
-    }
-    uint8_t hdr[4 + 12];
-    if (read(fd, hdr, sizeof(hdr)) != (ssize_t)sizeof(hdr)) {
-        close(fd); return FHSM_RV_FUNCTION_FAILED;
-    }
-    uint32_t ct_len = get_u32_le(hdr);
-    if (ct_len == FHSM_PUB_MAGIC) {
-        /* A section and no blob: every object of the token was made without
-         * a login (#45). The store is empty; the login takes them in. */
-        close(fd);
-        t->object_count = 0;
-        t->next_handle  = 1;
-        t->objects_loaded = 1;
-        t->objects_dirty  = 0;
-        return FHSM_RV_OK;
-    }
-    uint8_t nonce[12]; memcpy(nonce, hdr + 4, 12);
-    if (ct_len == 0 || ct_len > FHSM_OBJ_BLOB_MAX) { close(fd); return FHSM_RV_FUNCTION_FAILED; }
-    uint8_t *ct = malloc(ct_len + 16);
-    if (!ct) { close(fd); return FHSM_RV_HOST_MEMORY; }
-    if (read(fd, ct, ct_len + 16) != (ssize_t)(ct_len + 16)) {
-        free(ct); close(fd); return FHSM_RV_FUNCTION_FAILED;
-    }
-    close(fd);
 
+/* The lock file is never removed, so that two processes cannot hold two
+ * different ones; one removed by hand meanwhile is noticed and opened again.
+ * flock(2) rather than fcntl(2): it belongs to the open file, so closing
+ * another descriptor of the same file does not drop it, and two tokens of one
+ * process exclude each other as two processes do. Held for the time of one
+ * change, a login's PBKDF2 included: attempts made in several processes are
+ * counted one after the other. */
+static fhsm_rv_t file_lock(fhsm_token_t *t) {
+    if (t->lock_fd >= 0) return FHSM_RV_OK;
+    char name[600];
+    snprintf(name, sizeof(name), "%s.lock", t->path);
+    for (;;) {
+        int fd = open(name, O_RDWR | O_CREAT | O_CLOEXEC | O_NOFOLLOW, 0600);
+        if (fd < 0) return FHSM_RV_FUNCTION_FAILED;
+        int r;
+        do r = flock(fd, LOCK_EX); while (r != 0 && errno == EINTR);
+        if (r != 0) { close(fd); return FHSM_RV_FUNCTION_FAILED; }
+        struct stat a, b;
+        if (fstat(fd, &a) != 0) { close(fd); return FHSM_RV_FUNCTION_FAILED; }
+        if (stat(name, &b) == 0 && a.st_dev == b.st_dev && a.st_ino == b.st_ino) {
+            t->lock_fd = fd;
+            return FHSM_RV_OK;
+        }
+        close(fd);
+    }
+}
+
+/* LOCK_UN and not only close(): a child forked meanwhile by another thread
+ * holds a copy of the descriptor, and would hold the lock with it. */
+static void file_unlock(fhsm_token_t *t) {
+    if (t->lock_fd < 0) return;
+    (void)flock(t->lock_fd, LOCK_UN);
+    close(t->lock_fd);
+    t->lock_fd = -1;
+}
+
+static void token_unlock(fhsm_token_t *t) {
+    file_unlock(t);
+    pthread_mutex_unlock(&t->mu);
+}
+
+/* The fields of the header, all but the magic and version its caller has
+ * checked. Written only where they differ: fhsm_token_label and
+ * fhsm_token_serial hand out pointers to two of them. */
+static void header_take(fhsm_token_t *t, const uint8_t *buf) {
+    if (memcmp(t->label, buf + 8, sizeof(t->label)) != 0) {
+        memcpy(t->label, buf + 8, sizeof(t->label));
+        t->label[sizeof(t->label) - 1] = '\0';
+    }
+    if (memcmp(t->serial, buf + 72, sizeof(t->serial)) != 0) {
+        memcpy(t->serial, buf + 72, sizeof(t->serial));
+        t->serial[sizeof(t->serial) - 1] = '\0';
+    }
+    t->pbkdf2_iter = get_u32_le(buf + 136);
+    memcpy(t->salt_so,         buf + 140, 16);
+    memcpy(t->so_wrap_nonce,   buf + 156, 12);
+    memcpy(t->so_wrap_ct,      buf + 168, 48);
+    memcpy(t->salt_user,       buf + 216, 16);
+    memcpy(t->user_wrap_nonce, buf + 232, 12);
+    memcpy(t->user_wrap_ct,    buf + 244, 48);
+    t->user_initialized = buf[292] ? 1 : 0;
+    /* The throttle is derived from the failure count, never read from the
+     * file -- see the note in write_file(). A count that is not the one this
+     * process knew, at load or because another process counted since, imposes
+     * its delay afresh: a restart, or a second process, must not be a way to
+     * skip the wait a failure earned. The exponential curve is bounded at
+     * FHSM_PIN_THROTTLE_MAX_MS, so the delay is at most a minute. */
+    const uint32_t fso = get_u32_le(buf + 293), fus = get_u32_le(buf + 297);
+    const uint64_t base = now_ms();
+    /* A lower count is another process's successful login -- unless a failure
+     * counted here never reached the file, which then knows less than this
+     * process. Without the lock that cannot be told apart. */
+    const int may_lower = t->lock_fd >= 0 && !t->fail_unsaved;
+    if (fso > t->failed_so || (fso < t->failed_so && may_lower)) {
+        t->failed_so = fso;
+        t->throttle_so_until_ms = fso ? base + throttle_delay_ms(fso) : 0;
+    }
+    if (fus > t->failed_user || (fus < t->failed_user && may_lower)) {
+        t->failed_user = fus;
+        t->throttle_user_until_ms = fus ? base + throttle_delay_ms(fus) : 0;
+    }
+}
+
+/* Remove objects[i], whose place the last one takes. */
+static void obj_remove(fhsm_token_t *t, uint32_t i) {
+    obj_free_value(&t->objects[i]);
+    fhsm_zeroize(&t->objects[i], sizeof(t->objects[i]));
+    if (i != t->object_count - 1) {
+        t->objects[i] = t->objects[t->object_count - 1];
+        fhsm_zeroize(&t->objects[t->object_count - 1], sizeof(t->objects[0]));
+    }
+    t->object_count--;
+}
+
+/* Another process re-initialized the token (its serial is new): the token
+ * this process was logged in to no longer exists. Its DEK opens nothing and
+ * its objects are destroyed; the login ends with them, as C_Logout ends it,
+ * and the private session objects go too. */
+static void token_replaced(fhsm_token_t *t) {
+    if (t->dek) fhsm_zeroize(t->dek, DEK_LEN);
+    t->dek_live  = 0;
+    t->logged_in = FHSM_ROLE_NONE;
+    for (uint32_t i = 0; i < t->object_count; ) {
+        const fhsm_object_t *o = &t->objects[i];
+        if (o->owner_session == 0 || obj_is_private(o)) obj_remove(t, i);
+        else i++;
+    }
+    t->objects_loaded = 0;
+    t->objects_public = 0;
+    t->have_blob      = 0;
+    t->next_sid       = 1;
+    t->ident_below    = 0;
+    t->pending_gone_n = 0;
+}
+
+/* The records of a decrypted store or of a public section, one at a time. A
+ * v4 or v5 record is read where it lies, its value not copied: a second copy
+ * of every sensitive value would not fit in the secure heap. The older
+ * formats are parsed whole by their own functions, into a token of their own
+ * whose values are then moved. */
+typedef struct {
+    const uint8_t *buf;
+    size_t         len, off;
+    uint32_t       fixed, count, i;
+    uint32_t       next;       /* the next number to give, as the file has it */
+    fhsm_token_t  *old;
+} rec_iter_t;
+
+/* `buf` NULL is a token with no record. */
+static fhsm_rv_t rec_open(rec_iter_t *it, const uint8_t *buf, size_t len) {
+    memset(it, 0, sizeof(*it));
+    it->next = 1;
+    if (!buf) return FHSM_RV_OK;
+    if (len < 12) return FHSM_RV_FUNCTION_FAILED;
+    const uint32_t magic = get_u32_le(buf);
+    if (magic == FHSM_OBJ_BLOB_V5_MAGIC || magic == FHSM_OBJ_BLOB_V4_MAGIC) {
+        it->buf   = buf;
+        it->len   = len;
+        it->off   = 12;
+        it->fixed = magic == FHSM_OBJ_BLOB_V5_MAGIC ? FHSM_OBJ_REC_V5_FIXED
+                                                    : FHSM_OBJ_REC_V4_FIXED;
+        it->count = get_u32_le(buf + 4);
+        it->next  = get_u32_le(buf + 8);
+        return it->count > FHSM_MAX_OBJECTS ? FHSM_RV_FUNCTION_FAILED : FHSM_RV_OK;
+    }
+    it->old = calloc(1, sizeof(*it->old));
+    if (!it->old) return FHSM_RV_HOST_MEMORY;
+    fhsm_rv_t rv = parse_objects(it->old, buf, len);
+    it->count = it->old->object_count;
+    it->next  = it->old->next_handle;
+    return rv;
+}
+
+static void rec_rewind(rec_iter_t *it) { it->i = 0; it->off = 12; }
+
+static void rec_close(rec_iter_t *it) {
+    if (!it->old) return;
+    objects_free_all(it->old);
+    fhsm_zeroize(it->old, sizeof(*it->old));
+    free(it->old);
+    it->old = NULL;
+}
+
+/* The next record's fields into `o`, its value left at *val. *own is the
+ * object that owns the value, for the older formats, else NULL. */
+static fhsm_rv_t rec_next(rec_iter_t *it, fhsm_object_t *o, const uint8_t **val,
+                          fhsm_object_t **own) {
+    *own = NULL;
+    if (it->old) {
+        *own = &it->old->objects[it->i++];
+        *o   = **own;
+        *val = o->value;
+        o->value = NULL;
+        o->value_secure = 0;
+        o->sid = o->handle;
+        return FHSM_RV_OK;
+    }
+    if (it->off + 4 > it->len) return FHSM_RV_FUNCTION_FAILED;
+    const uint32_t rl = get_u32_le(it->buf + it->off);
+    it->off += 4;
+    if (rl < it->fixed || rl > it->fixed + FHSM_OBJ_VALUE_MAX
+        || it->off + rl > it->len) return FHSM_RV_FUNCTION_FAILED;
+    const uint8_t *r = it->buf + it->off;
+    it->off += rl;
+    it->i++;
+    memset(o, 0, sizeof(*o));
+    *val = r + it->fixed;
+    return parse_record_fields(o, r, rl, it->fixed);
+}
+
+/* Is there a pending record with this tag in the section `sec`? */
+static int section_has_pending(const uint8_t *sec, size_t len, const uint8_t *tag) {
+    if (!sec || len < 12 || !tag_set(tag)
+        || get_u32_le(sec) != FHSM_OBJ_BLOB_V5_MAGIC) return 0;
+    const uint32_t count = get_u32_le(sec + 4);
+    size_t off = 12;
+    for (uint32_t i = 0; i < count; ++i) {
+        if (off + 4 > len) break;
+        const uint32_t rl = get_u32_le(sec + off);
+        off += 4;
+        if (rl < FHSM_OBJ_REC_V5_FIXED || off + rl > len) break;
+        const uint8_t *r = sec + off;
+        off += rl;
+        if ((r[118] & FHSM_OBJF3_PENDING)
+            && memcmp(r + FHSM_OBJ_REC_V4_FIXED + FHSM_OBJ_REC_V5_HASHES + 2, tag,
+                      FHSM_PENDING_TAG_LEN) == 0) return 1;
+    }
+    return 0;
+}
+
+/* The object in memory that the record `in`, of value `val`, is; or NULL.
+ *
+ * A pending record is known by its tag, any other by its number in the file,
+ * which is given once -- and both by their class, type and value, which
+ * nothing changes: the section is not authenticated, and a token emptied of every object starts its numbers at 1 again, and
+ * a number alone could then name another key. A pending object that another
+ * process's login has taken into the store may have been given a new number
+ * there, and is known by what it holds. */
+static fhsm_object_t *rec_match(fhsm_token_t *t, const fhsm_object_t *in,
+                                const uint8_t *val) {
+    fhsm_object_t *was_pending = NULL;
+    const int pend = (in->flags3 & FHSM_OBJF3_PENDING) != 0;
+    for (uint32_t i = 0; i < t->object_count; ++i) {
+        fhsm_object_t *m = &t->objects[i];
+        if (m->owner_session != 0) continue;
+        const int by_tag = pend && tag_set(in->pending_tag);
+        if (by_tag && memcmp(m->pending_tag, in->pending_tag, FHSM_PENDING_TAG_LEN) != 0)
+            continue;
+        const int by_sid = by_tag || (m->sid == in->sid && in->sid != 0);
+        const int by_content = obj_pending(m) && !was_pending
+            && m->id_len == in->id_len && memcmp(m->id, in->id, in->id_len) == 0
+            && memcmp(m->label, in->label, FHSM_OBJ_LABEL_LEN) == 0;
+        if (!by_sid && !by_content) continue;
+        if (m->class != in->class || m->key_type != in->key_type
+            || m->value_len != in->value_len
+            || (in->value_len && fhsm_ct_memcmp(m->value, val, in->value_len) != 0))
+            continue;
+        if (by_sid) return m;
+        was_pending = m;
+    }
+    return was_pending;
+}
+
+/* A handle for an object this process has not shown yet: its number in the
+ * file when that cannot have been the handle of anything here, else the next
+ * free one. `seen` is next_handle as it was before the read: no handle at or
+ * above it was ever given out. Below ident_below, the numbers the file had
+ * when it was first read, a number is its object's own. */
+static uint32_t handle_for(fhsm_token_t *t, uint32_t sid, uint32_t seen) {
+    if (sid != 0 && (sid >= seen || sid < t->ident_below) && !handle_taken(t, sid)) {
+        if (sid >= t->next_handle) t->next_handle = sid + 1;
+        return sid;
+    }
+    uint32_t h = t->next_handle == 0 ? 1 : t->next_handle;
+    while (handle_taken(t, h)) h++;
+    t->next_handle = h + 1;
+    return h;
+}
+
+/* Make objects[] hold the token objects `buf` holds, and no other.
+ *
+ * An object known here keeps its handle, and its value where it is: another
+ * session may be using it. One not known is added, and one that is not in
+ * `buf` any more is removed. Session objects are left alone.
+ *
+ * With `sec_mode`, `buf` is the public section, read without the DEK: it
+ * speaks only for the objects a section holds, so the private ones left in
+ * memory after a logout stay. It is refused as a whole when it holds anything
+ * else. Without it, `buf` is the decrypted store; the pending objects are not
+ * in it, and stay: those made here, and those `sec`, the section beside it,
+ * still has as pending.
+ *
+ * With `evict` -- a login, which must be able to load the store -- session
+ * objects give up their place when there is no room.
+ *
+ * Nothing is changed before every record has been read once. */
+static fhsm_rv_t reconcile(fhsm_token_t *t, const uint8_t *buf, size_t len,
+                           int sec_mode, const uint8_t *sec, size_t sec_len,
+                           int evict) {
+    rec_iter_t it;
+    fhsm_object_t *in = calloc(1, sizeof(*in));
+    if (!in) return FHSM_RV_HOST_MEMORY;
+    fhsm_rv_t rv = rec_open(&it, buf, len);
+    const uint8_t *val = NULL;
+    fhsm_object_t *own = NULL;
+
+    for (uint32_t i = 0; i < t->object_count; ++i) t->objects[i].seen = 0;
+    while (rv == FHSM_RV_OK && it.i < it.count) {
+        rv = rec_next(&it, in, &val, &own);
+        if (rv != FHSM_RV_OK) break;
+        if (sec_mode && !obj_is_public(in)) { rv = FHSM_RV_FUNCTION_FAILED; break; }
+        fhsm_object_t *m = rec_match(t, in, val);
+        if (m) m->seen = 1;
+    }
+    if (rv != FHSM_RV_OK) goto out;
+
+    int removed = 0;
+    for (uint32_t i = 0; i < t->object_count; ) {
+        const fhsm_object_t *o = &t->objects[i];
+        const int stays = o->owner_session != 0 || o->seen
+            || (sec_mode ? !obj_is_public(o)
+                         : obj_pending(o)
+                           || section_has_pending(sec, sec_len, o->pending_tag));
+        if (stays) { i++; continue; }
+        obj_remove(t, i);
+        removed = 1;
+    }
+    if (removed) t->ident_below = 0;
+
+    const uint32_t seen = t->next_handle;
+    if (it.next > t->next_handle) t->next_handle = it.next;
+    if (it.next > t->next_sid)    t->next_sid    = it.next;
+    if (t->next_handle == 0) t->next_handle = 1;
+    if (t->next_sid == 0)    t->next_sid    = 1;
+
+    rec_rewind(&it);
+    while (it.i < it.count) {
+        rv = rec_next(&it, in, &val, &own);
+        if (rv != FHSM_RV_OK) break;
+        if (in->sid >= t->next_sid) t->next_sid = in->sid + 1;
+        fhsm_object_t *m = rec_match(t, in, val);
+        if (m) {
+            /* The record's fields, but the handle, and the value in place. */
+            in->handle       = m->handle;
+            in->value        = m->value;
+            in->value_secure = m->value_secure;
+            if (!tag_set(in->pending_tag))
+                memcpy(in->pending_tag, m->pending_tag, FHSM_PENDING_TAG_LEN);
+            *m = *in;
+            rv = obj_value_secure(m);
+            if (rv != FHSM_RV_OK) break;
+            continue;
+        }
+        if (t->object_count >= FHSM_MAX_OBJECTS) {
+            uint32_t k = t->object_count;
+            for (uint32_t i = 0; evict && i < t->object_count; ++i) {
+                const fhsm_object_t *o = &t->objects[i];
+                if (o->owner_session != 0) k = i;
+                else if (obj_pending(o) && k == t->object_count) k = i;
+            }
+            if (k == t->object_count) { rv = FHSM_RV_DEVICE_MEMORY; break; }
+            obj_remove(t, k);
+        }
+        if (own) {
+            in->value         = own->value;
+            in->value_secure  = own->value_secure;
+            own->value        = NULL;
+            own->value_len    = 0;
+            own->value_secure = 0;
+        } else if (in->value_len) {
+            rv = obj_alloc_value(in, in->value_len,
+                                 (in->flags & FHSM_OBJF_SENSITIVE) != 0);
+            if (rv != FHSM_RV_OK) break;
+            memcpy(in->value, val, in->value_len);
+        }
+        in->handle = handle_for(t, in->sid, seen);
+        t->objects[t->object_count++] = *in;
+    }
+out:
+    rec_close(&it);
+    fhsm_zeroize(in, sizeof(*in));
+    free(in);
+    return rv;
+}
+
+/* The public section within `body`, what follows the header in a token file:
+ * its plaintext, in place, or NULL when there is none this build can read. A
+ * v4 plaintext was written by 2.6.0 and 2.7.0, a v5 one by 2.8.0 and later;
+ * nothing older ever wrote a section. */
+static const uint8_t *section_find(const uint8_t *body, size_t n, size_t *len) {
+    *len = 0;
+    if (n < 8) return NULL;
+    size_t off = 0;
+    const uint32_t first = get_u32_le(body);
+    if (first != FHSM_PUB_MAGIC) {
+        if (first == 0 || first > FHSM_OBJ_BLOB_MAX) return NULL;
+        off = 16 + (size_t)first + 16;
+        if (n < off + 8) return NULL;
+    }
+    const uint32_t l = get_u32_le(body + off + 4);
+    if (get_u32_le(body + off) != FHSM_PUB_MAGIC || l < 12 || l > FHSM_OBJ_BLOB_MAX
+        || off + 8 + l != n) return NULL;
+    const uint8_t *p = body + off + 8;
+    if (get_u32_le(p) != FHSM_OBJ_BLOB_V5_MAGIC
+        && get_u32_le(p) != FHSM_OBJ_BLOB_V4_MAGIC) return NULL;
+    *len = l;
+    return p;
+}
+
+/* Decrypt the store in `body` with the DEK and take it into objects[].
+ *
+ * With `login`, a store under 32 zero bytes is accepted too. Up to 2.5.0 a
+ * wrong PIN after a logout re-encrypted the blob under a DEK of 32 zero bytes
+ * (see dek_live). Such a store is readable by anyone and by nobody else; it
+ * is read here once more so that the owner gets the objects back, and the
+ * write that follows the login puts them back under the real DEK. */
+static fhsm_rv_t store_take(fhsm_token_t *t, const uint8_t *body, size_t n,
+                            int login) {
+    size_t sec_len = 0;
+    const uint8_t *sec = section_find(body, n, &sec_len);
+    fhsm_rv_t rv;
+    if (n == 0 || (n >= 4 && get_u32_le(body) == FHSM_PUB_MAGIC)) {
+        /* No blob: no object, or only ones made without a login (#45). */
+        rv = reconcile(t, NULL, 0, 0, sec, sec_len, login);
+        if (rv == FHSM_RV_OK) t->have_blob = 0;
+        return rv;
+    }
+    if (n < 32) return FHSM_RV_FUNCTION_FAILED;
+    const uint32_t ct_len = get_u32_le(body);
+    if (ct_len == 0 || ct_len > FHSM_OBJ_BLOB_MAX || 32 + (size_t)ct_len > n)
+        return FHSM_RV_FUNCTION_FAILED;
+    const uint8_t *nonce = body + 4, *ct = body + 16;
     uint8_t *pt = malloc(ct_len);
-    if (!pt) { free(ct); return FHSM_RV_HOST_MEMORY; }
+    if (!pt) return FHSM_RV_HOST_MEMORY;
     size_t pt_len = ct_len;
-    fhsm_rv_t rv = fhsm_aes_gcm_decrypt(
-            FHSM_SLICE(t->dek, DEK_LEN),
-            FHSM_SLICE(nonce, 12),
+    rv = fhsm_aes_gcm_decrypt(
+            FHSM_SLICE(t->dek, DEK_LEN), FHSM_SLICE(nonce, 12),
             FHSM_SLICE(t->serial, strlen(t->serial)),
-            FHSM_SLICE(ct, ct_len),
-            ct + ct_len,            /* tag */
-            pt, &pt_len);
-    if (rv != FHSM_RV_OK) {
-        /* Up to 2.5.0 a wrong PIN after a logout re-encrypted this blob under
-         * a DEK of 32 zero bytes (see dek_live). Such a store is readable by
-         * anyone and by nobody else; it is read here once more so that the
-         * owner gets the objects back, and the write that follows the login
-         * puts them back under the real DEK. A tag that verifies under the
-         * zero key is the mark of that defect and of nothing else. */
+            FHSM_SLICE(ct, ct_len), ct + ct_len, pt, &pt_len);
+    if (rv != FHSM_RV_OK && login) {
         static const uint8_t zero_dek[DEK_LEN];
         pt_len = ct_len;
         rv = fhsm_aes_gcm_decrypt(
-                FHSM_SLICE(zero_dek, DEK_LEN),
-                FHSM_SLICE(nonce, 12),
+                FHSM_SLICE(zero_dek, DEK_LEN), FHSM_SLICE(nonce, 12),
                 FHSM_SLICE(t->serial, strlen(t->serial)),
-                FHSM_SLICE(ct, ct_len),
-                ct + ct_len,
-                pt, &pt_len);
+                FHSM_SLICE(ct, ct_len), ct + ct_len, pt, &pt_len);
     }
-    free(ct);
+    if (rv == FHSM_RV_OK) rv = reconcile(t, pt, pt_len, 0, sec, sec_len, login);
     if (rv == FHSM_RV_OK) {
-        rv = parse_objects(t, pt, pt_len);
-        if (rv == FHSM_RV_OK) {
-            t->objects_loaded = 1;
-            t->objects_dirty  = 0;
-        }
+        t->have_blob = 1;
+        memcpy(t->blob_nonce, nonce, sizeof(t->blob_nonce));
     }
     fhsm_zeroize(pt, ct_len);
     free(pt);
     return rv;
 }
 
-/* The first login's load, keeping the session objects (#45).
+/* Take in what the file holds now: the header, then the encrypted store when
+ * the DEK is live, else the public section.
  *
- * Before a login, objects[] is the public view plus the public session objects
- * made since. The load replaces the view with the store; the session objects
- * are not in the store and are carried across, with their handles: the
- * application holds them.
+ * With `login`, the call is a login's and loads the store, whatever was in
+ * memory: the view before the login, or the objects kept since a logout,
+ * which the section, not authenticated, has been speaking for since.
  *
- * Their handles came from next_handle as the public section gave it, which is
- * the blob's, written in the same write, so they lie above every handle in the
- * blob. A token whose view could not be read refuses session objects before a
- * login (fhsm_token_object_add_ex), so it has none to carry. A blob object
- * whose handle a session object holds all the same is given a fresh one: it is
- * not in the view, so the application has not seen its handle. next_handle
- * ends above all of them.
- *
- * The store is full only if the blob and the session objects together pass
- * FHSM_MAX_OBJECTS, which a view that shows only part of the store cannot
- * prevent. The session objects that do not fit are destroyed, as C_Logout
- * destroys private ones: there is nowhere to keep them.
- *
- * The pending objects (FHSM_OBJF3_PENDING), public token objects made before
- * the login, are carried across the same way and go into the store: the
- * write that follows the login encrypts them in the blob. One the blob holds
- * already -- another process logged in since and took it in -- is dropped. */
-static fhsm_rv_t objects_decrypt_load(fhsm_token_t *t) {
-    if (!t->dek_live) return FHSM_RV_USER_NOT_LOGGED_IN;
-    uint32_t nkeep = 0;
-    for (uint32_t i = 0; i < t->object_count; ++i)
-        if (t->objects[i].owner_session != 0 || obj_pending(&t->objects[i])) nkeep++;
-    fhsm_object_t *keep = NULL;
-    if (nkeep > 0) {
-        keep = calloc(nkeep, sizeof(*keep));
-        if (!keep) return FHSM_RV_HOST_MEMORY;
-        uint32_t k = 0;
-        for (uint32_t i = 0; i < t->object_count; ++i) {
-            if (t->objects[i].owner_session == 0 && !obj_pending(&t->objects[i]))
-                continue;
-            keep[k++] = t->objects[i];   /* the value moves with the struct */
-            fhsm_zeroize(&t->objects[i], sizeof(t->objects[i]));
-        }
+ * A file that is not there leaves the memory as it is; the next write makes
+ * it again. On any other failure the caller must not write. */
+static fhsm_rv_t token_sync(fhsm_token_t *t, int login) {
+    int fd = open(t->path, O_RDONLY | O_CLOEXEC);
+    if (fd < 0) {
+        if (errno != ENOENT) return FHSM_RV_FUNCTION_FAILED;
+        return login && !t->objects_loaded ? FHSM_RV_TOKEN_NOT_PRESENT : FHSM_RV_OK;
     }
-    fhsm_rv_t rv = objects_load_blob(t);
-    /* A blob that failed to parse may have left values in slots past
-     * object_count, where the session objects are about to go. */
-    if (rv != FHSM_RV_OK) objects_free_all(t);
+    fhsm_rv_t rv = FHSM_RV_FUNCTION_FAILED;
+    uint8_t *body = NULL;
+    uint8_t hdr[FHSM_TOK_FILE_SZ];
+    struct stat st;
+    if (fstat(fd, &st) != 0 || st.st_size < (off_t)FHSM_TOK_FILE_SZ
+        || pread(fd, hdr, sizeof(hdr), 0) != (ssize_t)sizeof(hdr)
+        || memcmp(hdr, FHSM_TOK_MAGIC, 4) != 0
+        || get_u32_le(hdr + 4) != FHSM_TOK_VERSION) goto out;
+    const size_t n = (size_t)st.st_size - FHSM_TOK_FILE_SZ;
+    if (n > 2 * ((size_t)FHSM_OBJ_BLOB_MAX + 32)) goto out;
 
-    /* A pending object the blob holds already: handle 0 marks it dropped. */
-    for (uint32_t k = 0; k < nkeep; ++k) {
-        if (obj_pending(&keep[k]) && pending_held(t, &keep[k])) {
-            obj_free_value(&keep[k]);
-            keep[k].handle = 0;
+    if (memcmp(hdr + 72, t->serial, sizeof(t->serial)) != 0) {
+        /* Not this token any more. The login in progress, if any, was
+         * against the old one. */
+        token_replaced(t);
+        if (login) goto out;
+    }
+    /* A login has read the header already, and has just cleared the count of
+     * failures in memory. */
+    if (!login) header_take(t, hdr);
+    t->file_st   = st;
+    t->file_seen = 1;
+
+    if (t->dek_live && !login) {
+        /* A store that could not be loaded at the login is not looked at
+         * again before the next one. */
+        if (!t->objects_loaded) { rv = FHSM_RV_OK; goto out; }
+        uint8_t bh[16];
+        int blob = 0;
+        if (n >= sizeof(bh)) {
+            if (pread(fd, bh, sizeof(bh), FHSM_TOK_FILE_SZ) != (ssize_t)sizeof(bh)) goto out;
+            blob = get_u32_le(bh) != FHSM_PUB_MAGIC;
+        }
+        if (!t->stale && blob == t->have_blob
+            && (!blob || memcmp(bh + 4, t->blob_nonce, sizeof(t->blob_nonce)) == 0)) {
+            rv = FHSM_RV_OK;
+            goto out;
         }
     }
-    uint32_t top = t->next_handle == 0 ? 1 : t->next_handle;
-    for (uint32_t k = 0; k < nkeep; ++k)
-        if (keep[k].handle >= top) top = keep[k].handle + 1;
-    for (uint32_t i = 0; i < t->object_count; ++i) {
-        for (uint32_t k = 0; k < nkeep; ++k) {
-            if (keep[k].handle != 0 && t->objects[i].handle == keep[k].handle) {
-                t->objects[i].handle = top++;
-                break;
-            }
-        }
+
+    if (n > 0) {
+        body = malloc(n);
+        if (!body) { rv = FHSM_RV_HOST_MEMORY; goto out; }
+        if (pread(fd, body, n, FHSM_TOK_FILE_SZ) != (ssize_t)n) goto out;
     }
-    for (uint32_t k = 0; k < nkeep; ++k) {
-        if (keep[k].handle == 0) continue;
-        if (obj_pending(&keep[k])) {
-            pending_settle(&keep[k]);
-            t->objects_dirty = 1;
+    if (t->dek_live) {
+        rv = store_take(t, body, n, login);
+        if (rv == FHSM_RV_OK) {
+            t->objects_loaded = 1;
+            t->objects_public = 0;
+            t->objects_dirty  = 0;
+            t->ident_below    = 0;
+            t->stale          = 0;
         }
-        if (t->object_count < FHSM_MAX_OBJECTS)
-            t->objects[t->object_count++] = keep[k];
-        else
-            obj_free_value(&keep[k]);
+        goto out;
     }
-    t->next_handle = top;
-    if (keep) { fhsm_zeroize(keep, nkeep * sizeof(*keep)); free(keep); }
+
+    /* Without the DEK: the public section. A token with no object at all has
+     * no blob and no section, and its view is empty: a search before a login
+     * finds nothing, correctly. A blob with no section after it was written by
+     * a build that predates the section; its public objects are unknown until
+     * a login, and the view stays unloaded, so a search answers
+     * CKR_USER_NOT_LOGGED_IN as it did there, rather than "none". The login's
+     * write adds the section. Anything amiss in a section -- an unknown magic,
+     * a length that does not end the file, a record that does not parse, an
+     * object that is not public -- is treated the same way: the encrypted
+     * blob, which a login reads, is not touched by any of it.
+     *
+     * The section is not authenticated; before a login there is no key to
+     * authenticate it with. Whoever can write the token file could put objects
+     * in it -- and could equally replace the whole file with a token of their
+     * own, which a caller cannot tell apart before a login either. A login
+     * reads the store again, and takes nothing from the section but the
+     * pending objects. */
+    {
+        size_t sec_len = 0;
+        const uint8_t *sec = section_find(body, n, &sec_len);
+        rv = FHSM_RV_OK;
+        if (sec || n == 0) {
+            rv = reconcile(t, sec, sec_len, 1, NULL, 0, 0);
+            if (rv == FHSM_RV_OK && !t->objects_loaded) t->objects_public = 1;
+            if (rv == FHSM_RV_FUNCTION_FAILED) rv = FHSM_RV_OK;
+        }
+        /* The store itself is read again by the next login in any case. */
+        if (rv == FHSM_RV_OK) t->stale = 0;
+    }
+out:
+    free(body);
+    close(fd);
     return rv;
+}
+
+/* What another process changed, for a call that only reads. A failure leaves
+ * the memory as it was, and is the next change's to report. Whether the file
+ * is the one last seen is told from its inode, size and times, which could in
+ * theory miss a change; a write does not rely on it. */
+static void token_refresh(fhsm_token_t *t) {
+    struct stat st;
+    if (stat(t->path, &st) != 0) return;
+    if (t->file_seen && !t->stale
+        && st.st_dev == t->file_st.st_dev && st.st_ino == t->file_st.st_ino
+        && st.st_size == t->file_st.st_size
+        && st.st_mtim.tv_sec == t->file_st.st_mtim.tv_sec
+        && st.st_mtim.tv_nsec == t->file_st.st_mtim.tv_nsec) return;
+    (void)token_sync(t, 0);
+}
+
+/* Is the file there the token this process holds? One that is not there, or
+ * is no token, is nobody else's. */
+static int file_is_ours(const fhsm_token_t *t) {
+    uint8_t hdr[FHSM_TOK_FILE_SZ];
+    int fd = open(t->path, O_RDONLY | O_CLOEXEC);
+    if (fd < 0) return 1;
+    const ssize_t n = read(fd, hdr, sizeof(hdr));
+    close(fd);
+    return n != (ssize_t)sizeof(hdr) || memcmp(hdr, FHSM_TOK_MAGIC, 4) != 0
+        || memcmp(hdr + 72, t->serial, sizeof(t->serial)) == 0;
+}
+
+/* Lock the file and read it. On failure neither is held. */
+static fhsm_rv_t store_begin(fhsm_token_t *t) {
+    fhsm_rv_t rv = file_lock(t);
+    if (rv != FHSM_RV_OK) return rv;
+    rv = token_sync(t, 0);
+    if (rv != FHSM_RV_OK) file_unlock(t);
+    return rv;
+}
+
+/* Begin a change to the object `handle`: t->mu, and for a token object that
+ * may be changed the file too, read again. The caller then looks the handle
+ * up -- the object may be gone -- and ends with token_unlock. On failure
+ * nothing is held. */
+static fhsm_rv_t token_edit_begin(fhsm_token_t *t, uint32_t handle) {
+    pthread_mutex_lock(&t->mu);
+    for (uint32_t i = 0; i < t->object_count; ++i) {
+        const fhsm_object_t *o = &t->objects[i];
+        if (o->handle != handle) continue;
+        if (o->owner_session != 0 || !obj_may_change(t, o)) break;
+        fhsm_rv_t rv = store_begin(t);
+        if (rv != FHSM_RV_OK) pthread_mutex_unlock(&t->mu);
+        return rv;
+    }
+    return FHSM_RV_OK;
+}
+
+/* After a login's load: the pending objects (FHSM_OBJF3_PENDING), public
+ * token objects made before the login, go into the store with their handles;
+ * the write that follows encrypts them in the blob. One the blob holds
+ * already -- another process logged in since and took it in -- is dropped. */
+static void pending_take_all(fhsm_token_t *t) {
+    for (uint32_t i = 0; i < t->object_count; ) {
+        fhsm_object_t *o = &t->objects[i];
+        if (!obj_pending(o)) { i++; continue; }
+        if (pending_held(t, o)) { obj_remove(t, i); continue; }
+        pending_settle(o);
+        if (sid_taken(t, o->sid, o)) o->sid = t->next_sid++;
+        t->objects_dirty = 1;
+        i++;
+    }
 }
 
 /* Everything after the header in the file at `path`, as it is: the encrypted
  * blob, which this side of a login cannot read and must not rewrite. No file,
  * or a header with nothing after it, is an empty result. The blob is bounded
- * as objects_decrypt_load bounds it. */
+ * as store_take bounds it. */
 static fhsm_rv_t read_existing_blob(const char *path, uint8_t **out, size_t *out_len) {
     *out = NULL; *out_len = 0;
     int fd = open(path, O_RDONLY | O_CLOEXEC);
@@ -1422,95 +1954,36 @@ static fhsm_rv_t read_existing_blob(const char *path, uint8_t **out, size_t *out
     return FHSM_RV_OK;
 }
 
-/* Load the public section into an empty store as the view before login.
- *
- * A token with no objects at all has no blob and no section, and its view is
- * empty: a search before login finds nothing, correctly. A token whose blob
- * has no section after it was written by a build that predates the section;
- * its public objects are unknown until a login, and the view stays unloaded,
- * so a search answers CKR_USER_NOT_LOGGED_IN as it did there, rather than
- * "none". The login's write adds the section. Anything amiss in a section --
- * an unknown magic, a length that does not end the file, a record that does
- * not parse, an object that is not public -- is treated the same way: the
- * encrypted blob, which a login reads, is not touched by any of it.
- *
- * The section is not authenticated; before a login there is no key to
- * authenticate it with. Whoever can write the token file could put objects in
- * it -- and could equally replace the whole file with a token of their own,
- * which a caller cannot tell apart before a login either. A login discards
- * the view. */
-/* Where the public section starts in the file open on `fd`, of `size`
- * bytes: after the blob, or right after the header when there is no blob. 0
- * when there is nothing to look for. */
-static size_t section_offset(int fd, size_t size) {
-    if (size < (size_t)FHSM_TOK_FILE_SZ + 8) return 0;
-    uint8_t bh[4];
-    if (pread(fd, bh, 4, FHSM_TOK_FILE_SZ) != 4) return 0;
-    uint32_t first = get_u32_le(bh);
-    if (first == FHSM_PUB_MAGIC) return FHSM_TOK_FILE_SZ;
-    if (first == 0 || first > FHSM_OBJ_BLOB_MAX) return 0;
-    return (size_t)FHSM_TOK_FILE_SZ + 16 + (size_t)first + 16;
-}
-
 /* The public section of the file at `path`: its plaintext, malloc'd, and the
  * offset it starts at. FHSM_RV_OK with *pt NULL when the file has none, or
- * one this build cannot read, or is another token's: a C_InitToken in another
- * process gave the file a new serial, and its section is nothing of ours. */
+ * one this build cannot read, or is another token's: a C_InitToken here gave
+ * the token a new serial, and the section on disk is the old one's. */
 static fhsm_rv_t section_read(const fhsm_token_t *t, uint8_t **pt, size_t *len,
                               size_t *at) {
     *pt = NULL; *len = 0; *at = 0;
     int fd = open(t->path, O_RDONLY | O_CLOEXEC);
     if (fd < 0) return FHSM_RV_OK;
-    struct stat st;
-    uint8_t *b = NULL;
-    fhsm_rv_t rv = FHSM_RV_OK;
-    if (fstat(fd, &st) < 0) { rv = FHSM_RV_FUNCTION_FAILED; goto out; }
-    size_t size = (size_t)st.st_size;
     char serial[sizeof(t->serial)];
-    if (pread(fd, serial, sizeof(serial), 72) != (ssize_t)sizeof(serial)
-        || memcmp(serial, t->serial, sizeof(serial)) != 0) goto out;
-    size_t off = section_offset(fd, size);
-    if (off == 0 || size < off + 8) goto out;
-    uint8_t ph[8];
-    if (pread(fd, ph, 8, (off_t)off) != 8) goto out;
-    uint32_t n = get_u32_le(ph + 4);
-    if (get_u32_le(ph) != FHSM_PUB_MAGIC || n < 12 || n > FHSM_OBJ_BLOB_MAX
-        || off + 8 + n != size) goto out;
-    b = malloc(n);
-    if (!b) { rv = FHSM_RV_HOST_MEMORY; goto out; }
-    if (pread(fd, b, n, (off_t)(off + 8)) != (ssize_t)n) goto out;
-    /* A v4 plaintext was written by 2.6.0 and 2.7.0, a v5 one by 2.8.0 and
-     * later. Nothing older ever wrote a section. */
-    if (get_u32_le(b) != FHSM_OBJ_BLOB_V5_MAGIC
-        && get_u32_le(b) != FHSM_OBJ_BLOB_V4_MAGIC) goto out;
-    *pt = b; *len = n; *at = off;
-    b = NULL;
-out:
-    free(b);
+    const int ours = pread(fd, serial, sizeof(serial), 72) == (ssize_t)sizeof(serial)
+                     && memcmp(serial, t->serial, sizeof(serial)) == 0;
     close(fd);
-    return rv;
-}
-
-static void public_view_load(fhsm_token_t *t) {
-    int fd = open(t->path, O_RDONLY | O_CLOEXEC);
-    if (fd < 0) return;
-    struct stat st;
-    int st_ok = fstat(fd, &st) == 0;
-    close(fd);
-    if (!st_ok) return;
-    if ((size_t)st.st_size == FHSM_TOK_FILE_SZ) {   /* no object at all */
-        t->objects_public = 1;
-        return;
+    if (!ours) return FHSM_RV_OK;
+    uint8_t *body = NULL;
+    size_t n = 0;
+    fhsm_rv_t rv = read_existing_blob(t->path, &body, &n);
+    if (rv != FHSM_RV_OK) return rv;
+    const uint8_t *sec = body ? section_find(body, n, len) : NULL;
+    if (sec) {
+        *pt = malloc(*len);
+        if (*pt) {
+            memcpy(*pt, sec, *len);
+            *at = FHSM_TOK_FILE_SZ + (size_t)(sec - 8 - body);
+        } else {
+            rv = FHSM_RV_HOST_MEMORY;
+        }
     }
-    uint8_t *pt = NULL;
-    size_t len = 0, at = 0;
-    if (section_read(t, &pt, &len, &at) != FHSM_RV_OK || !pt) return;
-    if (parse_objects(t, pt, len) != FHSM_RV_OK) { objects_free_all(t); goto out; }
-    for (uint32_t i = 0; i < t->object_count; ++i)
-        if (!obj_is_public(&t->objects[i])) { objects_free_all(t); goto out; }
-    t->objects_public = 1;
-out:
-    free(pt);
+    free(body);
+    return rv;
 }
 
 /* The pending objects of the section `sec` that this process neither holds
@@ -1521,9 +1994,9 @@ out:
  * *seen is set when the section holds any pending record.
  *
  * Each is checked as the view checks the section: a record that does not
- * parse, or is not fit for the section, is skipped. One whose handle this
- * process uses for another object is given a new one: it has not been seen
- * here under any handle. */
+ * parse, or is not fit for the section, is skipped. One whose number another
+ * token object has is given a new one: its tag names it, not its number. When
+ * there is no room for one, the write is refused rather than lose it. */
 static fhsm_rv_t pending_adopt(fhsm_token_t *t, const uint8_t *sec, size_t len,
                                int settle, int *seen) {
     *seen = 0;
@@ -1548,18 +2021,20 @@ static fhsm_rv_t pending_adopt(fhsm_token_t *t, const uint8_t *sec, size_t len,
         }
         memset(o, 0, sizeof(*o));
         if (parse_record(o, r, rl, fixed) != FHSM_RV_OK || !obj_is_public(o)
-            || !obj_pending(o) || pending_held(t, o)
-            || t->object_count >= FHSM_MAX_OBJECTS) {
+            || !obj_pending(o) || pending_held(t, o)) {
             obj_free_value(o);
             continue;
         }
-        if (o->handle == 0 || handle_taken(t, o->handle)) {
-            uint32_t h = t->next_handle == 0 ? 1 : t->next_handle;
-            while (handle_taken(t, h)) h++;
-            o->handle = h;
+        if (t->object_count >= FHSM_MAX_OBJECTS) {
+            /* No room to keep it, and the write would drop it. */
+            obj_free_value(o);
+            fhsm_zeroize(o, sizeof(*o)); free(o);
+            return FHSM_RV_DEVICE_MEMORY;
         }
+        if (o->sid == 0 || sid_taken(t, o->sid, o)) o->sid = t->next_sid++;
+        if (o->sid >= t->next_sid) t->next_sid = o->sid + 1;
+        o->handle = handle_for(t, o->sid, t->next_handle);
         if (settle) pending_settle(o);
-        if (o->handle >= t->next_handle) t->next_handle = o->handle + 1;
         t->objects[t->object_count++] = *o;   /* the value moves with it */
         t->objects_dirty = 1;
     }
@@ -1576,7 +2051,7 @@ static fhsm_rv_t section_build(const fhsm_token_t *t, const uint8_t *sec,
     *out = NULL; *out_len = 0;
     fhsm_object_t *o = calloc(1, sizeof(*o));
     if (!o) return FHSM_RV_HOST_MEMORY;
-    uint32_t fixed = 0, count = 0, next_h = t->next_handle;
+    uint32_t fixed = 0, count = 0, next_h = t->next_sid;
     if (sec) {
         fixed = get_u32_le(sec) == FHSM_OBJ_BLOB_V5_MAGIC
                     ? FHSM_OBJ_REC_V5_FIXED : FHSM_OBJ_REC_V4_FIXED;
@@ -1636,7 +2111,15 @@ static fhsm_rv_t section_build(const fhsm_token_t *t, const uint8_t *sec,
     return FHSM_RV_OK;
 }
 
-static fhsm_rv_t write_atomic(fhsm_token_t *t) {
+/* Write the token to its file. With `header_only`, only the header is this
+ * process's: a PIN, a failure counter; what follows it in the file is copied
+ * as it is. The caller holds the file lock and has read the file under it
+ * (store_begin), so nothing written here undoes another process's write. */
+static fhsm_rv_t write_file(fhsm_token_t *t, int header_only) {
+    if (t->lock_fd < 0) return FHSM_RV_FUNCTION_FAILED;
+    /* A file that has gone is made again whole. */
+    if (header_only && access(t->path, F_OK) != 0) header_only = 0;
+
     /* Build the on-disk image in memory : 317-byte header + optional
      * AES-256-GCM-encrypted objects blob. We then write the whole thing
      * to <path>.tmp and rename. This preserves single-rename atomicity
@@ -1692,7 +2175,7 @@ static fhsm_rv_t write_atomic(fhsm_token_t *t) {
     size_t   kept_len = 0;
     uint8_t *pub = NULL;      /* the public section, header included */
     size_t   pub_len = 0;
-    const int store = t->dek_live && t->objects_loaded;
+    const int store = !header_only && t->dek_live && t->objects_loaded;
     /* The pending objects other processes wrote to the section since this
      * one read it (#45), before this write replaces it. Only where objects[]
      * holds the store or the view: a token whose view could not be read makes
@@ -1700,7 +2183,7 @@ static fhsm_rv_t write_atomic(fhsm_token_t *t) {
     uint8_t *sec = NULL;
     size_t   sec_len = 0, sec_at = 0;
     int      sec_pending = 0;
-    if (t->objects_loaded || t->objects_public) {
+    if (!header_only && (t->objects_loaded || t->objects_public)) {
         fhsm_rv_t sr = section_read(t, &sec, &sec_len, &sec_at);
         if (sr == FHSM_RV_OK)
             sr = pending_adopt(t, sec, sec_len, store, &sec_pending);
@@ -1718,7 +2201,7 @@ static fhsm_rv_t write_atomic(fhsm_token_t *t) {
         /* With a pending object to write or to drop, the section is written
          * afresh after the blob, which is kept as it is: up to the section
          * read, or by its own length when no section could be read. */
-        if (has_pending(t) || sec_pending) {
+        if (!header_only && (has_pending(t) || sec_pending)) {
             if (sec) {
                 kept_len = sec_at - FHSM_TOK_FILE_SZ;
             } else if (kept_len >= 4) {
@@ -1793,8 +2276,25 @@ static fhsm_rv_t write_atomic(fhsm_token_t *t) {
         return FHSM_RV_FUNCTION_FAILED;
     }
     fsync(fd); close(fd);
-    if (rename(tmp, t->path) != 0) return FHSM_RV_FUNCTION_FAILED;
+    if (rename(tmp, t->path) != 0) { unlink(tmp); return FHSM_RV_FUNCTION_FAILED; }
+    if (store) {
+        t->have_blob = blob_ct_len > 0;
+        if (t->have_blob) memcpy(t->blob_nonce, blob_nonce, sizeof(t->blob_nonce));
+    }
+    t->file_seen    = stat(t->path, &t->file_st) == 0;
+    t->fail_unsaved = 0;
     return FHSM_RV_OK;
+}
+
+/* A change that could not be written is in memory and not in the file. It is
+ * undone by the next read, which takes the file's word (token_sync). */
+static fhsm_rv_t write_atomic(fhsm_token_t *t) {
+    fhsm_rv_t rv = write_file(t, 0);
+    if (rv != FHSM_RV_OK) t->stale = 1;
+    return rv;
+}
+static fhsm_rv_t write_header(fhsm_token_t *t) {
+    return write_file(t, 1);
 }
 
 /* ---------------------------------------------------------------------------
@@ -1812,6 +2312,7 @@ fhsm_rv_t fhsm_token_init(const char *path, const char *so_pin,
 
     fhsm_token_t *t = calloc(1, sizeof(*t));
     if (!t) return FHSM_RV_HOST_MEMORY;
+    t->lock_fd = -1;
     pthread_mutex_init(&t->mu, NULL);
 
     snprintf(t->path,   sizeof(t->path),   "%s", path);
@@ -1848,6 +2349,7 @@ fhsm_rv_t fhsm_token_init(const char *path, const char *so_pin,
      * rather than carrying its blob over. */
     t->objects_loaded = 1;
     t->next_handle    = 1;
+    t->next_sid       = 1;
 
     /* Wrap the DEK under the SO PIN. */
     uint8_t kek[32];
@@ -1890,7 +2392,10 @@ fhsm_rv_t fhsm_token_init(const char *path, const char *so_pin,
                                 "tpm-seal-init", FHSM_AUDIT_END);
     }
 
-    if (write_atomic(t) != FHSM_RV_OK) { rv = FHSM_RV_FUNCTION_FAILED; goto err; }
+    rv = file_lock(t);
+    if (rv == FHSM_RV_OK) rv = write_atomic(t);
+    file_unlock(t);
+    if (rv != FHSM_RV_OK) { rv = FHSM_RV_FUNCTION_FAILED; goto err; }
 
     *out = t;
     (void)fhsm_audit_event(FHSM_EV_TOKEN_INIT, -1, -1, FHSM_ROLE_SO,
@@ -1923,39 +2428,18 @@ fhsm_rv_t fhsm_token_load(const char *path, fhsm_token_t **out) {
 
     fhsm_token_t *t = calloc(1, sizeof(*t));
     if (!t) return FHSM_RV_HOST_MEMORY;
+    t->lock_fd = -1;
     pthread_mutex_init(&t->mu, NULL);
 
     snprintf(t->path, sizeof(t->path), "%s", path);
-    memcpy(t->label,  buf + 8,  sizeof(t->label));
-    memcpy(t->serial, buf + 72, sizeof(t->serial));
-    t->pbkdf2_iter = get_u32_le(buf + 136);
-    memcpy(t->salt_so,         buf + 140, 16);
-    memcpy(t->so_wrap_nonce,   buf + 156, 12);
-    memcpy(t->so_wrap_ct,      buf + 168, 48);
-    memcpy(t->salt_user,       buf + 216, 16);
-    memcpy(t->user_wrap_nonce, buf + 232, 12);
-    memcpy(t->user_wrap_ct,    buf + 244, 48);
-    t->user_initialized      = buf[292] ? 1 : 0;
-    t->failed_so             = get_u32_le(buf + 293);
-    t->failed_user           = get_u32_le(buf + 297);
-    /* Derived, never read from the file -- see the note in write_atomic().
-     * Re-imposed rather than cleared: a restart must not be a way to skip the
-     * wait a failure earned, and the exponential curve is bounded at
-     * FHSM_PIN_THROTTLE_MAX_MS, so the delay is at most a minute however long
-     * the machine had been up. */
-    {
-        uint64_t base = now_ms();
-        t->throttle_so_until_ms   = t->failed_so
-                                  ? base + throttle_delay_ms(t->failed_so)   : 0;
-        t->throttle_user_until_ms = t->failed_user
-                                  ? base + throttle_delay_ms(t->failed_user) : 0;
-    }
+    header_take(t, buf);
 
     /* Live DEK buffer is allocated lazily at login. */
     t->dek = NULL;
     t->logged_in = FHSM_ROLE_NONE;
     /* The public objects, readable before a login. */
-    public_view_load(t);
+    (void)token_sync(t, 0);
+    t->ident_below = t->next_handle;
     *out = t;
     return FHSM_RV_OK;
 }
@@ -1963,6 +2447,9 @@ fhsm_rv_t fhsm_token_load(const char *path, fhsm_token_t **out) {
 void fhsm_token_close(fhsm_token_t *t) {
     if (!t) return;
     objects_free_all(t);                 /* free heap object values (#125) */
+    /* Closed, not unlocked: the descriptor may be a parent's, whose lock a
+     * forked child must not release. */
+    if (t->lock_fd >= 0) close(t->lock_fd);
     if (t->dek) { fhsm_secure_free(t->dek); t->dek = NULL; }
     pthread_mutex_destroy(&t->mu);
     fhsm_zeroize(t, sizeof(*t));
@@ -1996,13 +2483,24 @@ again:
         return FHSM_RV_USER_ANOTHER_ALREADY_LOGGED_IN;
     }
 
+    /* What the other processes wrote: the failures they counted, a PIN they
+     * changed. Under the file lock, held to the write below, so that attempts
+     * made in several processes are counted one by one. Where the lock cannot
+     * be had -- a token directory this process may only read -- the login goes
+     * on as it always has there, and its write fails. */
+    (void)file_lock(t);
+    {
+        fhsm_rv_t sr = token_sync(t, 0);
+        if (sr != FHSM_RV_OK) { token_unlock(t); return sr; }
+    }
+
     /* Throttle check BEFORE PBKDF2 to defeat timing side-channels. */
     uint64_t now = now_ms();
     uint64_t *until = (role == FHSM_ROLE_SO) ? &t->throttle_so_until_ms
                                               : &t->throttle_user_until_ms;
     uint32_t *fails = (role == FHSM_ROLE_SO) ? &t->failed_so : &t->failed_user;
     if (*fails >= FHSM_PIN_MAX_FAILED) {
-        pthread_mutex_unlock(&t->mu);
+        token_unlock(t);
         return FHSM_RV_PIN_LOCKED;
     }
     if (now < *until) {
@@ -2010,7 +2508,7 @@ again:
         goto again;
     }
     if (role == FHSM_ROLE_USER && !t->user_initialized) {
-        pthread_mutex_unlock(&t->mu);
+        token_unlock(t);
         return FHSM_RV_USER_NOT_LOGGED_IN;   /* CKR_USER_PIN_NOT_INITIALIZED
                                                 maps to this nearest value */
     }
@@ -2027,7 +2525,7 @@ again:
                                 FHSM_SLICE(salt, 16),
                                 t->pbkdf2_iter, kek, sizeof(kek));
     if (rv != FHSM_RV_OK) {
-        pthread_mutex_unlock(&t->mu);
+        token_unlock(t);
         return rv;
     }
 
@@ -2037,7 +2535,7 @@ again:
         t->dek = fhsm_secure_zalloc(DEK_LEN);
         if (!t->dek) {
             fhsm_zeroize(kek, sizeof(kek));
-            pthread_mutex_unlock(&t->mu);
+            token_unlock(t);
             return FHSM_RV_HOST_MEMORY;
         }
     }
@@ -2093,7 +2591,8 @@ again:
                  * investigate, the other is evidence the store and the sealed
                  * blob disagree, i.e. tampering. */
                 fhsm_zeroize(t->dek, DEK_LEN);
-                pthread_mutex_unlock(&t->mu);
+                t->dek_live = 0;
+                token_unlock(t);
                 if (tpm_rv != FHSM_RV_OK) {
                     /* Could not unseal at all: TPM absent, blob corrupt, or
                      * PCRs have moved since sealing. Not the operator's
@@ -2121,7 +2620,8 @@ again:
                                     FHSM_RV_TPM_UNAVAILABLE,
                                     "tpm-required-but-missing", FHSM_AUDIT_END);
             fhsm_zeroize(t->dek, DEK_LEN);
-            pthread_mutex_unlock(&t->mu);
+            t->dek_live = 0;
+            token_unlock(t);
             /* Configuration problem, not an authentication problem -- and
              * likewise it does not touch the PIN counter. */
             return FHSM_RV_DEVICE_ERROR;
@@ -2130,13 +2630,28 @@ again:
         *until = 0;
         t->logged_in = role;
         t->dek_live  = 1;
-        /* Decrypt and parse the objects blob (if any). On failure we
-         * keep the empty store rather than failing login. */
-        if (!t->objects_loaded) {
-            (void)objects_decrypt_load(t);
+        /* Decrypt and parse the objects blob (if any), at every login: see
+         * token_sync. On failure we keep an empty store rather than failing
+         * login. */
+        if (token_sync(t, 1) == FHSM_RV_OK) {
+            pending_take_all(t);
+        } else if (!t->dek_live) {
+            /* Re-initialized by another process since the PIN was checked,
+             * which only a login without the lock can see. */
+            token_unlock(t);
+            return FHSM_RV_FUNCTION_FAILED;
+        } else {
+            for (uint32_t i = 0; i < t->object_count; )
+                if (t->objects[i].owner_session == 0 && !obj_pending(&t->objects[i]))
+                    obj_remove(t, i);
+                else i++;
+            t->objects_loaded = 0;
+            t->objects_public = 0;
         }
-        write_atomic(t);          /* persist reset failure counter */
-        pthread_mutex_unlock(&t->mu);
+        /* Persist the reset failure counter, and the pending objects in the
+         * store. The counter alone if the store cannot be written. */
+        if (write_atomic(t) != FHSM_RV_OK) (void)write_header(t);
+        token_unlock(t);
         return FHSM_RV_OK;
     }
 
@@ -2146,8 +2661,8 @@ again:
     t->dek_live = 0;
     (*fails)++;
     *until = now + throttle_delay_ms(*fails);
-    write_atomic(t);
-    pthread_mutex_unlock(&t->mu);
+    if (write_header(t) != FHSM_RV_OK) t->fail_unsaved = 1;
+    token_unlock(t);
     return (*fails >= FHSM_PIN_MAX_FAILED) ? FHSM_RV_PIN_LOCKED
                                               : FHSM_RV_PIN_INCORRECT;
 }
@@ -2200,13 +2715,20 @@ static fhsm_rv_t token_verify_pin_dek(fhsm_token_t *t, fhsm_role_t role,
     pthread_mutex_lock(&t->mu);
 again: ;   /* a label must precede a statement, not the declaration below */
 
+    /* The file, locked and read again, as in fhsm_token_login. */
+    (void)file_lock(t);
+    {
+        fhsm_rv_t sr = token_sync(t, 0);
+        if (sr != FHSM_RV_OK) { token_unlock(t); return sr; }
+    }
+
     /* Throttle before PBKDF2, as in fhsm_token_login; waited out, as there. */
     uint64_t now = now_ms();
     uint64_t *until = (role == FHSM_ROLE_SO) ? &t->throttle_so_until_ms
                                               : &t->throttle_user_until_ms;
     uint32_t *fails = (role == FHSM_ROLE_SO) ? &t->failed_so : &t->failed_user;
     if (*fails >= FHSM_PIN_MAX_FAILED) {
-        pthread_mutex_unlock(&t->mu);
+        token_unlock(t);
         return FHSM_RV_PIN_LOCKED;
     }
     if (now < *until) {
@@ -2214,7 +2736,7 @@ again: ;   /* a label must precede a statement, not the declaration below */
         goto again;
     }
     if (role == FHSM_ROLE_USER && !t->user_initialized) {
-        pthread_mutex_unlock(&t->mu);
+        token_unlock(t);
         return FHSM_RV_USER_NOT_LOGGED_IN;
     }
 
@@ -2228,14 +2750,14 @@ again: ;   /* a label must precede a statement, not the declaration below */
                                 FHSM_SLICE(salt, 16),
                                 t->pbkdf2_iter, kek, sizeof(kek));
     if (rv != FHSM_RV_OK) {
-        pthread_mutex_unlock(&t->mu);
+        token_unlock(t);
         return rv;
     }
 
     uint8_t *scratch = fhsm_secure_zalloc(DEK_LEN);
     if (!scratch) {
         fhsm_zeroize(kek, sizeof(kek));
-        pthread_mutex_unlock(&t->mu);
+        token_unlock(t);
         return FHSM_RV_HOST_MEMORY;
     }
     size_t pt_len = DEK_LEN;
@@ -2256,14 +2778,14 @@ again: ;   /* a label must precede a statement, not the declaration below */
     if (verified) {
         *fails = 0;
         *until = 0;
-        write_atomic(t);
-        pthread_mutex_unlock(&t->mu);
+        (void)write_header(t);
+        token_unlock(t);
         return FHSM_RV_OK;
     }
     (*fails)++;
     *until = now + throttle_delay_ms(*fails);
-    write_atomic(t);
-    pthread_mutex_unlock(&t->mu);
+    if (write_header(t) != FHSM_RV_OK) t->fail_unsaved = 1;
+    token_unlock(t);
     return (*fails >= FHSM_PIN_MAX_FAILED) ? FHSM_RV_PIN_LOCKED
                                               : FHSM_RV_PIN_INCORRECT;
 }
@@ -2285,10 +2807,8 @@ fhsm_rv_t fhsm_token_verify_pin(fhsm_token_t *t, fhsm_role_t role,
  * belongs to the token, so this logout is every session's. The private token
  * objects stay, under fresh handles taken from next_handle, so an old handle
  * finds nothing, now or after a relogin; C_FindObjects returns the new ones.
- * The store on disk keeps the old numbers until the next login rewrites it
- * (write_atomic copies the blob as it is while the DEK is gone), and a new
- * process reads whatever is on disk: handles are not promised across
- * processes. Public objects keep their handles, as they keep their place in
+ * An object's number in the file does not change: handles are not promised
+ * across processes. Public objects keep their handles, as they keep their place in
  * the public section. Values are released through obj_free_value, which
  * defers to fhsm_api_free_value, as C_CloseSession's destruction does. */
 void fhsm_token_logout(fhsm_token_t *t) {
@@ -2353,6 +2873,7 @@ const char *fhsm_token_serial(const fhsm_token_t *t) { return t ? t->serial : NU
 uint32_t fhsm_token_failed_count(const fhsm_token_t *t, fhsm_role_t role) {
     if (!t) return 0;
     pthread_mutex_lock(TOKEN_MU(t));
+    token_refresh((fhsm_token_t *)t);
     uint32_t n = (role == FHSM_ROLE_SO) ? t->failed_so : t->failed_user;
     pthread_mutex_unlock(TOKEN_MU(t));
     return n;
@@ -2361,6 +2882,7 @@ uint32_t fhsm_token_failed_count(const fhsm_token_t *t, fhsm_role_t role) {
 int fhsm_token_user_initialized(const fhsm_token_t *t) {
     if (!t) return 0;
     pthread_mutex_lock(TOKEN_MU(t));
+    token_refresh((fhsm_token_t *)t);
     int u = t->user_initialized;
     pthread_mutex_unlock(TOKEN_MU(t));
     return u;
@@ -2390,16 +2912,19 @@ fhsm_rv_t fhsm_token_init_user_pin(fhsm_token_t *t, const char *user_pin) {
     if (!t || !user_pin) return FHSM_RV_ARGUMENTS_BAD;
     if (strlen(user_pin) < 4) return FHSM_RV_PIN_INCORRECT;
     pthread_mutex_lock(&t->mu);
-    if (t->logged_in != FHSM_ROLE_SO || !t->dek_live) {
-        pthread_mutex_unlock(&t->mu);
-        return FHSM_RV_USER_NOT_LOGGED_IN;
+    fhsm_rv_t rv = FHSM_RV_USER_NOT_LOGGED_IN;
+    if (t->logged_in == FHSM_ROLE_SO && t->dek_live) {
+        rv = store_begin(t);
+        /* Another process may have re-initialized the token. */
+        if (rv == FHSM_RV_OK && !t->dek_live) rv = FHSM_RV_USER_NOT_LOGGED_IN;
     }
+    if (rv != FHSM_RV_OK) { token_unlock(t); return rv; }
 
     /* Fresh salt + nonce for this wrap, drawn aside: a draw that fails
      * leaves the token's salt and nonce as they were. Unchecked, it left
      * them unfilled, and the wrap went ahead under them. */
     uint8_t new_salt[sizeof(t->salt_user)], new_nonce[sizeof(t->user_wrap_nonce)];
-    fhsm_rv_t rv = fhsm_rng_bytes(new_salt, sizeof(new_salt));
+    rv = fhsm_rng_bytes(new_salt, sizeof(new_salt));
     if (rv == FHSM_RV_OK) rv = fhsm_rng_bytes(new_nonce, sizeof(new_nonce));
     if (rv != FHSM_RV_OK) goto out;
     memcpy(t->salt_user,       new_salt,  sizeof(new_salt));
@@ -2426,10 +2951,10 @@ fhsm_rv_t fhsm_token_init_user_pin(fhsm_token_t *t, const char *user_pin) {
     t->user_initialized = 1;
     t->failed_user      = 0;
     t->throttle_user_until_ms = 0;
-    rv = write_atomic(t);
+    rv = write_header(t);
 
 out:
-    pthread_mutex_unlock(&t->mu);
+    token_unlock(t);
     return rv;
 }
 
@@ -2471,6 +2996,7 @@ fhsm_rv_t fhsm_token_set_pin(fhsm_token_t *t, fhsm_role_t role,
     if (strlen(new_pin) < 4) return FHSM_RV_PIN_INCORRECT;
 
     pthread_mutex_lock(&t->mu);
+    token_refresh(t);
     int no_user_pin = (role == FHSM_ROLE_USER && !t->user_initialized);
     pthread_mutex_unlock(&t->mu);
     if (no_user_pin) return 0x00000102u;   /* CKR_USER_PIN_NOT_INITIALIZED */
@@ -2502,6 +3028,8 @@ fhsm_rv_t fhsm_token_set_pin(fhsm_token_t *t, fhsm_role_t role,
     }
 
     pthread_mutex_lock(&t->mu);
+    rv = store_begin(t);
+    if (rv != FHSM_RV_OK) goto out;
     /* The token may have been re-initialised between the two steps. If the
      * DEK is live, the one just unwrapped must still be it. */
     if (t->dek_live && t->dek && fhsm_ct_memcmp(t->dek, dek, DEK_LEN) != 0) {
@@ -2509,7 +3037,8 @@ fhsm_rv_t fhsm_token_set_pin(fhsm_token_t *t, fhsm_role_t role,
         goto out;
     }
     /* And the PIN verified must still be the PIN in place: another C_SetPIN
-     * from the same old PIN may have installed its own since (#46). */
+     * from the same old PIN may have installed its own since (#46), in this
+     * process or in another. */
     wrap_snapshot(t, role, current_wrap);
     if (memcmp(current_wrap, verified_wrap, WRAP_SNAP_LEN) != 0) {
         rv = FHSM_RV_PIN_INCORRECT;
@@ -2537,9 +3066,9 @@ fhsm_rv_t fhsm_token_set_pin(fhsm_token_t *t, fhsm_role_t role,
            new_nonce, sizeof(new_nonce));
     memcpy((role == FHSM_ROLE_SO) ? t->so_wrap_ct    : t->user_wrap_ct,
            new_ct,    sizeof(new_ct));
-    rv = write_atomic(t);
+    rv = write_header(t);
 out:
-    pthread_mutex_unlock(&t->mu);
+    token_unlock(t);
     fhsm_zeroize(kek, sizeof(kek));
     fhsm_zeroize(new_ct, sizeof(new_ct));
     fhsm_zeroize(dek, DEK_LEN);
@@ -2597,6 +3126,16 @@ fhsm_rv_t fhsm_token_reinit(fhsm_token_t *t, const char *new_so_pin,
 
     pthread_mutex_lock(&t->mu);
 
+    /* The SO PIN was verified against the token this process knows. If another
+     * process has re-initialized it since, that is not the token on disk, and
+     * the PIN presented may not be its. */
+    rv = file_lock(t);
+    if (rv == FHSM_RV_OK && !file_is_ours(t)) rv = FHSM_RV_PIN_INCORRECT;
+    if (rv != FHSM_RV_OK) {
+        fhsm_secure_free(new_dek);
+        goto out;
+    }
+
     /* Wipe the old wraps and reset all volatile state. */
     fhsm_zeroize(t->so_wrap_ct,      sizeof(t->so_wrap_ct));
     fhsm_zeroize(t->so_wrap_nonce,   sizeof(t->so_wrap_nonce));
@@ -2628,6 +3167,11 @@ fhsm_rv_t fhsm_token_reinit(fhsm_token_t *t, const char *new_so_pin,
     t->objects_public = 0;
     t->object_count   = 0;
     t->next_handle    = 1;
+    t->next_sid       = 1;
+    t->ident_below    = 0;
+    t->pending_gone_n = 0;
+    t->have_blob      = 0;
+    t->stale          = 0;
     t->objects_loaded = 1;
     t->objects_dirty  = 0;
 
@@ -2668,7 +3212,7 @@ fhsm_rv_t fhsm_token_reinit(fhsm_token_t *t, const char *new_so_pin,
 
 out:
     if (reseal && rv != FHSM_RV_OK) fhsm_token_tpm_seal_abort(t->path);
-    pthread_mutex_unlock(&t->mu);
+    token_unlock(t);
     (void)fhsm_audit_event(FHSM_EV_TOKEN_REINIT, -1, -1, FHSM_ROLE_SO, rv,
                             "label", t->label, FHSM_AUDIT_END);
     return rv;
@@ -2731,11 +3275,19 @@ fhsm_rv_t fhsm_token_object_add_ex(fhsm_token_t *t, uint32_t cko_class,
         }
         if (owner_session == 0) flags3 |= FHSM_OBJF3_PENDING;
     }
+    if (owner_session == 0) {
+        fhsm_rv_t br = store_begin(t);
+        /* Another process may have re-initialized the token: this one is then
+         * logged out, and what was decided above no longer holds. */
+        if (br == FHSM_RV_OK && store != (t->dek_live && t->objects_loaded))
+            br = FHSM_RV_USER_NOT_LOGGED_IN;
+        if (br != FHSM_RV_OK) { token_unlock(t); return br; }
+    }
     if (t->object_count >= FHSM_MAX_OBJECTS) {
         /* Token storage is full --- this is CKR_DEVICE_MEMORY (token
          * out of room), not CKR_HOST_MEMORY (host RAM). #125 finding
          * I1. Raise FHSM_MAX_OBJECTS at build time if needed. */
-        pthread_mutex_unlock(&t->mu);
+        token_unlock(t);
         return FHSM_RV_DEVICE_MEMORY;
     }
     /* The pending tag, drawn before the slot is touched. This was
@@ -2748,7 +3300,7 @@ fhsm_rv_t fhsm_token_object_add_ex(fhsm_token_t *t, uint32_t cko_class,
     if (flags3 & FHSM_OBJF3_PENDING) {
         do {
             fhsm_rv_t tr = fhsm_rng_bytes(ptag, sizeof(ptag));
-            if (tr != FHSM_RV_OK) { pthread_mutex_unlock(&t->mu); return tr; }
+            if (tr != FHSM_RV_OK) { token_unlock(t); return tr; }
         } while (!tag_set(ptag));
     }
     fhsm_object_t *o = &t->objects[t->object_count];
@@ -2761,7 +3313,7 @@ fhsm_rv_t fhsm_token_object_add_ex(fhsm_token_t *t, uint32_t cko_class,
     if (value && value_len) {
         fhsm_rv_t ar = obj_alloc_value(o, value_len,
                                         (flags & FHSM_OBJF_SENSITIVE) != 0);
-        if (ar != FHSM_RV_OK) { pthread_mutex_unlock(&t->mu); return ar; }
+        if (ar != FHSM_RV_OK) { token_unlock(t); return ar; }
         memcpy(o->value, value, value_len);
     }
     if (id && id_len)       { memcpy(o->id, id, id_len); o->id_len = (uint32_t)id_len; }
@@ -2776,11 +3328,19 @@ fhsm_rv_t fhsm_token_object_add_ex(fhsm_token_t *t, uint32_t cko_class,
      * does, it is written to the file with its value first. */
     o->owner_session = owner_session;
 
+    /* Its number in the file: the handle, unless another process has already
+     * given that number. */
+    if (owner_session == 0) {
+        o->sid = o->handle > t->next_sid ? o->handle : t->next_sid;
+        if (o->sid == 0) o->sid = 1;
+        t->next_sid = o->sid + 1;
+    }
+
     t->object_count++;
     t->next_handle = o->handle + 1;
     *out_handle = o->handle;
     fhsm_rv_t rv = obj_commit(t, o);
-    pthread_mutex_unlock(&t->mu);
+    token_unlock(t);
     (void)fhsm_audit_event(FHSM_EV_OBJECT_CREATE, -1, -1, t->logged_in, rv,
                             "label", label ? label : "", FHSM_AUDIT_END);
     return rv;
@@ -2816,21 +3376,22 @@ fhsm_rv_t fhsm_token_object_get(fhsm_token_t *t, uint32_t handle,
 fhsm_rv_t fhsm_token_object_set_usage(fhsm_token_t *t, uint32_t handle,
                                       uint8_t usage_flags) {
     if (!t) return FHSM_RV_ARGUMENTS_BAD;
-    pthread_mutex_lock(&t->mu);
+    fhsm_rv_t er = token_edit_begin(t, handle);
+    if (er != FHSM_RV_OK) return er;
     for (uint32_t i = 0; i < t->object_count; ++i) {
         if (t->objects[i].handle == handle) {
             if (!obj_may_change(t, &t->objects[i])) {
-                pthread_mutex_unlock(&t->mu);
+                token_unlock(t);
                 return FHSM_RV_USER_NOT_LOGGED_IN;
             }
             t->objects[i].usage_flags = usage_flags;
             fhsm_rv_t rv = obj_commit(t, &t->objects[i]);
-            pthread_mutex_unlock(&t->mu);
+            token_unlock(t);
             return rv;
         }
     }
     fhsm_rv_t miss = obj_missing(t);
-    pthread_mutex_unlock(&t->mu);
+    token_unlock(t);
     return miss;
 }
 
@@ -2852,11 +3413,12 @@ fhsm_rv_t fhsm_token_object_get_usage(fhsm_token_t *t, uint32_t handle,
 fhsm_rv_t fhsm_token_object_mark_session(fhsm_token_t *t, uint32_t handle,
                                          uint32_t owner_session) {
     if (!t || owner_session == 0) return FHSM_RV_ARGUMENTS_BAD;
-    pthread_mutex_lock(&t->mu);
+    fhsm_rv_t er = token_edit_begin(t, handle);
+    if (er != FHSM_RV_OK) return er;
     /* A change needs the store, and the DEK to write it: not the public view
      * read before login, not the store left in memory after a logout. */
     if (!t->dek_live || !t->objects_loaded) {
-        pthread_mutex_unlock(&t->mu);
+        token_unlock(t);
         return FHSM_RV_USER_NOT_LOGGED_IN;
     }
     for (uint32_t i = 0; i < t->object_count; ++i) {
@@ -2864,11 +3426,11 @@ fhsm_rv_t fhsm_token_object_mark_session(fhsm_token_t *t, uint32_t handle,
             t->objects[i].owner_session = owner_session;
             t->objects_dirty = 1;
             fhsm_rv_t rv = write_atomic(t);   /* now skips this object */
-            pthread_mutex_unlock(&t->mu);
+            token_unlock(t);
             return rv;
         }
     }
-    pthread_mutex_unlock(&t->mu);
+    token_unlock(t);
     return FHSM_RV_KEY_HANDLE_INVALID;
 }
 
@@ -2909,6 +3471,7 @@ fhsm_rv_t fhsm_token_object_find(fhsm_token_t *t,
                                   size_t *count_out) {
     if (!t || !count_out) return FHSM_RV_ARGUMENTS_BAD;
     pthread_mutex_lock(&t->mu);
+    token_refresh(t);
     if (!t->objects_loaded && !t->objects_public) {
         *count_out = 0;
         pthread_mutex_unlock(&t->mu);
@@ -2959,11 +3522,12 @@ fhsm_rv_t fhsm_token_object_set_meta(fhsm_token_t *t, uint32_t handle,
     if (!t) return FHSM_RV_ARGUMENTS_BAD;
     if (start_len > 8 || end_len > 8 || app_len > FHSM_OBJ_LABEL_LEN)
         return FHSM_RV_ATTRIBUTE_VALUE_INVALID;
-    pthread_mutex_lock(&t->mu);
+    fhsm_rv_t er = token_edit_begin(t, handle);
+    if (er != FHSM_RV_OK) return er;
     for (uint32_t i = 0; i < t->object_count; ++i) {
         if (t->objects[i].handle == handle) {
             if (!obj_may_change(t, &t->objects[i])) {
-                pthread_mutex_unlock(&t->mu);
+                token_unlock(t);
                 return FHSM_RV_USER_NOT_LOGGED_IN;
             }
             fhsm_object_t *o = &t->objects[i];
@@ -2974,12 +3538,12 @@ fhsm_rv_t fhsm_token_object_set_meta(fhsm_token_t *t, uint32_t handle,
             if (app)   { memcpy(o->application, app, app_len);
                          o->application_len = (uint8_t)app_len; }
             fhsm_rv_t rv = obj_commit(t, &t->objects[i]);
-            pthread_mutex_unlock(&t->mu);
+            token_unlock(t);
             return rv;
         }
     }
     fhsm_rv_t miss = obj_missing(t);
-    pthread_mutex_unlock(&t->mu);
+    token_unlock(t);
     return miss;
 }
 
@@ -3101,11 +3665,12 @@ fhsm_rv_t fhsm_token_object_set_allowed_mechs(fhsm_token_t *t, uint32_t handle,
                                                uint8_t count) {
     if (!t || (count > 0 && !mechs)) return FHSM_RV_ARGUMENTS_BAD;
     if (count > FHSM_POLICY_MECH_MAX) return FHSM_RV_ATTRIBUTE_VALUE_INVALID;
-    pthread_mutex_lock(&t->mu);
+    fhsm_rv_t er = token_edit_begin(t, handle);
+    if (er != FHSM_RV_OK) return er;
     for (uint32_t i = 0; i < t->object_count; ++i) {
         if (t->objects[i].handle == handle) {
             if (!obj_may_change(t, &t->objects[i])) {
-                pthread_mutex_unlock(&t->mu);
+                token_unlock(t);
                 return FHSM_RV_USER_NOT_LOGGED_IN;
             }
             fhsm_object_t *o = &t->objects[i];
@@ -3114,12 +3679,12 @@ fhsm_rv_t fhsm_token_object_set_allowed_mechs(fhsm_token_t *t, uint32_t handle,
             o->allowed_count = count;
             o->flags2 |= FHSM_OBJF2_HAS_ALLOWED_MECH;
             fhsm_rv_t rv = obj_commit(t, &t->objects[i]);
-            pthread_mutex_unlock(&t->mu);
+            token_unlock(t);
             return rv;
         }
     }
     fhsm_rv_t miss = obj_missing(t);
-    pthread_mutex_unlock(&t->mu);
+    token_unlock(t);
     return miss;
 }
 
@@ -3238,28 +3803,29 @@ fhsm_rv_t fhsm_token_object_set_tmpl(fhsm_token_t *t, uint32_t handle,
             || a[k].kind > FHSM_POLICY_KIND_BYTES)
             return FHSM_RV_ATTRIBUTE_VALUE_INVALID;
     }
-    pthread_mutex_lock(&t->mu);
+    fhsm_rv_t er = token_edit_begin(t, handle);
+    if (er != FHSM_RV_OK) return er;
     for (uint32_t i = 0; i < t->object_count; ++i) {
         if (t->objects[i].handle == handle) {
             if (!obj_may_change(t, &t->objects[i])) {
-                pthread_mutex_unlock(&t->mu);
+                token_unlock(t);
                 return FHSM_RV_USER_NOT_LOGGED_IN;
             }
             fhsm_object_t *o = &t->objects[i];
             uint8_t *cnt = NULL;
             fhsm_policy_attr_t *slot = tmpl_slot(o, which, &cnt);
-            if (!slot) { pthread_mutex_unlock(&t->mu); return FHSM_RV_ARGUMENTS_BAD; }
+            if (!slot) { token_unlock(t); return FHSM_RV_ARGUMENTS_BAD; }
             memset(slot, 0, sizeof(fhsm_policy_attr_t) * FHSM_POLICY_ATTR_MAX);
             for (uint8_t k = 0; k < count; ++k) slot[k] = a[k];
             *cnt = count;
             o->flags2 |= bit;
             fhsm_rv_t rv = obj_commit(t, &t->objects[i]);
-            pthread_mutex_unlock(&t->mu);
+            token_unlock(t);
             return rv;
         }
     }
     fhsm_rv_t miss = obj_missing(t);
-    pthread_mutex_unlock(&t->mu);
+    token_unlock(t);
     return miss;
 }
 
@@ -3331,11 +3897,12 @@ fhsm_rv_t fhsm_token_object_get_policy_counts(fhsm_token_t *t, uint32_t handle,
 fhsm_rv_t fhsm_token_object_set_label(fhsm_token_t *t, uint32_t handle,
                                        const char *label) {
     if (!t || !label) return FHSM_RV_ARGUMENTS_BAD;
-    pthread_mutex_lock(&t->mu);
+    fhsm_rv_t er = token_edit_begin(t, handle);
+    if (er != FHSM_RV_OK) return er;
     for (uint32_t i = 0; i < t->object_count; ++i) {
         if (t->objects[i].handle == handle) {
             if (!obj_may_change(t, &t->objects[i])) {
-                pthread_mutex_unlock(&t->mu);
+                token_unlock(t);
                 return FHSM_RV_USER_NOT_LOGGED_IN;
             }
             /* Bounded copy : at most FHSM_OBJ_LABEL_LEN - 1 chars +
@@ -3347,12 +3914,12 @@ fhsm_rv_t fhsm_token_object_set_label(fhsm_token_t *t, uint32_t handle,
             /* label is uint8_t[64] ; NUL terminator already present
              * thanks to the zeroize above. */
             fhsm_rv_t rv = obj_commit(t, &t->objects[i]);
-            pthread_mutex_unlock(&t->mu);
+            token_unlock(t);
             return rv;
         }
     }
     fhsm_rv_t miss = obj_missing(t);
-    pthread_mutex_unlock(&t->mu);
+    token_unlock(t);
     return miss;
 }
 
@@ -3363,34 +3930,36 @@ fhsm_rv_t fhsm_token_object_set_id(fhsm_token_t *t, uint32_t handle,
         return FHSM_RV_ATTRIBUTE_VALUE_INVALID;
     }
     if (id_len > 0 && !id) return FHSM_RV_ARGUMENTS_BAD;
-    pthread_mutex_lock(&t->mu);
+    fhsm_rv_t er = token_edit_begin(t, handle);
+    if (er != FHSM_RV_OK) return er;
     for (uint32_t i = 0; i < t->object_count; ++i) {
         if (t->objects[i].handle == handle) {
             if (!obj_may_change(t, &t->objects[i])) {
-                pthread_mutex_unlock(&t->mu);
+                token_unlock(t);
                 return FHSM_RV_USER_NOT_LOGGED_IN;
             }
             fhsm_zeroize(t->objects[i].id, sizeof(t->objects[i].id));
             if (id_len > 0) memcpy(t->objects[i].id, id, id_len);
             t->objects[i].id_len = (uint32_t)id_len;
             fhsm_rv_t rv = obj_commit(t, &t->objects[i]);
-            pthread_mutex_unlock(&t->mu);
+            token_unlock(t);
             return rv;
         }
     }
     fhsm_rv_t miss = obj_missing(t);
-    pthread_mutex_unlock(&t->mu);
+    token_unlock(t);
     return miss;
 }
 
 fhsm_rv_t fhsm_token_object_set_flags(fhsm_token_t *t, uint32_t handle,
                                        uint8_t flags) {
     if (!t) return FHSM_RV_ARGUMENTS_BAD;
-    pthread_mutex_lock(&t->mu);
+    fhsm_rv_t er = token_edit_begin(t, handle);
+    if (er != FHSM_RV_OK) return er;
     for (uint32_t i = 0; i < t->object_count; ++i) {
         if (t->objects[i].handle == handle) {
             if (!obj_may_change(t, &t->objects[i])) {
-                pthread_mutex_unlock(&t->mu);
+                token_unlock(t);
                 return FHSM_RV_USER_NOT_LOGGED_IN;
             }
             fhsm_object_t *o = &t->objects[i];
@@ -3402,34 +3971,28 @@ fhsm_rv_t fhsm_token_object_set_flags(fhsm_token_t *t, uint32_t handle,
                 const int may = obj_may_change(t, o);
                 o->flags = was;
                 if (!may) {
-                    pthread_mutex_unlock(&t->mu);
+                    token_unlock(t);
                     return FHSM_RV_USER_NOT_LOGGED_IN;
                 }
             }
-            /* CKA_SENSITIVE is one-way FALSE->TRUE, so a value allocated in
-             * plain malloc can become sensitive after the fact. Migrate it
-             * into the secure heap rather than leave the newly-sensitive key
-             * pageable -- the guarantee has to follow the attribute, not the
-             * moment of allocation (#127). */
-            if ((flags & FHSM_OBJF_SENSITIVE) && !o->value_secure
-                && o->value && o->value_len) {
-                uint8_t *sec = fhsm_secure_malloc(o->value_len);
-                if (!sec) { pthread_mutex_unlock(&t->mu); return FHSM_RV_DEVICE_MEMORY; }
-                memcpy(sec, o->value, o->value_len);
-                /* The old block may be borrowed by a running C_Sign: parked,
-                 * not freed, until no call is in flight (#111-prep). */
-                fhsm_api_free_value(o->value, o->value_len, 0);
-                o->value = sec;
-                o->value_secure = 1;
+            /* A value that becomes sensitive moves to the secure heap. */
+            {
+                const uint8_t was = o->flags;
+                o->flags = flags;
+                fhsm_rv_t mr = obj_value_secure(o);
+                if (mr != FHSM_RV_OK) {
+                    o->flags = was;
+                    token_unlock(t);
+                    return mr;
+                }
             }
-            o->flags = flags;
             fhsm_rv_t rv = obj_commit(t, &t->objects[i]);
-            pthread_mutex_unlock(&t->mu);
+            token_unlock(t);
             return rv;
         }
     }
     fhsm_rv_t miss = obj_missing(t);
-    pthread_mutex_unlock(&t->mu);
+    token_unlock(t);
     return miss;
 }
 
@@ -3456,21 +4019,22 @@ fhsm_rv_t fhsm_token_object_get_flags2(fhsm_token_t *t, uint32_t handle,
 fhsm_rv_t fhsm_token_object_set_flags2(fhsm_token_t *t, uint32_t handle,
                                         uint8_t flags2) {
     if (!t) return FHSM_RV_ARGUMENTS_BAD;
-    pthread_mutex_lock(&t->mu);
+    fhsm_rv_t er = token_edit_begin(t, handle);
+    if (er != FHSM_RV_OK) return er;
     for (uint32_t i = 0; i < t->object_count; ++i) {
         if (t->objects[i].handle == handle) {
             if (!obj_may_change(t, &t->objects[i])) {
-                pthread_mutex_unlock(&t->mu);
+                token_unlock(t);
                 return FHSM_RV_USER_NOT_LOGGED_IN;
             }
             t->objects[i].flags2 = flags2;
             fhsm_rv_t rv = obj_commit(t, &t->objects[i]);
-            pthread_mutex_unlock(&t->mu);
+            token_unlock(t);
             return rv;
         }
     }
     fhsm_rv_t miss = obj_missing(t);
-    pthread_mutex_unlock(&t->mu);
+    token_unlock(t);
     return miss;
 }
 
@@ -3480,11 +4044,12 @@ fhsm_rv_t fhsm_token_object_set_object_id(fhsm_token_t *t, uint32_t handle,
                                           const uint8_t *oid, size_t oid_len) {
     if (!t || (oid_len && !oid)) return FHSM_RV_ARGUMENTS_BAD;
     if (oid_len > FHSM_OBJ_OBJECT_ID_MAX) return FHSM_RV_ATTRIBUTE_VALUE_INVALID;
-    pthread_mutex_lock(&t->mu);
+    fhsm_rv_t er = token_edit_begin(t, handle);
+    if (er != FHSM_RV_OK) return er;
     for (uint32_t i = 0; i < t->object_count; ++i) {
         if (t->objects[i].handle == handle) {
             if (!obj_may_change(t, &t->objects[i])) {
-                pthread_mutex_unlock(&t->mu);
+                token_unlock(t);
                 return FHSM_RV_USER_NOT_LOGGED_IN;
             }
             fhsm_object_t *o = &t->objects[i];
@@ -3492,12 +4057,12 @@ fhsm_rv_t fhsm_token_object_set_object_id(fhsm_token_t *t, uint32_t handle,
             if (oid_len) memcpy(o->object_id, oid, oid_len);
             o->object_id_len = (uint8_t)oid_len;
             fhsm_rv_t rv = obj_commit(t, &t->objects[i]);
-            pthread_mutex_unlock(&t->mu);
+            token_unlock(t);
             return rv;
         }
     }
     fhsm_rv_t miss = obj_missing(t);
-    pthread_mutex_unlock(&t->mu);
+    token_unlock(t);
     return miss;
 }
 
@@ -3508,11 +4073,12 @@ fhsm_rv_t fhsm_token_object_set_cert_hash(fhsm_token_t *t, uint32_t handle,
     if (which != FHSM_OBJ_META_HASH_SUBJECT_PUBKEY
         && which != FHSM_OBJ_META_HASH_ISSUER_PUBKEY) return FHSM_RV_ARGUMENTS_BAD;
     if (h_len > FHSM_OBJ_CERT_HASH_MAX) return FHSM_RV_ATTRIBUTE_VALUE_INVALID;
-    pthread_mutex_lock(&t->mu);
+    fhsm_rv_t er = token_edit_begin(t, handle);
+    if (er != FHSM_RV_OK) return er;
     for (uint32_t i = 0; i < t->object_count; ++i) {
         if (t->objects[i].handle == handle) {
             if (!obj_may_change(t, &t->objects[i])) {
-                pthread_mutex_unlock(&t->mu);
+                token_unlock(t);
                 return FHSM_RV_USER_NOT_LOGGED_IN;
             }
             fhsm_object_t *o = &t->objects[i];
@@ -3523,34 +4089,35 @@ fhsm_rv_t fhsm_token_object_set_cert_hash(fhsm_token_t *t, uint32_t handle,
             if (which == FHSM_OBJ_META_HASH_SUBJECT_PUBKEY) o->hash_subj_len = (uint8_t)h_len;
             else                                            o->hash_iss_len  = (uint8_t)h_len;
             fhsm_rv_t rv = obj_commit(t, &t->objects[i]);
-            pthread_mutex_unlock(&t->mu);
+            token_unlock(t);
             return rv;
         }
     }
     fhsm_rv_t miss = obj_missing(t);
-    pthread_mutex_unlock(&t->mu);
+    token_unlock(t);
     return miss;
 }
 
 fhsm_rv_t fhsm_token_object_set_keygen_mech(fhsm_token_t *t, uint32_t handle,
                                             uint32_t mechanism) {
     if (!t) return FHSM_RV_ARGUMENTS_BAD;
-    pthread_mutex_lock(&t->mu);
+    fhsm_rv_t er = token_edit_begin(t, handle);
+    if (er != FHSM_RV_OK) return er;
     for (uint32_t i = 0; i < t->object_count; ++i) {
         if (t->objects[i].handle == handle) {
             if (!obj_may_change(t, &t->objects[i])) {
-                pthread_mutex_unlock(&t->mu);
+                token_unlock(t);
                 return FHSM_RV_USER_NOT_LOGGED_IN;
             }
             t->objects[i].keygen_mech = mechanism;
             t->objects[i].keygen_set  = 1;
             fhsm_rv_t rv = obj_commit(t, &t->objects[i]);
-            pthread_mutex_unlock(&t->mu);
+            token_unlock(t);
             return rv;
         }
     }
     fhsm_rv_t miss = obj_missing(t);
-    pthread_mutex_unlock(&t->mu);
+    token_unlock(t);
     return miss;
 }
 
@@ -3590,12 +4157,13 @@ fhsm_rv_t fhsm_token_object_get_flags3(fhsm_token_t *t, uint32_t handle,
 fhsm_rv_t fhsm_token_object_set_flags3(fhsm_token_t *t, uint32_t handle,
                                         uint8_t flags3) {
     if (!t) return FHSM_RV_ARGUMENTS_BAD;
-    pthread_mutex_lock(&t->mu);
+    fhsm_rv_t er = token_edit_begin(t, handle);
+    if (er != FHSM_RV_OK) return er;
     for (uint32_t i = 0; i < t->object_count; ++i) {
         if (t->objects[i].handle == handle) {
             fhsm_object_t *o = &t->objects[i];
             if (!obj_may_change(t, o)) {
-                pthread_mutex_unlock(&t->mu);
+                token_unlock(t);
                 return FHSM_RV_USER_NOT_LOGGED_IN;
             }
             /* Without a login the object must stay public: FHSM_OBJF3_PUBLIC
@@ -3606,50 +4174,42 @@ fhsm_rv_t fhsm_token_object_set_flags3(fhsm_token_t *t, uint32_t handle,
                                   | (was & FHSM_OBJF3_PENDING));
             if (!obj_may_change(t, o)) {
                 o->flags3 = was;
-                pthread_mutex_unlock(&t->mu);
+                token_unlock(t);
                 return FHSM_RV_USER_NOT_LOGGED_IN;
             }
             fhsm_rv_t rv = obj_commit(t, o);
-            pthread_mutex_unlock(&t->mu);
+            token_unlock(t);
             return rv;
         }
     }
     fhsm_rv_t miss = obj_missing(t);
-    pthread_mutex_unlock(&t->mu);
+    token_unlock(t);
     return miss;
 }
 
 fhsm_rv_t fhsm_token_object_destroy(fhsm_token_t *t, uint32_t handle) {
     if (!t) return FHSM_RV_ARGUMENTS_BAD;
-    pthread_mutex_lock(&t->mu);
+    fhsm_rv_t er = token_edit_begin(t, handle);
+    if (er != FHSM_RV_OK) return er;
     for (uint32_t i = 0; i < t->object_count; ++i) {
         if (t->objects[i].handle == handle) {
             if (!obj_may_change(t, &t->objects[i])) {
-                pthread_mutex_unlock(&t->mu);
+                token_unlock(t);
                 return FHSM_RV_USER_NOT_LOGGED_IN;
             }
             /* A session object is not in the file: nothing to write. */
             const int session = t->objects[i].owner_session != 0;
             if (obj_pending(&t->objects[i])) pending_forget(t, &t->objects[i]);
-            /* Free the heap value, then zeroize before compacting (#125) */
-            obj_free_value(&t->objects[i]);
-            fhsm_zeroize(&t->objects[i], sizeof(t->objects[i]));
-            /* Move the last entry into this slot to compact. */
-            if (i != t->object_count - 1) {
-                t->objects[i] = t->objects[t->object_count - 1];
-                fhsm_zeroize(&t->objects[t->object_count - 1],
-                             sizeof(t->objects[0]));
-            }
-            t->object_count--;
+            obj_remove(t, i);
             fhsm_rv_t rv = FHSM_RV_OK;
             if (!session) { t->objects_dirty = 1; rv = write_atomic(t); }
-            pthread_mutex_unlock(&t->mu);
+            token_unlock(t);
             (void)fhsm_audit_event(FHSM_EV_OBJECT_DESTROY, -1, -1,
                                     t->logged_in, rv, FHSM_AUDIT_END);
             return rv;
         }
     }
     fhsm_rv_t miss = obj_missing(t);
-    pthread_mutex_unlock(&t->mu);
+    token_unlock(t);
     return miss;
 }
