@@ -321,7 +321,8 @@ un fichier ordinaire ; chacun est chaîné par HMAC. Le SO DOIT :
    ```
 2. Investiguer tout `login_fail` et `login_locked`, tout `state_transition`
    avec `"to":"ERROR"` (son `reason` dit ce qui a verrouillé le module), tout
-   `key_value_read`, et les séries de lignes `verify` refusées avec
+   `key_value_read`, tout `store_zero_key` (§4.5b), et les séries de lignes
+   `verify` refusées avec
    `CKR_SIGNATURE_INVALID` (`0xc0`) : des MAC ou signatures falsifiées qu'on
    essaie. `login_throttled` et `integrity_fail` sont définis mais ne sont plus
    écrits : une tentative de PIN attend la fin du délai au lieu d'être refusée
@@ -370,6 +371,35 @@ Les fichiers token sont chiffrés au repos sous PIN(s). Backups sûres seulement
 - Utiliser `cp --preserve=mode,ownership,timestamps` (ou `rsync -a`).
 - Stocker sur média chiffré (LUKS, tar GCM-chiffré, envelope KMS).
 - Sauvegarder les journaux d'audit avec les fichiers token, et la clé d'audit (§4.4) à part des deux : la chaîne est authentifiée par cette clé, non par quoi que ce soit dans le fichier token, donc un journal n'est vérifiable que tant que sa clé existe.
+
+### 4.5b Contenu chiffré sous une clé nulle
+
+Jusqu'à la 2.5.0, un PIN faux pouvait laisser les objets d'un token chiffrés
+sous une clé de 32 octets nuls. Quiconque peut écrire le fichier du token peut
+aussi fabriquer un tel contenu : à partir de la 2.12.0, un login ne le charge
+pas. Le PIN ouvre toujours le token, mais ses objets manquent, rien ne peut y
+être ajouté, et le fichier n'est pas modifié. Le journal d'audit reçoit une
+ligne `store_zero_key` qui dit `refused`, et stderr un avertissement avec le
+numéro de série complet du token (`C_GetTokenInfo` n'a de place que pour ses
+16 premiers caractères).
+
+Ne récupérez ce contenu que si ce token a servi avec la 2.5.0 ou une version
+antérieure et n'a pas été ouvert avec le bon PIN depuis. Sinon, considérez le
+fichier comme altéré et restaurez une sauvegarde.
+
+1. Copiez le fichier du token en lieu sûr.
+2. Faites un seul login, en utilisateur, avec le numéro de série donné par
+   l'avertissement :
+   ```bash
+   FHSM_RECOVER_ZERO_KEY_STORE=FHSM-0123456789abcdef \
+     pkcs11-tool --module /chemin/vers/libfreehsm.so --login -O
+   ```
+   Les objets sont chargés et de nouveau chiffrés sous la clé du token. Ne
+   posez cette variable nulle part de façon permanente.
+3. Vérifiez que chaque objet listé est bien à vous. `CKA_TRUSTED` est effacé
+   sur tous : le SO le repose là où il doit l'être.
+4. Remplacez les clés. Quiconque a lu le fichier dans cet état a pu les
+   déchiffrer.
 
 ### 4.6 Discipline de logout
 

@@ -30,6 +30,19 @@ project adheres to [Semantic Versioning](https://semver.org/).
   has LMS, refused where it has not. CI's two OpenSSL 4 jobs, the FIPS
   provider's included, are built with `enable-lms` and require the first.
 
+### Security
+* **A token store encrypted under 32 zero bytes is no longer loaded unless
+  asked for.** Since 2.5.1 a login accepted such a store, to give back the
+  objects a wrong PIN had damaged in 2.5.0 and earlier. Anyone can encrypt
+  under 32 zero bytes: whoever could write the token file, without any PIN,
+  could put keys of their own in the token, marked `CKA_TRUSTED` if they
+  liked, and the owner's next login took them in. A login now leaves such a
+  store alone, on disk too, and reports it in the audit log
+  (`store_zero_key`) and on stderr. To recover a store damaged by 2.5.0,
+  set `FHSM_RECOVER_ZERO_KEY_STORE` to the token's serial number for one
+  login; `CKA_TRUSTED` is cleared on what it brings back
+  (`docs/AGD_OPE.md` §4.5b). `tests/test_zero_key_store.c`.
+
 ### Fixed
 * **Several processes on one token no longer undo each other's changes.**
   A change rewrites the token file, and it was rewritten from what the

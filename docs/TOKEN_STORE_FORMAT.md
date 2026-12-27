@@ -341,11 +341,20 @@ allocated, so a wrong PIN, which writes the failure counter:
 - in a fresh process, before any login, dropped the blob, emptying the
   token.
 
-`tests/test_wrong_pin_store.c` reproduces both from the file. The loader
-still accepts a blob whose tag verifies under the zero DEK, so that a store
-damaged by the first case comes back at the owner's next login and is
-re-encrypted under the real DEK; a store emptied by the second case cannot
-be recovered.
+`tests/test_wrong_pin_store.c` reproduces both from the file. A store
+emptied by the second case cannot be recovered.
+
+From 2.5.1 to 2.11.0 the loader accepted any blob whose tag verifies under
+the zero DEK, so that a store damaged by the first case came back at the
+owner's next login. Anyone can make such a blob: whoever could write the
+token file could put objects of their own in the token, `CKA_TRUSTED`
+included. From 2.12.0 a login recognizes such a blob and refuses it: the
+token opens without its token objects, the blob stays on disk as it is, and
+the refusal goes to the audit log (`store_zero_key`) and to stderr. It is
+taken in, with `CKA_TRUSTED` cleared, only when
+`FHSM_RECOVER_ZERO_KEY_STORE` holds the serial number in the file's header;
+the login's write then puts it under the real DEK.
+`tests/test_zero_key_store.c`; the procedure is in `docs/AGD_OPE.md` §4.5b.
 
 ## Regression note (found while writing this document)
 

@@ -142,7 +142,12 @@ typedef enum fhsm_audit_event_e {
      * components, from a key that is neither sensitive nor unextractable.
      * C_WrapKey writes a line when a key leaves wrapped; leaving in clear
      * wrote none. */
-    FHSM_EV_KEY_VALUE_READ   = 88
+    FHSM_EV_KEY_VALUE_READ   = 88,
+    /* A token whose store is encrypted under 32 zero bytes, met at a login:
+     * "store" says "refused", or "recovered" where the operator asked for it
+     * with FHSM_RECOVER_ZERO_KEY_STORE. Anyone able to write the token file
+     * can make such a store, so a refusal is worth looking into. */
+    FHSM_EV_STORE_ZERO_KEY   = 89
 } fhsm_audit_event_t;
 
 /* Open the audit log for a given token. Creates the file if absent,
