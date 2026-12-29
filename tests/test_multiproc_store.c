@@ -33,6 +33,8 @@
  *   (R) a key the other process renamed stays renamed, under its handle here;
  *   (U) a usage the other process took from a key stays taken when this one
  *       takes another;
+ *   (E) so do CKA_EXTRACTABLE=FALSE and CKA_COPYABLE=FALSE when this one
+ *       changes the attribute kept beside each;
  *   (F) failed logins counted by the other process stay counted;
  *   (P) a PIN the other process changed stays changed;
  *   (N) without a login: a public object the other process destroyed does not
@@ -73,6 +75,8 @@ typedef struct { CK_ULONG type; void *pValue; CK_ULONG ulValueLen; } CK_ATTRIBUT
 #define CKA_DECRYPT              0x105UL
 #define CKA_WRAP                 0x106UL
 #define CKA_EXTRACTABLE          0x162UL
+#define CKA_COPYABLE             0x171UL
+#define CKA_WRAP_WITH_TRUSTED    0x210UL
 
 #define SO_PIN    "sopin1234"
 #define USER_PIN  "userpin1234"
@@ -163,9 +167,21 @@ static CK_RV rename_to(CK_SESSION_HANDLE s, CK_OBJECT_HANDLE h, const char *labe
     CK_ATTRIBUTE a = { CKA_LABEL, (void*)label, strlen(label) };
     return C_SetAttributeValue(s, h, &a, 1);
 }
-static CK_RV usage_off(CK_SESSION_HANDLE s, CK_OBJECT_HANDLE h, CK_ULONG usage) {
-    CK_ATTRIBUTE a = { usage, &F, 1 };
+static CK_RV set_bool(CK_SESSION_HANDLE s, CK_OBJECT_HANDLE h, CK_ULONG type, CK_BYTE v) {
+    CK_ATTRIBUTE a = { type, &v, 1 };
     return C_SetAttributeValue(s, h, &a, 1);
+}
+static CK_RV usage_off(CK_SESSION_HANDLE s, CK_OBJECT_HANDLE h, CK_ULONG usage) {
+    return set_bool(s, h, usage, 0);
+}
+/* 8 for CKA_EXTRACTABLE, 4 for CKA_SENSITIVE, 2 for CKA_COPYABLE, 1 for
+ * CKA_WRAP_WITH_TRUSTED. */
+static int limits(CK_SESSION_HANDLE s, CK_OBJECT_HANDLE h) {
+    CK_BYTE e = 9, n = 9, c = 9, w = 9;
+    CK_ATTRIBUTE a[] = { {CKA_EXTRACTABLE,&e,1}, {CKA_SENSITIVE,&n,1},
+                         {CKA_COPYABLE,&c,1}, {CKA_WRAP_WITH_TRUSTED,&w,1} };
+    if (C_GetAttributeValue(s, h, a, 4) != CKR_OK) return -1;
+    return 8 * e + 4 * n + 2 * c + w;
 }
 /* 4 for CKA_ENCRYPT, 2 for CKA_DECRYPT, 1 for CKA_WRAP. */
 static int usages(CK_SESSION_HANDLE s, CK_OBJECT_HANDLE h) {
@@ -231,6 +247,11 @@ static int child_run(int argc, char **argv) {
         r = find(s, a1, &h) == 1 && rename_to(s, h, a2) == CKR_OK ? 0 : 1;
     } else if (strcmp(op, "noenc") == 0) {
         r = find(s, a1, &h) == 1 && usage_off(s, h, CKA_ENCRYPT) == CKR_OK ? 0 : 1;
+    } else if (strcmp(op, "limit") == 0) {
+        r = find(s, a1, &h) == 1 && set_bool(s, h, CKA_EXTRACTABLE, 0) == CKR_OK
+            && set_bool(s, h, CKA_COPYABLE, 0) == CKR_OK ? 0 : 1;
+    } else if (strcmp(op, "limits") == 0) {
+        r = find(s, a1, &h) == 1 ? 10 + limits(s, h) : 3;
     } else if (strcmp(op, "usages") == 0) {
         r = find(s, a1, &h) == 1 ? 10 + usages(s, h) : 3;
     } else if (strcmp(op, "pin") == 0) {
@@ -353,6 +374,26 @@ int main(int argc, char **argv)
     ok(usage_off(s, hname, CKA_DECRYPT) == CKR_OK, "(U) CKA_DECRYPT is taken here");
     ok(other("usages", USER_PIN, "new-name", "") == 10 + 1,
        "(U) both are gone, CKA_WRAP is left");
+
+    /* (E): one key for each byte, since the first change here reads the file
+     * again and the second would no longer start from an old copy. */
+    {
+        CK_OBJECT_HANDLE h1 = 0, h2 = 0;
+        ok(make_key(s, "limit-1", &T, &h1) == CKR_OK && make_key(s, "limit-2", &T, &h2) == CKR_OK
+           && other("limits", USER_PIN, "limit-1", "") == 10 + 8 + 2,
+           "(E) two keys, extractable and copyable");
+        ok(other("limit", USER_PIN, "limit-1", "") == 0,
+           "(E) the other process makes the first neither");
+        ok(set_bool(s, h1, CKA_SENSITIVE, 1) == CKR_OK, "(E) CKA_SENSITIVE is set on it here");
+        ok(other("limits", USER_PIN, "limit-1", "") == 10 + 4,
+           "(E) it is still neither extractable nor copyable");
+        ok(other("limit", USER_PIN, "limit-2", "") == 0,
+           "(E) the other process does the same to the second");
+        ok(set_bool(s, h2, CKA_WRAP_WITH_TRUSTED, 1) == CKR_OK,
+           "(E) CKA_WRAP_WITH_TRUSTED is set on it here");
+        ok(other("limits", USER_PIN, "limit-2", "") == 10 + 1,
+           "(E) it is still neither extractable nor copyable");
+    }
 
     /* (F) */
     ok(other("badpin", USER_PIN, "", "") == 0, "(F) the other process presents a wrong PIN");

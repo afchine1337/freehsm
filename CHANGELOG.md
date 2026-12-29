@@ -54,7 +54,10 @@ project adheres to [Semantic Versioning](https://semver.org/).
   what other processes made. Handles do not change. `C_InitToken` in
   another process logs this one out, and `C_InitToken` on a slot where
   another process has just created a token asks for its SO PIN instead of
-  replacing it. The file format is unchanged. Every process on a token must
+  replacing it. `C_SetAttributeValue` changes only the attributes it is
+  given: it wrote back others as it had read them, and a key another
+  process had made unextractable was extractable again. The file format is
+  unchanged. Every process on a token must
   run this version: an older one takes no lock
   (`docs/TOKEN_STORE_FORMAT.md`). `tests/test_multiproc_store.c`.
 * **`C_CloseAllSessions` closes the sessions of the slot it is given**

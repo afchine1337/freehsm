@@ -4014,8 +4014,8 @@ fhsm_rv_t fhsm_token_object_set_id(fhsm_token_t *t, uint32_t handle,
     return miss;
 }
 
-fhsm_rv_t fhsm_token_object_set_flags(fhsm_token_t *t, uint32_t handle,
-                                       uint8_t flags) {
+fhsm_rv_t fhsm_token_object_change_flags(fhsm_token_t *t, uint32_t handle,
+                                          uint8_t set, uint8_t clear) {
     if (!t) return FHSM_RV_ARGUMENTS_BAD;
     fhsm_rv_t er = token_edit_begin(t, handle);
     if (er != FHSM_RV_OK) return er;
@@ -4026,6 +4026,7 @@ fhsm_rv_t fhsm_token_object_set_flags(fhsm_token_t *t, uint32_t handle,
                 return FHSM_RV_USER_NOT_LOGGED_IN;
             }
             fhsm_object_t *o = &t->objects[i];
+            const uint8_t flags = (uint8_t)((o->flags & (uint8_t)~clear) | set);
             /* A pending object must stay fit for the section, which a
              * sensitive one is not (#45). */
             {
@@ -4059,6 +4060,11 @@ fhsm_rv_t fhsm_token_object_set_flags(fhsm_token_t *t, uint32_t handle,
     return miss;
 }
 
+fhsm_rv_t fhsm_token_object_set_flags(fhsm_token_t *t, uint32_t handle,
+                                       uint8_t flags) {
+    return fhsm_token_object_change_flags(t, handle, flags, 0xFFu);
+}
+
 /* The second flags byte. Deliberately plainer than its sibling above: that
  * one has to migrate a value into the secure heap when CKA_SENSITIVE turns on,
  * because the guarantee has to follow the attribute. Nothing in FHSM_OBJF2_*
@@ -4079,8 +4085,8 @@ fhsm_rv_t fhsm_token_object_get_flags2(fhsm_token_t *t, uint32_t handle,
     return FHSM_RV_KEY_HANDLE_INVALID;
 }
 
-fhsm_rv_t fhsm_token_object_set_flags2(fhsm_token_t *t, uint32_t handle,
-                                        uint8_t flags2) {
+fhsm_rv_t fhsm_token_object_change_flags2(fhsm_token_t *t, uint32_t handle,
+                                           uint8_t set, uint8_t clear) {
     if (!t) return FHSM_RV_ARGUMENTS_BAD;
     fhsm_rv_t er = token_edit_begin(t, handle);
     if (er != FHSM_RV_OK) return er;
@@ -4090,7 +4096,8 @@ fhsm_rv_t fhsm_token_object_set_flags2(fhsm_token_t *t, uint32_t handle,
                 token_unlock(t);
                 return FHSM_RV_USER_NOT_LOGGED_IN;
             }
-            t->objects[i].flags2 = flags2;
+            t->objects[i].flags2 =
+                (uint8_t)((t->objects[i].flags2 & (uint8_t)~clear) | set);
             fhsm_rv_t rv = obj_commit(t, &t->objects[i]);
             token_unlock(t);
             return rv;
@@ -4099,6 +4106,11 @@ fhsm_rv_t fhsm_token_object_set_flags2(fhsm_token_t *t, uint32_t handle,
     fhsm_rv_t miss = obj_missing(t);
     token_unlock(t);
     return miss;
+}
+
+fhsm_rv_t fhsm_token_object_set_flags2(fhsm_token_t *t, uint32_t handle,
+                                        uint8_t flags2) {
+    return fhsm_token_object_change_flags2(t, handle, flags2, 0xFFu);
 }
 
 /* CKA_OBJECT_ID and CKA_KEY_GEN_MECHANISM, persisted by the v5 record. Same
@@ -4217,8 +4229,8 @@ fhsm_rv_t fhsm_token_object_get_flags3(fhsm_token_t *t, uint32_t handle,
     return FHSM_RV_KEY_HANDLE_INVALID;
 }
 
-fhsm_rv_t fhsm_token_object_set_flags3(fhsm_token_t *t, uint32_t handle,
-                                        uint8_t flags3) {
+fhsm_rv_t fhsm_token_object_change_flags3(fhsm_token_t *t, uint32_t handle,
+                                           uint8_t set, uint8_t clear) {
     if (!t) return FHSM_RV_ARGUMENTS_BAD;
     fhsm_rv_t er = token_edit_begin(t, handle);
     if (er != FHSM_RV_OK) return er;
@@ -4232,6 +4244,7 @@ fhsm_rv_t fhsm_token_object_set_flags3(fhsm_token_t *t, uint32_t handle,
             /* Without a login the object must stay public: FHSM_OBJF3_PUBLIC
              * is CKA_PRIVATE, and a private object is the user's to make. */
             const uint8_t was = o->flags3;
+            const uint8_t flags3 = (uint8_t)((was & (uint8_t)~clear) | set);
             /* FHSM_OBJF3_PENDING is the store's to set and clear. */
             o->flags3 = (uint8_t)((flags3 & ~FHSM_OBJF3_PENDING)
                                   | (was & FHSM_OBJF3_PENDING));
@@ -4248,6 +4261,11 @@ fhsm_rv_t fhsm_token_object_set_flags3(fhsm_token_t *t, uint32_t handle,
     fhsm_rv_t miss = obj_missing(t);
     token_unlock(t);
     return miss;
+}
+
+fhsm_rv_t fhsm_token_object_set_flags3(fhsm_token_t *t, uint32_t handle,
+                                        uint8_t flags3) {
+    return fhsm_token_object_change_flags3(t, handle, flags3, 0xFFu);
 }
 
 fhsm_rv_t fhsm_token_object_destroy(fhsm_token_t *t, uint32_t handle) {
