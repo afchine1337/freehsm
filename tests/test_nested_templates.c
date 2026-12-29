@@ -484,6 +484,29 @@ int main(void)
            "  and unwraps it unextractable");
     }
 
+    /* A buffer too small for one of the attributes inside: the call says so,
+     * writes nothing there, and still gives the other. */
+    {
+        CK_ATTRIBUTE in[] = { { CKA_LABEL, (void*)ALLOWED, sizeof ALLOWED - 1 },
+                              { CKA_SENSITIVE, &g_no, 1 } };
+        static const CK_ULONG which[] = { CKA_WRAP_TEMPLATE, CKA_UNWRAP_TEMPLATE,
+                                          CKA_DERIVE_TEMPLATE };
+        for (int w = 0; w < 3; w++) {
+            CK_OBJECT_HANDLE k = 0;
+            CK_BYTE small[4] = { 0xA5, 0xA5, 0xA5, 0xA5 }, tok = 0xA5;
+            CK_ATTRIBUTE out[] = { { 0, small, 3 }, { 0, &tok, 1 } };
+            CK_ATTRIBUTE q = { which[w], out, sizeof out };
+            CK_RV mk = make_policy_key_kt(s, which[w], in, sizeof in, &g_aes, 16, &k);
+            CK_RV rd = mk ? mk : C_GetAttributeValue(s, k, &q, 1);
+            ok(mk == CKR_OK && rd == 0x150UL /* CKR_BUFFER_TOO_SMALL */
+               && q.ulValueLen == sizeof out && out[0].ulValueLen == (CK_ULONG)-1
+               && small[0] == 0xA5 && small[3] == 0xA5
+               && out[1].ulValueLen == 1 && tok == 0,
+               w == 0 ? "CKA_WRAP_TEMPLATE, an inner buffer too small: said" :
+               w == 1 ? "CKA_UNWRAP_TEMPLATE, the same" : "CKA_DERIVE_TEMPLATE, the same");
+        }
+    }
+
     /* A key with no nested template is unrestricted, which is every key
      * written before today. */
     {
