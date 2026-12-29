@@ -585,8 +585,13 @@ show-profile:
 # check never looked at.
 $(OBJDIR)/src/gen/fhsm_dispatch.o: | check-profile
 
+# -z nodelete: the module stays mapped after dlclose. OpenSSL keeps, for each
+# thread that used the module, a handler that runs when the thread ends and
+# reads the module's library context. An application that unloads the module
+# first freed that context under the handler, and crashed when the thread ended
+# (pkcs11-check 0.5.0). Not in LDFLAGS: the tests and tools are executables.
 $(LIB): $(LIB_OBJ) | check-profile
-	$(CC) -shared -Wl,-soname,$(LIB) -o $@ $^ $(LDFLAGS)
+	$(CC) -shared -Wl,-soname,$(LIB) -Wl,-z,nodelete -o $@ $^ $(LDFLAGS)
 
 $(OBJDIR)/%.o: %.c
 	@mkdir -p $(dir $@)
@@ -1281,6 +1286,18 @@ tests/test_set_pin_race: tests/test_set_pin_race.c libfreehsm.so
 tests/test_session_slots: tests/test_session_slots.c libfreehsm.so
 	$(CC) $(CFLAGS) -o $@ $< -ldl
 
+# Input and output of C_EncryptUpdate and C_DecryptUpdate in the same place.
+tests/test_update_in_place: tests/test_update_in_place.c libfreehsm.so
+	$(CC) $(CFLAGS) -o $@ $< -ldl
+
+# CKM_AES_KEY_WRAP of a private key whose length is not a multiple of 8.
+tests/test_kw_zero_pad: tests/test_kw_zero_pad.c libfreehsm.so
+	$(CC) $(CFLAGS) -o $@ $< -ldl
+
+# A thread that used the module ends after dlclose.
+tests/test_unload_thread: tests/test_unload_thread.c libfreehsm.so
+	$(CC) $(CFLAGS) -pthread -o $@ $< -ldl
+
 # The length of a secret key fits its type, on every path (#71, #74).
 tests/test_secret_len: tests/test_secret_len.c libfreehsm.so
 	$(CC) $(CFLAGS) -o $@ $< -ldl
@@ -1736,6 +1753,9 @@ TEST_BINS = \
 	tests/test_session_slots \
 	tests/test_init_null_cancel \
 	tests/test_secret_len \
+	tests/test_update_in_place \
+	tests/test_kw_zero_pad \
+	tests/test_unload_thread \
 	tests/test_import_checks \
 	tests/test_gcm_multipart_decrypt \
 	tests/test_single_part_after_update \
@@ -2021,6 +2041,12 @@ tests: $(TEST_BINS) tools/fhsm-token tools/fhsm-csr tools/fhsm-ca tools/fhsm-sig
 		$(TEST_LD) ./tests/test_init_null_cancel
 	FHSM_INTEGRITY_ALLOW_UNSIGNED=1 FHSM_TOKENS_DIR=$$(mktemp -d) OPENSSL_CONF=/dev/null \
 		$(TEST_LD) ./tests/test_secret_len
+	FHSM_INTEGRITY_ALLOW_UNSIGNED=1 FHSM_TOKENS_DIR=$$(mktemp -d) OPENSSL_CONF=/dev/null \
+		$(TEST_LD) ./tests/test_update_in_place
+	FHSM_INTEGRITY_ALLOW_UNSIGNED=1 FHSM_TOKENS_DIR=$$(mktemp -d) OPENSSL_CONF=/dev/null \
+		$(TEST_LD) ./tests/test_kw_zero_pad
+	FHSM_INTEGRITY_ALLOW_UNSIGNED=1 FHSM_TOKENS_DIR=$$(mktemp -d) OPENSSL_CONF=/dev/null \
+		$(TEST_LD) ./tests/test_unload_thread
 	FHSM_INTEGRITY_ALLOW_UNSIGNED=1 FHSM_TOKENS_DIR=$$(mktemp -d) OPENSSL_CONF=/dev/null \
 		$(TEST_LD) ./tests/test_import_checks
 	FHSM_INTEGRITY_ALLOW_UNSIGNED=1 FHSM_TOKENS_DIR=$$(mktemp -d) OPENSSL_CONF=/dev/null \

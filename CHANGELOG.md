@@ -76,6 +76,25 @@ project adheres to [Semantic Versioning](https://semver.org/).
   `CKR_ARGUMENTS_BAD` and left it active; PKCS#11 v3.0 and later has them
   cancel it, as the message, recover and `C_VerifySignatureInit` forms
   already did. `tests/test_init_null_cancel.c`. Reported by AlexLaroche.
+* **`C_EncryptUpdate` and `C_DecryptUpdate` give the right result when input
+  and output are the same buffer**, which PKCS#11 allows. With AES-ECB, AES-CBC,
+  AES-CBC-PAD and the other block modes, a part that came after an incomplete
+  block, or any part but the first of a padded decryption, was overwritten
+  before it was read: the output was wrong and the call answered `CKR_OK`. Data
+  encrypted that way cannot be recovered. Separate buffers, one-part calls,
+  AES-CTR and AES-GCM were not affected. `tests/test_update_in_place.c`. Found
+  with pkcs11-check 0.5.0.
+* **`C_UnwrapKey` with `CKM_AES_KEY_WRAP` takes a zero-padded private key.**
+  The mechanism wraps whole 8-byte blocks, and PKCS#11 has the padding of a
+  private key ignored; it was `CKR_WRAPPED_KEY_INVALID`.
+  `tests/test_kw_zero_pad.c`. Found with pkcs11-check 0.5.0.
+* **Reading `CKA_WRAP_TEMPLATE`, `CKA_UNWRAP_TEMPLATE` or
+  `CKA_DERIVE_TEMPLATE` with too small a buffer for one of the attributes
+  inside is `CKR_BUFFER_TOO_SMALL`**, not `CKR_OK`. Nothing was written past
+  the buffer. Found with pkcs11-check 0.5.0.
+* **The module stays in memory after `dlclose`.** An application that unloaded
+  it while a thread that had used it was still running crashed when that thread
+  ended. `tests/test_unload_thread.c`. Found with pkcs11-check 0.5.0.
 * **A secret key has a length its type allows, however it was made**
   (#71). `C_UnwrapKey` and `C_CreateObject` checked AES, DES2 and DES3
   among others but not `CKK_DES`, so an AES-128 key's blob unwrapped as a

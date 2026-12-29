@@ -10438,9 +10438,11 @@ static CK_RV unwrap_decrypt(CK_MECHANISM *m, const uint8_t *ukv, size_t ukl,
 }
 
 /* Imports the decrypted bytes as a fresh object: a secret key, or the private
- * key the template's CKA_CLASS names. Reads pt, never keeps it. */
+ * key the template's CKA_CLASS names. Reads pt, never keeps it. `zero_padded`:
+ * the mechanism takes whole semiblocks, so a private key may end in up to 7
+ * zero bytes that are not part of it. */
 static CK_RV unwrap_import(fhsm_token_t *t, CK_SESSION_HANDLE hSession,
-                           CK_OBJECT_HANDLE hUnwrappingKey,
+                           CK_OBJECT_HANDLE hUnwrappingKey, int zero_padded,
                            CK_ATTRIBUTE *pTemplate, CK_ULONG ulCount,
                            const uint8_t *pt, size_t pt_len,
                            uint32_t *obj_class_out, uint32_t *handle) {
@@ -10535,7 +10537,14 @@ static CK_RV unwrap_import(fhsm_token_t *t, CK_SESSION_HANDLE hSession,
      * one, and the template only claims one. */
     const unsigned char *pp = pt;
     PKCS8_PRIV_KEY_INFO *inf = d2i_PKCS8_PRIV_KEY_INFO(NULL, &pp, (long)pt_len);
-    EVP_PKEY *pk = (inf && pp == pt + pt_len) ? EVP_PKCS82PKEY(inf) : NULL;
+    /* What follows the PrivateKeyInfo. With CKM_AES_KEY_WRAP "the key is zero
+     * padded" to a multiple of 8 bytes and "trailing zero bytes are ignored"
+     * when a private key is unwrapped; such a blob was refused. Anything else
+     * after the key still is. Found by pkcs11-check 0.5.0. */
+    size_t rest = inf ? (size_t)(pt + pt_len - pp) : 0;
+    int whole = inf && rest <= (zero_padded ? 7u : 0u);
+    for (size_t k = 0; whole && k < rest; ++k) whole = pp[k] == 0;
+    EVP_PKEY *pk = whole ? EVP_PKCS82PKEY(inf) : NULL;
     PKCS8_PRIV_KEY_INFO_free(inf);
     uint8_t *der = NULL;
     int dl = 0;
@@ -10639,8 +10648,9 @@ CK_RV C_UnwrapKey(CK_SESSION_HANDLE hSession, CK_MECHANISM *pMechanism,
     CK_RV ur = unwrap_decrypt(pMechanism, ukv, ukl, pWrappedKey, ulWrappedKeyLen,
                               pt, cap, &pt_len);
     if (ur == FHSM_RV_OK)
-        ur = unwrap_import(t, hSession, hUnwrappingKey, pTemplate, ulCount, pt, pt_len,
-                           &obj_class, &handle);
+        ur = unwrap_import(t, hSession, hUnwrappingKey,
+                           pMechanism->mechanism == CKM_AES_KEY_WRAP,
+                           pTemplate, ulCount, pt, pt_len, &obj_class, &handle);
     /* The only release of pt, with no exit between it and the allocation.
      * fhsm_secure_free clears the block before returning it to the arena. */
     fhsm_secure_free(pt);
@@ -13124,8 +13134,11 @@ CK_RV C_GetAttributeValue(CK_SESSION_HANDLE hSession, CK_OBJECT_HANDLE hObject,
                         /* The caller's buffer for this one entry is short. Only
                          * that entry is marked unavailable: the others are
                          * answerable and refusing them too would lose
-                         * information the caller asked for and could hold. */
+                         * information the caller asked for and could hold.
+                         * The call says so, as for any short buffer: it
+                         * answered CKR_OK (pkcs11-check 0.5.0). */
                         nest[k].ulValueLen = (CK_ULONG)-1;
+                        fhsm_buf_too_small = 1;
                         continue;
                     }
                     if (ent[k].len) memcpy(nest[k].pValue, ent[k].value, ent[k].len);
@@ -21637,6 +21650,31 @@ static CK_RV cts_final(CK_SESSION_HANDLE hSession, fhsm_op_t *op, int enc,
                            rv, pLast, pulLastLen, 1);
 }
 
+/* A copy of the input of one C_EncryptUpdate or C_DecryptUpdate, when the
+ * output would be written over input that is not read yet.
+ *
+ * The two "can be in the same place" (§5.8, §5.10). A stream cipher writes each
+ * byte where it read it. A block cipher does not once EVP holds bytes back --
+ * an incomplete block, or the last one of a padded decryption: the next call
+ * writes those first, over the start of the new part, and the result was wrong
+ * with CKR_OK. The EVP calls do not refuse this. Found by pkcs11-check 0.5.0.
+ *
+ * *in is left alone when no copy is needed, and *copy is then NULL; otherwise
+ * the caller clears and frees it. */
+static fhsm_rv_t update_input(int block, size_t bs, const unsigned char *out,
+                              const unsigned char **in, size_t inl,
+                              unsigned char **copy) {
+    const uintptr_t o = (uintptr_t)out, i = (uintptr_t)*in;
+    *copy = NULL;
+    if (inl == 0 || (!block && o == i)) return FHSM_RV_OK;
+    if (o >= i + inl || i >= o + inl + (block ? bs : 0)) return FHSM_RV_OK;
+    unsigned char *c = OPENSSL_malloc(inl);
+    if (!c) return FHSM_RV_HOST_MEMORY;
+    memcpy(c, *in, inl);
+    *in = *copy = c;
+    return FHSM_RV_OK;
+}
+
 CK_RV C_EncryptUpdate(CK_SESSION_HANDLE hSession, unsigned char *pPart,
                       CK_ULONG ulPartLen, unsigned char *pEnc, CK_ULONG *pulEncLen) {
     FHSM_API_SHARED(); FHSM_REQUIRE_INITIALIZED();
@@ -21685,10 +21723,14 @@ CK_RV C_EncryptUpdate(CK_SESSION_HANDLE hSession, unsigned char *pPart,
     }
     /* Past the counter bits of an AES-CTR operation (#33 C13). */
     if (!ctr_take(op, (size_t)ulPartLen)) { op->active = 0; return FHSM_RV_DATA_LEN_RANGE; }
+    const unsigned char *in = pPart;
+    unsigned char *copy = NULL;
+    rv = update_input(block, bs, pEnc, &in, (size_t)ulPartLen, &copy);
+    if (rv != FHSM_RV_OK) { op->active = 0; return rv; }
     int out_len = 0;
-    if (EVP_EncryptUpdate(op->cipher_ctx, pEnc, &out_len, pPart, (int)ulPartLen) != 1) {
-        op->active = 0; return FHSM_RV_FUNCTION_FAILED;
-    }
+    int ok = EVP_EncryptUpdate(op->cipher_ctx, pEnc, &out_len, in, (int)ulPartLen);
+    OPENSSL_clear_free(copy, (size_t)ulPartLen);
+    if (ok != 1) { op->active = 0; return FHSM_RV_FUNCTION_FAILED; }
     if (block) op->enc_pending = (uint32_t)((op->enc_pending + ulPartLen) % bs);
     *pulEncLen = (CK_ULONG)out_len;
     return audit_op_output(op, FHSM_EV_ENCRYPT, hSession, FHSM_RV_OK,
@@ -21939,10 +21981,16 @@ CK_RV C_DecryptUpdate(CK_SESSION_HANDLE hSession, unsigned char *pEnc,
     }
     /* Past the counter bits of an AES-CTR operation (#33 C13). */
     if (!ctr_take(op, (size_t)ulEncLen)) { op->active = 0; return FHSM_RV_DATA_LEN_RANGE; }
+    const int dkind = op_cipher_kind(op->mechanism);
+    const unsigned char *in = pEnc;
+    unsigned char *copy = NULL;
+    rv = update_input(dkind == 2 || dkind == 3, op_block_len(op->mechanism),
+                      pPart, &in, (size_t)ulEncLen, &copy);
+    if (rv != FHSM_RV_OK) { op->active = 0; return rv; }
     int out_len = 0;
-    if (EVP_DecryptUpdate(op->cipher_ctx, pPart, &out_len, pEnc, (int)ulEncLen) != 1) {
-        op->active = 0; return FHSM_RV_FUNCTION_FAILED;
-    }
+    int ok = EVP_DecryptUpdate(op->cipher_ctx, pPart, &out_len, in, (int)ulEncLen);
+    OPENSSL_clear_free(copy, (size_t)ulEncLen);
+    if (ok != 1) { op->active = 0; return FHSM_RV_FUNCTION_FAILED; }
     *pulPartLen = (CK_ULONG)out_len;
     return audit_op_output(op, FHSM_EV_DECRYPT, hSession, FHSM_RV_OK,
                            pPart, pulPartLen, 0);
