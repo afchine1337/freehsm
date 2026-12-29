@@ -3432,6 +3432,32 @@ fhsm_rv_t fhsm_token_object_set_usage(fhsm_token_t *t, uint32_t handle,
     return miss;
 }
 
+fhsm_rv_t fhsm_token_object_clear_usage(fhsm_token_t *t, uint32_t handle,
+                                        uint8_t possible, uint8_t clear) {
+    if (!t) return FHSM_RV_ARGUMENTS_BAD;
+    fhsm_rv_t er = token_edit_begin(t, handle);
+    if (er != FHSM_RV_OK) return er;
+    for (uint32_t i = 0; i < t->object_count; ++i) {
+        if (t->objects[i].handle == handle) {
+            fhsm_object_t *o = &t->objects[i];
+            if (!obj_may_change(t, o)) {
+                token_unlock(t);
+                return FHSM_RV_USER_NOT_LOGGED_IN;
+            }
+            /* 0x80: the object carries explicit usage. */
+            uint8_t u = o->usage_flags;
+            if (!(u & 0x80u)) u = (uint8_t)(0x80u | possible);
+            o->usage_flags = (uint8_t)(u & (uint8_t)~(clear & 0x7Fu));
+            fhsm_rv_t rv = obj_commit(t, o);
+            token_unlock(t);
+            return rv;
+        }
+    }
+    fhsm_rv_t miss = obj_missing(t);
+    token_unlock(t);
+    return miss;
+}
+
 fhsm_rv_t fhsm_token_object_get_usage(fhsm_token_t *t, uint32_t handle,
                                       uint8_t *out) {
     if (!t || !out) return FHSM_RV_ARGUMENTS_BAD;

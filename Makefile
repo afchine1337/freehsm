@@ -1010,6 +1010,10 @@ tests/test_ecdsa_verify_edge: tests/test_ecdsa_verify_edge.c $(LIB)
 tests/test_copyable_oneway: tests/test_copyable_oneway.c $(LIB)
 	$(CC) $(CFLAGS) -o $@ $< -ldl
 
+# C_SetAttributeValue takes a key's usages away, and does not give them back.
+tests/test_usage_oneway: tests/test_usage_oneway.c $(LIB)
+	$(CC) $(CFLAGS) -o $@ $< -ldl
+
 # CKM_GENERIC_SECRET_KEY_GEN makes every length C_GetMechanismInfo advertises.
 tests/test_generic_secret_len: tests/test_generic_secret_len.c $(LIB)
 	$(CC) $(CFLAGS) -o $@ $< -ldl
@@ -1676,6 +1680,7 @@ TEST_BINS = \
 	tests/test_ec_curve_refusal \
 	tests/test_ecdsa_verify_edge \
 	tests/test_copyable_oneway \
+	tests/test_usage_oneway \
 	tests/test_generic_secret_len \
 	tests/test_aes_cmac_multipart \
 	tests/test_hash_slh_dsa \
@@ -1904,6 +1909,8 @@ tests: $(TEST_BINS) tools/fhsm-token tools/fhsm-csr tools/fhsm-ca tools/fhsm-sig
 		$(TEST_LD) ./tests/test_ecdsa_verify_edge
 	FHSM_INTEGRITY_ALLOW_UNSIGNED=1 FHSM_TOKENS_DIR=$$(mktemp -d) OPENSSL_CONF=/dev/null \
 		$(TEST_LD) ./tests/test_copyable_oneway
+	FHSM_INTEGRITY_ALLOW_UNSIGNED=1 FHSM_TOKENS_DIR=$$(mktemp -d) OPENSSL_CONF=/dev/null \
+		$(TEST_LD) ./tests/test_usage_oneway
 	FHSM_INTEGRITY_ALLOW_UNSIGNED=1 FHSM_TOKENS_DIR=$$(mktemp -d) OPENSSL_CONF=/dev/null \
 		$(TEST_LD) ./tests/test_generic_secret_len
 	FHSM_INTEGRITY_ALLOW_UNSIGNED=1 FHSM_TOKENS_DIR=$$(mktemp -d) OPENSSL_CONF=/dev/null \

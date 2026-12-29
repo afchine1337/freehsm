@@ -66,6 +66,8 @@ p11->C_Finalize(NULL);
 
 After `C_Finalize` the process must not call any other `C_*` function until a new `C_Initialize`. Doing so returns `CKR_CRYPTOKI_NOT_INITIALIZED (0x190)`.
 
+End every thread that called the module before `C_Finalize` and `dlclose`. OpenSSL keeps memory for each thread and releases it when the thread ends: a thread that ends after the library is unloaded makes it read memory already freed, which can crash the process.
+
 ## 3. Mechanism selection guidance
 
 Pick mechanisms from the **approved set** listed in `docs/MECHANISMS.md` and `docs/FIPS_140_3.md` §4. The mapping below summarises the canonical choice per use case.
