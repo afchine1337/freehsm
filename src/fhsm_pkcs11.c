@@ -13953,13 +13953,21 @@ CK_RV C_SetAttributeValue(CK_SESSION_HANDLE hSession,
         }
     }
 
+    /* Only the bits this call changes: the bytes read above may be older than
+     * the token file. Writing them whole brought CKA_EXTRACTABLE back to TRUE
+     * when another process had cleared it since. */
     if (flags_touched) {
-        fhsm_rv_t r = fhsm_token_object_set_flags(t, (uint32_t)hObject,
-                                                   flags_new);
+        fhsm_rv_t r = fhsm_token_object_change_flags(
+                          t, (uint32_t)hObject,
+                          (uint8_t)(flags_new & (uint8_t)~flags_now),
+                          (uint8_t)(flags_now & (uint8_t)~flags_new));
         if (r != FHSM_RV_OK) return r;
     }
     if (f2_touched) {
-        fhsm_rv_t r = fhsm_token_object_set_flags2(t, (uint32_t)hObject, f2_new);
+        fhsm_rv_t r = fhsm_token_object_change_flags2(
+                          t, (uint32_t)hObject,
+                          (uint8_t)(f2_new & (uint8_t)~f2_now),
+                          (uint8_t)(f2_now & (uint8_t)~f2_new));
         if (r != FHSM_RV_OK) return r;
     }
     if (use_touched) {
@@ -13968,12 +13976,9 @@ CK_RV C_SetAttributeValue(CK_SESSION_HANDLE hSession,
         if (r != FHSM_RV_OK) return r;
     }
     if (kcv_destroy || rec_set || rec_clear) {
-        uint8_t f3 = 0;
-        fhsm_rv_t r = fhsm_token_object_get_flags3(t, (uint32_t)hObject, &f3);
-        uint8_t nf3 = (uint8_t)((f3 | rec_set) & (uint8_t)~rec_clear);
-        if (kcv_destroy) nf3 |= FHSM_OBJF3_NO_CHECK_VALUE;
-        if (r == FHSM_RV_OK && nf3 != f3)
-            r = fhsm_token_object_set_flags3(t, (uint32_t)hObject, nf3);
+        if (kcv_destroy) rec_set |= FHSM_OBJF3_NO_CHECK_VALUE;
+        fhsm_rv_t r = fhsm_token_object_change_flags3(t, (uint32_t)hObject,
+                                                      rec_set, rec_clear);
         if (r != FHSM_RV_OK) return r;
     }
     if (sd || ed || ap) {

@@ -599,6 +599,16 @@ fhsm_rv_t fhsm_token_object_is_token(fhsm_token_t *t, uint32_t handle,
  * new flags byte unconditionally. */
 fhsm_rv_t fhsm_token_object_set_label(fhsm_token_t *t, uint32_t handle,
                                        const char *label);
+/* Change bits of a flags byte and leave the others as the token has them now.
+ * The set_flags functions write the whole byte: a caller that read it earlier
+ * would put back what another process has changed since. Those are for an
+ * object just created; an existing one is changed through these. */
+fhsm_rv_t fhsm_token_object_change_flags(fhsm_token_t *t, uint32_t handle,
+                                          uint8_t set, uint8_t clear);
+fhsm_rv_t fhsm_token_object_change_flags2(fhsm_token_t *t, uint32_t handle,
+                                           uint8_t set, uint8_t clear);
+fhsm_rv_t fhsm_token_object_change_flags3(fhsm_token_t *t, uint32_t handle,
+                                           uint8_t set, uint8_t clear);
 fhsm_rv_t fhsm_token_object_set_id(fhsm_token_t *t, uint32_t handle,
                                     const uint8_t *id, size_t id_len);
 fhsm_rv_t fhsm_token_object_set_flags(fhsm_token_t *t, uint32_t handle,
