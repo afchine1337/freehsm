@@ -104,6 +104,21 @@ project adheres to [Semantic Versioning](https://semver.org/).
   `CKR_ATTRIBUTE_VALUE_INVALID`, a seed that does not give that key
   `CKR_TEMPLATE_INCONSISTENT`. The seed is not stored, and a seed without
   the value is still refused. Reported by AlexLaroche.
+* **`C_SetAttributeValue` takes a key's usages away** (#82). `CKA_ENCRYPT`,
+  `CKA_DECRYPT`, `CKA_SIGN`, `CKA_VERIFY`, `CKA_WRAP`, `CKA_UNWRAP`,
+  `CKA_DERIVE` and an ML-KEM key's `CKA_ENCAPSULATE` or `CKA_DECAPSULATE`
+  answered `CKR_ATTRIBUTE_TYPE_INVALID`, "no such attribute". Each can now
+  go from `CK_TRUE` to `CK_FALSE`. The way back is
+  `CKR_ATTRIBUTE_READ_ONLY`, as for `CKA_EXTRACTABLE`: a key made to wrap
+  does not become one that decrypts. A value that is not one byte is
+  `CKR_ATTRIBUTE_VALUE_INVALID`. `tests/test_usage_oneway.c`. Reported by
+  AlexLaroche.
+
+### Documentation
+* **End every thread that used the module before `C_Finalize` and
+  `dlclose`** (#83). A thread that ends after the library is unloaded makes
+  OpenSSL read memory already freed (`docs/AGD_OPE.md`). Reported by Denis
+  Mingulov.
 
 ## [2.11.0] --- 2026-12-19
 

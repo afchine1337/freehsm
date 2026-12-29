@@ -13515,6 +13515,10 @@ CK_RV C_GetObjectSize(CK_SESSION_HANDLE hSession, CK_OBJECT_HANDLE hObject,
  *                          rejected with CKR_ATTRIBUTE_READ_ONLY.
  *     CKA_EXTRACTABLE    : one-way TRUE -> FALSE. FALSE -> TRUE is
  *                          rejected with CKR_ATTRIBUTE_READ_ONLY.
+ *     The usages          : CKA_ENCRYPT, CKA_DECRYPT, CKA_SIGN, CKA_VERIFY,
+ *                          CKA_WRAP, CKA_UNWRAP, CKA_DERIVE, and an ML-KEM
+ *                          key's CKA_ENCAPSULATE or CKA_DECAPSULATE: one-way
+ *                          TRUE -> FALSE, as CKA_EXTRACTABLE (#82).
  *
  * Any other attribute in the template is rejected with
  * CKR_ATTRIBUTE_READ_ONLY (for immutable attributes such as
@@ -13528,6 +13532,24 @@ CK_RV C_GetObjectSize(CK_SESSION_HANDLE hSession, CK_OBJECT_HANDLE hObject,
  * report (slot 25 was unimplemented in v1.2.2). Wired into the v2.40
  * function list at slot 25 ; mirrored into the v3.0 table by
  * fhsm_init_v3_0_table(). */
+/* The usage bit of `type` when an object of this class has the attribute
+ * (PKCS#11 v3.2 §4.9 to §4.11), 0 otherwise. */
+static uint8_t fhsm_usage_attr_bit(uint32_t cls, CK_ATTRIBUTE_TYPE type) {
+    const int sec = cls == CKO_SECRET_KEY;
+    const int pub = sec || cls == CKO_PUBLIC_KEY;
+    const int prv = sec || cls == CKO_PRIVATE_KEY;
+    switch (type) {
+        case CKA_ENCRYPT_ATTR: return pub ? FHSM_USAGE_ENCRYPT : 0;
+        case CKA_VERIFY_ATTR:  return pub ? FHSM_USAGE_VERIFY  : 0;
+        case CKA_WRAP_ATTR:    return pub ? FHSM_USAGE_WRAP    : 0;
+        case CKA_DECRYPT_ATTR: return prv ? FHSM_USAGE_DECRYPT : 0;
+        case CKA_SIGN_ATTR:    return prv ? FHSM_USAGE_SIGN    : 0;
+        case CKA_UNWRAP_ATTR:  return prv ? FHSM_USAGE_UNWRAP  : 0;
+        case CKA_DERIVE_ATTR:  return (pub || prv) ? FHSM_USAGE_DERIVE : 0;
+        default:               return 0;
+    }
+}
+
 /* 1 when `type` is key material an object of this class and key type
  * carries -- fixed by its value, so read-only to C_SetAttributeValue
  * (PKCS#11 v3.2 §4.1.2) rather than unknown. */
@@ -13631,6 +13653,14 @@ CK_RV C_SetAttributeValue(CK_SESSION_HANDLE hSession,
     /* The class decides whether the object has dates at all. */
     uint32_t obj_class = 0, obj_kt = 0;
     (void)fhsm_token_object_get(t, (uint32_t)hObject, NULL, NULL, &obj_class, &obj_kt);
+    /* The usages the key has. One stored without explicit usage may do all
+     * its type can (fhsm_check_usage), so it starts from there. */
+    const uint8_t use_possible = fhsm_usage_possible(obj_class, obj_kt);
+    uint8_t use_now = 0, use_clear = 0;
+    int use_touched = 0;
+    (void)fhsm_token_object_get_usage(t, (uint32_t)hObject, &use_now);
+    const int use_explicit = (use_now & FHSM_USAGE_VALID) != 0;
+    if (!use_explicit) use_now = use_possible;
 
     /* Two passes: validate everything, then apply. A single loop that
      * validated and applied as it went left a partial mutation behind on
@@ -13770,6 +13800,49 @@ CK_RV C_SetAttributeValue(CK_SESSION_HANDLE hSession,
                 else                             { rec_clear |= bit; rec_set &= (uint8_t)~bit; }
                 break;
             }
+            case CKA_ENCRYPT_ATTR:
+            case CKA_DECRYPT_ATTR:
+            case CKA_SIGN_ATTR:
+            case CKA_VERIFY_ATTR:
+            case CKA_WRAP_ATTR:
+            case CKA_UNWRAP_ATTR:
+            case CKA_DERIVE_ATTR: {
+                /* A usage can be taken away and not given back: §4.4.1 lets
+                 * a token refuse a change, and a key made to wrap that could
+                 * be made to decrypt would read what it wrapped. A copy
+                 * cannot gain a usage either (C_CopyObject). They fell to the
+                 * default arm, "no such attribute" (#82). */
+                const uint8_t bit = fhsm_usage_attr_bit(obj_class, a->type);
+                if (!bit) return 0x00000012UL;       /* CKR_ATTRIBUTE_TYPE_INVALID */
+                if (a->ulValueLen != 1 || !a->pValue)
+                    return FHSM_RV_ATTRIBUTE_VALUE_INVALID;
+                const int want = *(const uint8_t *)a->pValue != 0;
+                const int is_now = (use_now & (uint8_t)~use_clear & bit) != 0;
+                if (want && !is_now)
+                    return 0x00000010UL;             /* CKR_ATTRIBUTE_READ_ONLY */
+                if (!want) use_clear |= bit;
+                if (want != is_now || !use_explicit) use_touched = 1;
+                break;
+            }
+            case CKA_ENCAPSULATE_ATTR:
+            case CKA_DECAPSULATE_ATTR: {
+                /* The same for the two usages of an ML-KEM key, which are
+                 * kept in the second flags byte. */
+                const int enc = a->type == CKA_ENCAPSULATE_ATTR;
+                if (obj_kt != CKK_ML_KEM
+                    || obj_class != (enc ? CKO_PUBLIC_KEY : CKO_PRIVATE_KEY))
+                    return 0x00000012UL;             /* CKR_ATTRIBUTE_TYPE_INVALID */
+                if (a->ulValueLen != 1 || !a->pValue)
+                    return FHSM_RV_ATTRIBUTE_VALUE_INVALID;
+                const uint8_t no = enc ? FHSM_OBJF2_NO_ENCAPSULATE : FHSM_OBJF2_NO_DECAPSULATE;
+                const int want = *(const uint8_t *)a->pValue != 0;
+                const int is_now = !(f2_new & no);
+                if (want == is_now) break;          /* no-op */
+                if (want) return 0x00000010UL;       /* CKR_ATTRIBUTE_READ_ONLY */
+                f2_new |= no;
+                f2_touched = 1;
+                break;
+            }
             case CKA_CHECK_VALUE_ATTR:
                 /* §4.11: "C_SetAttributeValue may be used to destroy the
                  * attribute, by supplying no-value". A value is the key's to
@@ -13887,6 +13960,11 @@ CK_RV C_SetAttributeValue(CK_SESSION_HANDLE hSession,
     }
     if (f2_touched) {
         fhsm_rv_t r = fhsm_token_object_set_flags2(t, (uint32_t)hObject, f2_new);
+        if (r != FHSM_RV_OK) return r;
+    }
+    if (use_touched) {
+        fhsm_rv_t r = fhsm_token_object_clear_usage(t, (uint32_t)hObject,
+                                                    use_possible, use_clear);
         if (r != FHSM_RV_OK) return r;
     }
     if (kcv_destroy || rec_set || rec_clear) {

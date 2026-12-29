@@ -616,6 +616,11 @@ fhsm_rv_t fhsm_token_object_mark_session(fhsm_token_t *t, uint32_t handle,
 /* Per-object usage flags (CKA_ENCRYPT/... bits, 0x80 = explicit). #125. */
 fhsm_rv_t fhsm_token_object_set_usage(fhsm_token_t *t, uint32_t handle, uint8_t usage_flags);
 fhsm_rv_t fhsm_token_object_get_usage(fhsm_token_t *t, uint32_t handle, uint8_t *out);
+/* Take the usages in `clear` away from an object, and leave its others as the
+ * token has them now, which another process may have changed since they were
+ * read here. An object without explicit usage starts from `possible`. */
+fhsm_rv_t fhsm_token_object_clear_usage(fhsm_token_t *t, uint32_t handle,
+                                        uint8_t possible, uint8_t clear);
 
 /* Destroy all session objects owned by `owner_session`. #125. */
 fhsm_rv_t fhsm_token_destroy_session_objects(fhsm_token_t *t,

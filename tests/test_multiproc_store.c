@@ -31,6 +31,8 @@
  *   (D) a key the other process destroyed does not come back, and its handle
  *       here finds nothing;
  *   (R) a key the other process renamed stays renamed, under its handle here;
+ *   (U) a usage the other process took from a key stays taken when this one
+ *       takes another;
  *   (F) failed logins counted by the other process stay counted;
  *   (P) a PIN the other process changed stays changed;
  *   (N) without a login: a public object the other process destroyed does not
@@ -67,6 +69,9 @@ typedef struct { CK_ULONG type; void *pValue; CK_ULONG ulValueLen; } CK_ATTRIBUT
 #define CKA_VALUE                0x11UL
 #define CKA_KEY_TYPE             0x100UL
 #define CKA_SENSITIVE            0x103UL
+#define CKA_ENCRYPT              0x104UL
+#define CKA_DECRYPT              0x105UL
+#define CKA_WRAP                 0x106UL
 #define CKA_EXTRACTABLE          0x162UL
 
 #define SO_PIN    "sopin1234"
@@ -158,6 +163,17 @@ static CK_RV rename_to(CK_SESSION_HANDLE s, CK_OBJECT_HANDLE h, const char *labe
     CK_ATTRIBUTE a = { CKA_LABEL, (void*)label, strlen(label) };
     return C_SetAttributeValue(s, h, &a, 1);
 }
+static CK_RV usage_off(CK_SESSION_HANDLE s, CK_OBJECT_HANDLE h, CK_ULONG usage) {
+    CK_ATTRIBUTE a = { usage, &F, 1 };
+    return C_SetAttributeValue(s, h, &a, 1);
+}
+/* 4 for CKA_ENCRYPT, 2 for CKA_DECRYPT, 1 for CKA_WRAP. */
+static int usages(CK_SESSION_HANDLE s, CK_OBJECT_HANDLE h) {
+    CK_BYTE e = 9, d = 9, w = 9;
+    CK_ATTRIBUTE a[] = { {CKA_ENCRYPT,&e,1}, {CKA_DECRYPT,&d,1}, {CKA_WRAP,&w,1} };
+    if (C_GetAttributeValue(s, h, a, 3) != CKR_OK) return -1;
+    return 4 * e + 2 * d + w;
+}
 static CK_RV login(CK_SESSION_HANDLE s, CK_ULONG role, const char *pin) {
     return C_Login(s, role, (CK_BYTE*)pin, strlen(pin));
 }
@@ -213,6 +229,10 @@ static int child_run(int argc, char **argv) {
         r = find(s, a1, &h) == 1 && C_DestroyObject(s, h) == CKR_OK ? 0 : 1;
     } else if (strcmp(op, "ren") == 0) {
         r = find(s, a1, &h) == 1 && rename_to(s, h, a2) == CKR_OK ? 0 : 1;
+    } else if (strcmp(op, "noenc") == 0) {
+        r = find(s, a1, &h) == 1 && usage_off(s, h, CKA_ENCRYPT) == CKR_OK ? 0 : 1;
+    } else if (strcmp(op, "usages") == 0) {
+        r = find(s, a1, &h) == 1 ? 10 + usages(s, h) : 3;
     } else if (strcmp(op, "pin") == 0) {
         r = C_SetPIN(s, (CK_BYTE*)pin, strlen(pin), (CK_BYTE*)a1, strlen(a1)) == CKR_OK
                 ? 0 : 1;
@@ -324,6 +344,15 @@ int main(int argc, char **argv)
     ok(on_disk(USER_PIN, "old-name") == 0, "(R) the old name has not come back");
     ok(has_label(s, hname, "new-name") && has_value(s, hname, "old-name"),
        "(R) the handle here gives the same key under its new name");
+
+    /* (U): nothing here reads the file again between the two. */
+    ok(other("usages", USER_PIN, "new-name", "") == 10 + 7,
+       "(U) a key encrypts, decrypts and wraps");
+    ok(other("noenc", USER_PIN, "new-name", "") == 0,
+       "(U) the other process takes CKA_ENCRYPT from it");
+    ok(usage_off(s, hname, CKA_DECRYPT) == CKR_OK, "(U) CKA_DECRYPT is taken here");
+    ok(other("usages", USER_PIN, "new-name", "") == 10 + 1,
+       "(U) both are gone, CKA_WRAP is left");
 
     /* (F) */
     ok(other("badpin", USER_PIN, "", "") == 0, "(F) the other process presents a wrong PIN");
