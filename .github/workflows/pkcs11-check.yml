@@ -203,7 +203,19 @@ jobs:
           # removed. The four scalar attribute tests of #121 now run and
           # pass. test_cancel_after_digest_init_subprocess is split in two
           # (0.3.5's node-id-renames.json); both legs skip, as it did.
-          /opt/p11check/bin/pip install --quiet 'pkcs11-check==0.3.5' 'pytest<9.2'
+          #
+          # 0.3.5 -> 0.5.0 on 2026-12-30. Run by hand first, the same way, on
+          # the tree before the fixes:
+          #
+          #   nist  passed 66246 · fail 8 · crash 0
+          #   all   passed 88330 · fail 7 · crash 0
+          #
+          # The seven failures common to both were the module's, and are fixed
+          # in 2.12.0: decryption in place, the zero padding of AES-KW, the
+          # nested templates read into a short buffer, a search by a long
+          # value, a thread that ends after dlclose. The eighth is the
+          # harness's and is listed in tests/pkcs11_check_known_failures.txt.
+          /opt/p11check/bin/pip install --quiet 'pkcs11-check==0.5.0' 'pytest<9.2'
           ln -sf /opt/p11check/bin/pkcs11-check /usr/local/bin/pkcs11-check
           ln -sf /opt/p11check/bin/pkcs11-check-report /usr/local/bin/pkcs11-check-report
           pkcs11-check version
@@ -221,7 +233,7 @@ jobs:
         uses: actions/cache@v6
         with:
           path: /root/.local/share/pkcs11-check/data
-          key: p11check-data-0.3.5
+          key: p11check-data-0.5.0
 
       - name: Fetch third-party vectors
         if: env.FULL_CORPUS == '1'
@@ -358,7 +370,7 @@ jobs:
           apt-get install -y -qq opensc python3-pip python3-venv
           python3 -m venv /opt/p11check
           # Same pins as the job above; see the note there before changing them.
-          /opt/p11check/bin/pip install --quiet 'pkcs11-check==0.3.5' 'pytest<9.2'
+          /opt/p11check/bin/pip install --quiet 'pkcs11-check==0.5.0' 'pytest<9.2'
           ln -sf /opt/p11check/bin/pkcs11-check /usr/local/bin/pkcs11-check
           ln -sf /opt/p11check/bin/pkcs11-check-report /usr/local/bin/pkcs11-check-report
           pkcs11-check version
@@ -368,7 +380,7 @@ jobs:
         uses: actions/cache@v6
         with:
           path: /root/.local/share/pkcs11-check/data
-          key: p11check-data-0.3.5
+          key: p11check-data-0.5.0
 
       - name: Fetch third-party vectors
         if: env.FULL_CORPUS == '1'

@@ -23,6 +23,8 @@
 # reports/pkcs11-check-all-0.3.2).
 # Moved to 0.3.5 after runs by hand on 2026-12-05, the same way
 # (reports/pkcs11-check-nist-0.3.5, reports/pkcs11-check-all-0.3.5).
+# Moved to 0.5.0 after runs by hand on 2026-12-29, the same way
+# (reports/pkcs11-check-nist-0.5.0, reports/pkcs11-check-all-0.5.0).
 #
 # The three 0.2.3 entries -- the PKCS#1 v1.5 structured oracle and the two
 # C_AsyncGetID probes -- were removed on 2026-11-22. In the full-corpus runs
@@ -44,4 +46,10 @@
 # the child without reading a sensitive value (#114), and the message-path
 # BLAKE2B_*_HMAC known answer, now HMAC over BLAKE2b as test_blake2.py
 # computes it (#120). The eight matching verify tests, xfailed under 0.3.2,
-# pass too. No failure is left to list.
+# pass too.
+
+# X25519 is not offered in nist-approved-only: CKM_ECDH1_DERIVE with an X25519
+# key answers CKR_MECHANISM_INVALID, on purpose. The harness counts it as a
+# contradiction because the same mechanism was accepted earlier in the run
+# with a P-256 key. In all-mechanisms, which offers X25519, the test passes.
+nist-approved-only pkcs11_check/testcases/test_aes_kw_padding.py::TestWrappedEcPrivateKey::test_key_in_the_encoding_of_rfc_8410[x25519]
