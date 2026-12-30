@@ -856,22 +856,176 @@ released on 2026-12-12.
 
 ---
 
+## A damaged KWP blob could make a token unreadable (2026-12-30)
+
+**Advisory:** [GHSA-rwwp-x6x2-74rg](https://github.com/afchine1337/freehsm/security/advisories/GHSA-rwwp-x6x2-74rg)
+· High · CWE-787
+
+**Refusing a damaged `CKM_AES_KEY_WRAP_KWP` blob could clear 8 bytes of the
+token's data key, or of another key's value.** Affects v2.6.1 to v2.11.0, in
+both profiles, with an OpenSSL that has the defect below. Fixed in v2.12.0.
+
+**Cause.** OpenSSL's `CRYPTO_128_unwrap_pad` clears as many bytes as the blob
+has when its check fails, 8 more than the plaintext. This is fixed in 3.5.10
+and 4.1.0, and was not in 3.6.5. EVP_EncryptInit(3) asks callers for a larger
+buffer with the wrap modes. Since v2.6.1 `C_UnwrapKey` allocated exactly the
+plaintext's size in the secure heap, so the 8 bytes fell in the next block.
+
+**Conditions.** An application that unwraps a blob it did not make. Whoever
+supplies the blob needs neither a PIN nor the wrapping key.
+
+**Effect.** With the data key damaged, the next change saved the store under
+it: `C_Login` still answered `CKR_OK`, and no object could be used. With a
+key's value damaged, that key gave wrong results with `CKR_OK`. No key is
+disclosed.
+
+**Fixed.** OpenSSL has the room it asks for. The next login on a token left
+unreadable recovers its objects and logs `store_dek_repaired`.
+`tests/test_unwrap_damaged.c`, `tests/test_cut_dek_store.c`.
+
+**Earlier versions.** v2.1.0 to v2.6.0 used a 4,096-byte buffer on the stack.
+From the code, a blob of exactly 4,104 bytes would have had 8 bytes cleared
+past it. This was not tried.
+
+**If you ran an affected version.**
+
+- Keep a copy of a token file that became unreadable: v2.12.0 can recover it.
+- If your application unwrapped blobs from outside, check that each key still
+  works, and restore from a backup those that do not (`docs/AGD_OPE.md`
+  §4.5c).
+
+**Found by** Denis Mingulov, with pkcs11-check, who reported it privately.
+
+**Timeline.** Present since v2.6.1. Reported on 2026-12-29; released on
+2026-12-30.
+
+---
+
+## A search by a nested template could write to a stale address (2026-12-30)
+
+**Advisory:** [GHSA-36hm-2ff8-352m](https://github.com/afchine1337/freehsm/security/advisories/GHSA-36hm-2ff8-352m)
+· Moderate · CWE-824, CWE-787
+
+**`C_FindObjectsInit` with `CKA_WRAP_TEMPLATE`, `CKA_UNWRAP_TEMPLATE` or
+`CKA_DERIVE_TEMPLATE` could write through pointers left in the heap.** Affects
+v2.7.0 to v2.11.0, in both profiles. Fixed in v2.12.0.
+
+**Cause.** The search read each candidate object's template with the code of
+`C_GetAttributeValue`, which fills the buffers its caller's entries point at.
+It gave that code a block of heap it had not cleared, so what the block held
+before was taken for those pointers.
+
+**Conditions.** An application that searches by one of these attributes, with
+a length equal to that of an object's template.
+
+**Effect.** The attribute values of the object's template, up to 48 bytes
+each, are written to whatever address the block held: memory of the
+application is corrupted, or it crashes. The search did not find the object.
+
+**Fixed.** The templates are compared where they are, and nothing is written.
+`tests/test_find_template.c`.
+
+**If you ran an affected version.** Before upgrading, do not search by these
+three attributes. Other searches are not affected.
+
+**Found by** the maintainer, reviewing the results of pkcs11-check 0.5.0.
+
+**Timeline.** Present since v2.7.0. Found on 2026-12-29; released on
+2026-12-30.
+
+---
+
+## A process could undo another's PIN change or key destruction (2026-12-30)
+
+**Advisory:** [GHSA-4663-8x76-6q6f](https://github.com/afchine1337/freehsm/security/advisories/GHSA-4663-8x76-6q6f)
+· Moderate · CWE-362, CWE-307
+
+**Each process wrote the token from what it had read at the start, and
+counted wrong PINs on its own.** Affects v1.1.0 to v2.11.0, in both profiles.
+Fixed in v2.12.0.
+
+**Cause.** A change rewrites the whole token file: the data key wrapped under
+each PIN, the failure counters and the encrypted objects. It was written from
+the process's memory, without a lock and without looking at the file.
+
+**Conditions.** More than one process using a token at a time.
+
+**Effect.** A process that had read the token before a PIN change accepted
+the old PIN and could put it back in the file. A destroyed key came back, and
+a key made unextractable was extractable again, when a process logged in
+earlier wrote the token. The limit of five wrong PINs applied to each process
+that had read the token before the first failure.
+
+**Fixed.** A change, and a login, take a lock on `<token file>.lock` and read
+the file again first. Every process on the token must run v2.12.0 or later.
+`tests/test_multiproc_store.c`.
+
+**If you ran an affected version.**
+
+- If you changed a PIN while other processes had the token open, check after
+  upgrading that the old one is refused. If it is accepted, change it again.
+- List the token's objects, and destroy again any key that should be gone.
+
+**Found by** the maintainer.
+
+**Timeline.** Present since v1.1.0. Found on 2026-12-27; released on
+2026-12-30.
+
+---
+
+## A login accepted a store encrypted under 32 zero bytes (2026-12-30)
+
+**Advisory:** [GHSA-4vm9-q4j2-xqr8](https://github.com/afchine1337/freehsm/security/advisories/GHSA-4vm9-q4j2-xqr8)
+· Moderate · CWE-321, CWE-345
+
+**Whoever could write the token file could plant keys in the token without a
+PIN.** Affects v2.5.1 to v2.11.0, in both profiles. Fixed in v2.12.0.
+
+**Cause.** Up to v2.5.0 a wrong PIN could re-encrypt the object store under 32
+zero bytes (GHSA-fv8x-qmqp-f7j5). So that owners got their objects back,
+v2.5.1 made a login accept such a store. Nothing told a damaged store from one
+made on purpose.
+
+**Conditions.** Write access to the token file, which is created with mode
+0600, or a backup the owner restores after someone altered it.
+
+**Effect.** The owner's next login loaded the planted keys, `CKA_TRUSTED`
+included, and encrypted them under the token's own key: nothing in the file
+showed where they came from. The keys already in the token are not disclosed;
+the planted store replaces them.
+
+**Fixed.** A login leaves such a store alone and logs `store_zero_key`. One
+damaged by v2.5.0 or earlier is recovered with `FHSM_RECOVER_ZERO_KEY_STORE`,
+for one login, with `CKA_TRUSTED` cleared (`docs/AGD_OPE.md` §4.5b).
+`tests/test_zero_key_store.c`.
+
+**If you ran an affected version.** If someone else could have written the
+token file, check that every key in the token is yours, `CKA_TRUSTED` keys
+first, and replace those you cannot account for.
+
+**Found by** the maintainer.
+
+**Timeline.** Present since v2.5.1. Found on 2026-12-27; released on
+2026-12-30.
+
+---
+
 ## Supported versions
 
 | Version | Supported |
 |---|---|
-| `2.11.0` | ✅ — supported, active development |
-| `2.10.0` | ✅ — supported; no known vulnerability. Upgrade for the fixes in v2.11.0 |
-| `2.9.0` | ⚠️ — **affected by the copied-usage loss**; upgrade to v2.11.0 |
-| `2.8.0` | ⚠️ — **affected by the copied-usage loss, the two derivation disclosures, the copied-template loss** and the concurrent `C_SetPIN`; upgrade to v2.11.0 |
-| `2.7.0` | ⚠️ — **affected by the copied-usage loss, the two derivation disclosures and the copied-template loss**; upgrade to v2.11.0 |
-| `2.6.1` | ⚠️ — affected by the copied-usage loss, the derivation disclosures, the copied-template loss and **the private data object disclosure**; upgrade to v2.11.0 |
-| `2.6.0` | ⚠️ — affected by the above and **the unextractable-key wrapping**; upgrade to v2.11.0 |
-| `2.5.1` | ⚠️ — affected by the above and **the concatenation/XOR key disclosure**; after a `C_Logout` it does not enforce a public key's `CKA_ALLOWED_MECHANISMS` (low); upgrade to v2.11.0 |
-| `2.2.0` – `2.5.0` | ⚠️ — affected by the above, **the wrong-PIN object-store defect** and the `C_InitToken` check; upgrade to v2.11.0 |
-| `2.1.x` | ⚠️ — affected by the copied-usage loss, the private data object disclosure, the unextractable-key wrapping, the wrong-PIN defect, the `C_InitToken` check and the `C_DecryptFinal` out-of-bounds write; upgrade to v2.11.0 |
-| `2.0.x` | ⚠️ — affected by the above, and by the `C_UnwrapKey` stack overflow; upgrade to v2.11.0 |
-| `1.5.x` – `1.6.x` | ⚠️ — affected by all of them; no backports planned, upgrade |
+| `2.12.0` | ✅ — supported, active development |
+| `2.10.0` – `2.11.0` | ⚠️ — **affected by the damaged-KWP-blob write, the nested-template search, the stale-process defect and the zero-key store**; upgrade to v2.12.0 |
+| `2.9.0` | ⚠️ — **affected by the four defects fixed in v2.12.0, the copied-usage loss**; upgrade to v2.12.0 |
+| `2.8.0` | ⚠️ — **affected by the four defects fixed in v2.12.0, the copied-usage loss, the two derivation disclosures, the copied-template loss** and the concurrent `C_SetPIN`; upgrade to v2.12.0 |
+| `2.7.0` | ⚠️ — **affected by the four defects fixed in v2.12.0, the copied-usage loss, the two derivation disclosures and the copied-template loss**; upgrade to v2.12.0 |
+| `2.6.1` | ⚠️ — affected by the KWP, stale-process and zero-key defects fixed in v2.12.0, the copied-usage loss, the derivation disclosures, the copied-template loss and **the private data object disclosure**; upgrade to v2.12.0 |
+| `2.6.0` | ⚠️ — affected by the above except the damaged-KWP-blob write, and **the unextractable-key wrapping**; upgrade to v2.12.0 |
+| `2.5.1` | ⚠️ — affected by the above and **the concatenation/XOR key disclosure**; after a `C_Logout` it does not enforce a public key's `CKA_ALLOWED_MECHANISMS` (low); upgrade to v2.12.0 |
+| `2.2.0` – `2.5.0` | ⚠️ — affected by the above except the zero-key store, **the wrong-PIN object-store defect** and the `C_InitToken` check; upgrade to v2.12.0 |
+| `2.1.x` | ⚠️ — affected by the stale-process defect, the copied-usage loss, the private data object disclosure, the unextractable-key wrapping, the wrong-PIN defect, the `C_InitToken` check and the `C_DecryptFinal` out-of-bounds write; upgrade to v2.12.0 |
+| `2.0.x` | ⚠️ — affected by the above, and by the `C_UnwrapKey` stack overflow; upgrade to v2.12.0 |
+| `1.5.x` – `1.6.x` | ⚠️ — affected by all of those in `2.0.x`; no backports planned, upgrade |
 | `1.4.0` | ❌ — **published unsigned** (see above); unusable as shipped, do not work around it |
 | `1.1.x` – `1.3.x` | ❌ — end of life. Affected by the `C_DecryptFinal` write, and all `1.1.x` additionally by the integrity self-test defect |
 | `< 1.0` | ❌ — end of life (Python proof of concept) |
@@ -890,8 +1044,11 @@ every row from `1.1.x` upward. v2.5.1 is the first version without them.
 The unextractable-key wrapping reaches every row from `1.1.x` upward as
 well. v2.6.1 is the first version without it.
 
+The stale-process defect reaches every row from `1.1.x` upward. v2.12.0 is
+the first version without it.
+
 This table was last accurate at v1.2.1, corrected when the `C_UnwrapKey` entry
-was written, corrected again for v2.2.0, v2.5.1, v2.6.0, v2.6.1 and v2.10.0 — a supported-versions table
+was written, corrected again for v2.2.0, v2.5.1, v2.6.0, v2.6.1, v2.10.0 and v2.12.0 — a supported-versions table
 that lags is the one place a reader checks to find out whether an advisory
 concerns them, so it is updated in the same commit as the advisory rather than
 in a tidying pass afterwards.

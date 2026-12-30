@@ -169,9 +169,15 @@ extern "C" {
  * CKM_ECDH1_DERIVE, the RFC 8032 EdDSA variants through CK_EDDSA_PARAMS, the
  * PIN retry flags in C_GetTokenInfo; fhsm-gui's expert mode; builds against
  * OpenSSL 4. A KDF, a context or phFlag that was
- * CKR_MECHANISM_PARAM_INVALID now runs: new answers, hence the minor. */
+ * CKR_MECHANISM_PARAM_INVALID now runs: new answers, hence the minor.
+ *
+ * 2.12.0, MINOR: four security fixes (a damaged KWP blob and the token's
+ * DEK, a search by a nested template, processes undoing each other's changes,
+ * a store under 32 zero bytes) and CKM_HSS verification. Usages can be taken away, a NULL mechanism ends
+ * an operation, invalid Edwards keys are refused: new answers, hence the
+ * minor. */
 #define FHSM_VERSION_MAJOR   2
-#define FHSM_VERSION_MINOR   11
+#define FHSM_VERSION_MINOR   12
 #define FHSM_VERSION_PATCH   0
 /* No -FIPS suffix. It rode into LIB_VER (libfreehsm.so.2.0.0-FIPS), the
  * source tarball prefix and the build seed, asserting in three more places
@@ -179,7 +185,7 @@ extern "C" {
  * binary was built with is readable from CK_TOKEN_INFO and from
  * `fhsm-service --profile`; a version string is the wrong place for it,
  * and it was saying something worse than the profile anyway. */
-#define FHSM_VERSION_STRING  "2.11.0"
+#define FHSM_VERSION_STRING  "2.12.0"
 
 /* SHA-256 of the entire signed binary --- declaration moved to
  * include/fhsm_integrity.h (the canonical location). Including

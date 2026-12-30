@@ -5,7 +5,19 @@ All notable changes to FreeHSM C are documented in this file.
 The format follows [Keep a Changelog](https://keepachangelog.com/), and the
 project adheres to [Semantic Versioning](https://semver.org/).
 
-## [Unreleased]
+## [2.12.0] --- 2026-12-30
+
+*Minor, with security fixes. A damaged `CKM_AES_KEY_WRAP_KWP` blob could
+make a token unreadable (GHSA-rwwp-x6x2-74rg), found by Denis Mingulov.
+A search by a nested template could write to a stale address
+(GHSA-36hm-2ff8-352m).
+Processes on one token undid each other's PIN changes and key destructions,
+and each had its own count of wrong PINs (GHSA-4663-8x76-6q6f). A login
+accepted a store encrypted under 32 zero bytes (GHSA-4vm9-q4j2-xqr8). HSS/LMS
+signatures verify with `CKM_HSS`. Encrypting or decrypting in parts within
+one buffer could give a wrong result with `CKR_OK`. Seven reports by
+Alexandre Laroche are fixed (#71 to #76, #82). Upgrade every process that
+uses a token together.*
 
 ### Added
 * **HSS/LMS signature verification, `CKM_HSS`** (RFC 8554, SP 800-208).
@@ -31,7 +43,8 @@ project adheres to [Semantic Versioning](https://semver.org/).
   provider's included, are built with `enable-lms` and require the first.
 
 ### Security
-* **A damaged `CKM_AES_KEY_WRAP_KWP` blob no longer damages the token.** When
+* **A damaged `CKM_AES_KEY_WRAP_KWP` blob no longer damages the token**
+  (GHSA-rwwp-x6x2-74rg). When
   such a blob fails its check, OpenSSL clears 8 bytes more than the plaintext
   (fixed in 3.5.10 and 4.1.0). From 2.6.1, `C_UnwrapKey` gave it a buffer of
   exactly the plaintext, in the secure heap, and the first 8 bytes of the next
@@ -44,15 +57,21 @@ project adheres to [Semantic Versioning](https://semver.org/).
   `tests/test_unwrap_damaged.c`, `tests/test_cut_dek_store.c`. Reported by
   Denis Mingulov (@mingulov), found with pkcs11-check.
 * **A search by `CKA_WRAP_TEMPLATE`, `CKA_UNWRAP_TEMPLATE` or
-  `CKA_DERIVE_TEMPLATE` no longer writes through stale pointers.** From 2.7.0,
+  `CKA_DERIVE_TEMPLATE` no longer writes through stale pointers**
+  (GHSA-36hm-2ff8-352m). From 2.7.0,
   `C_FindObjectsInit` read the object's template into memory it had not
   cleared, and could write the attribute values inside, up to 48 bytes each,
   to whatever address that memory held. The templates are now compared in
   place, in any order. A search by a value above 8192 bytes, which matched
   nothing, works too. `tests/test_find_template.c`. Found while reviewing the
   results of pkcs11-check 0.5.0.
+* **A changed PIN, a destroyed key and the count of wrong PINs hold in every
+  process** (GHSA-4663-8x76-6q6f). Each process wrote the token from what
+  it had read at the start: the old PIN or a destroyed key could come back,
+  and the limit of five wrong PINs applied to each process separately. See
+  the first entry under Fixed.
 * **A token store encrypted under 32 zero bytes is no longer loaded unless
-  asked for.** Since 2.5.1 a login accepted such a store, to give back the
+  asked for** (GHSA-4vm9-q4j2-xqr8). Since 2.5.1 a login accepted such a store, to give back the
   objects a wrong PIN had damaged in 2.5.0 and earlier. Anyone can encrypt
   under 32 zero bytes: whoever could write the token file, without any PIN,
   could put keys of their own in the token, marked `CKA_TRUSTED` if they
@@ -77,8 +96,8 @@ project adheres to [Semantic Versioning](https://semver.org/).
   replacing it. `C_SetAttributeValue` changes only the attributes it is
   given: it wrote back others as it had read them, and a key another
   process had made unextractable was extractable again. The file format is
-  unchanged. Every process on a token must
-  run this version: an older one takes no lock
+  unchanged. Every process on a token must run this version: an older one
+  takes no lock
   (`docs/TOKEN_STORE_FORMAT.md`). `tests/test_multiproc_store.c`.
 * **`C_CloseAllSessions` closes the sessions of the slot it is given**
   (#72). It refused every slot but 0 with `CKR_SLOT_ID_INVALID`, and on
