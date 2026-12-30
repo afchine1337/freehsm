@@ -9858,7 +9858,8 @@ static size_t ec_point_len(EVP_PKEY *k) {
     return bits > 0 ? 1 + 2 * (((size_t)bits + 7) / 8) : 0;
 }
 
-/* AES-KWP (RFC 5649) under kek, in one call. */
+/* AES-KWP (RFC 5649) under kek, in one call. To unwrap, `out` must hold inl + 8
+ * bytes, not the inl - 8 of the result: see unwrap_plain_cap. */
 static fhsm_rv_t kwp_run(int enc, const uint8_t *kek, size_t kekl,
                          const uint8_t *in, size_t inl, uint8_t *out, size_t *outl) {
     const char *cn = kekl == 16 ? "AES-128-WRAP-PAD" : kekl == 24 ? "AES-192-WRAP-PAD"
@@ -10257,16 +10258,20 @@ static CK_RV unwrap_plain_cap(CK_MECHANISM *m, uint32_t ucl, uint32_t ukt,
          *                 (16 bytes of key + the 8-byte AIV).
          * RFC 5649 (KWP): blob is a multiple of 8 and at least 16.
          *
-         * Both yield the blob less its 8-byte integrity block, and that is all
-         * EVP writes: EVP_DecryptUpdate takes no output capacity, the caller
-         * guarantees it. When the buffer was a fixed 256 bytes and nothing
-         * compared the blob with it, Wycheproof AES-KW wrote past it
-         * (pkcs11-check, 2026-09-07); _FORTIFY_SOURCE made that an abort, in a
-         * build that had it. */
+         * Both yield the blob less its 8-byte integrity block, but EVP may
+         * write more: EVP_EncryptInit(3) gives the input plus one block as the
+         * bound for the wrap modes. The buffer was the size of the result, and
+         * on a KWP blob that fails its check OpenSSL clears as many bytes as
+         * the blob has, 8 past the end (fixed in 3.5.10 and 4.1.0). In the
+         * secure heap those are the first 8 of the next allocation: the
+         * token's DEK, under which the next change saved the store, or the
+         * value of a key
+         * (reported by Denis Mingulov, 2026-12-29). EVP_DecryptUpdate takes no
+         * output capacity; the caller guarantees it. */
         size_t min_blob = (mech == CKM_AES_KEY_WRAP) ? 24 : 16;
         if (wlen < min_blob || (wlen % 8) != 0)
             return 0x00000112UL;   /* CKR_WRAPPED_KEY_LEN_RANGE */
-        *cap = (size_t)wlen - 8;
+        *cap = (size_t)wlen + 8;
     } else if (mech == CKM_RSA_PKCS_OAEP
                || mech == CKM_RSA_PKCS || mech == CKM_RSA_X_509) {
         /* PKCS#1 v1.5 / raw RSA key transport is non-FIPS: all-mechanisms
@@ -10330,9 +10335,9 @@ static CK_RV unwrap_decrypt(CK_MECHANISM *m, const uint8_t *ukv, size_t ukl,
     if (mech_is_aes_kw(mech)) {
         const unsigned char *kwiv = NULL;
         { CK_RV ir = kw_iv_from_mech(m, &kwiv); if (ir != FHSM_RV_OK) return ir; }
-        /* What KW and KWP write, against what the buffer holds. The two are
+        /* What KW and KWP may write, against what the buffer holds. The two are
          * computed in two functions, and EVP would not notice if they parted. */
-        if (in_len < 8 || cap < (size_t)in_len - 8) return FHSM_RV_FUNCTION_FAILED;
+        if (in_len < 8 || cap < (size_t)in_len + 8) return FHSM_RV_FUNCTION_FAILED;
         const char *cname = NULL;
         if (mech == CKM_AES_KEY_WRAP) {
             cname = (ukl == 16) ? "AES-128-WRAP" :
@@ -10383,7 +10388,8 @@ static CK_RV unwrap_decrypt(CK_MECHANISM *m, const uint8_t *ukv, size_t ukl,
         const size_t rl = (size_t)ms;
         if (in_len < rl + 16 || ((size_t)in_len - rl) % 8 != 0)
             return 0x00000112UL;   /* CKR_WRAPPED_KEY_LEN_RANGE */
-        if (cap < (size_t)in_len - rl - 8) return FHSM_RV_FUNCTION_FAILED;
+        /* The KWP part and one block, as in unwrap_plain_cap. */
+        if (cap < (size_t)in_len - rl + 8) return FHSM_RV_FUNCTION_FAILED;
         uint8_t k[512];
         size_t kl = sizeof k;
         CK_RV rv = fhsm_rsa_oaep_unwrap(ukv, ukl, &om, in, rl, k, &kl);
@@ -10404,7 +10410,7 @@ static CK_RV unwrap_decrypt(CK_MECHANISM *m, const uint8_t *ukv, size_t ukl,
             EVP_PKEY_free(priv);
             return 0x00000112UL;   /* CKR_WRAPPED_KEY_LEN_RANGE */
         }
-        if (cap < (size_t)in_len - pl - 8) { EVP_PKEY_free(priv); return FHSM_RV_FUNCTION_FAILED; }
+        if (cap < (size_t)in_len - pl + 8) { EVP_PKEY_free(priv); return FHSM_RV_FUNCTION_FAILED; }
         char curve[32] = "";
         size_t cl = 0;
         EVP_PKEY_get_utf8_string_param(priv, OSSL_PKEY_PARAM_GROUP_NAME, curve, sizeof curve, &cl);
@@ -14537,14 +14543,44 @@ CK_RV C_CopyObject(CK_SESSION_HANDLE hSession, CK_OBJECT_HANDLE hObject,
     return FHSM_RV_OK;
 }
 
+/* 1 when the nested template `which` of object `h` has the entries of `a`, in
+ * any order. Compared with what the store holds, not read back through
+ * C_GetAttributeValue: that call fills the buffers the caller's entries point
+ * at, and a search has none to give it. */
+static int fhsm_find_match_tmpl(fhsm_token_t *t, uint32_t h, fhsm_tmpl_which_t which,
+                                const CK_ATTRIBUTE *a) {
+    fhsm_policy_attr_t ent[FHSM_POLICY_ATTR_MAX];
+    uint8_t cnt = (uint8_t)FHSM_POLICY_ATTR_MAX;
+    if (fhsm_token_object_get_tmpl(t, h, which, ent, &cnt) != FHSM_RV_OK) return 0;
+    if (a->ulValueLen != (CK_ULONG)cnt * sizeof(CK_ATTRIBUTE)) return 0;
+    const CK_ATTRIBUTE *want = (const CK_ATTRIBUTE *)a->pValue;
+    unsigned used = 0;
+    for (uint8_t k = 0; k < cnt; ++k) {
+        uint8_t e = 0;
+        for (; e < cnt; ++e)
+            if (!(used & (1u << e)) && want[k].type == ent[e].type
+                && want[k].ulValueLen == ent[e].len
+                && (ent[e].len == 0
+                    || (want[k].pValue && memcmp(want[k].pValue, ent[e].value, ent[e].len) == 0)))
+                break;
+        if (e == cnt) return 0;
+        used |= 1u << e;
+    }
+    return 1;
+}
+
 /* 1 when object `h` matches every attribute of the template other than the
  * class, label and id, which the store's search has already applied: its value
  * is readable and has the same length and bytes. An attribute the object does
  * not have, or will not reveal, does not match. Read through
  * C_GetAttributeValue, so the answer is the one a caller would get; the API
  * lock is not taken twice by a nested call. A CKA_CLASS of the wrong size is
- * compared here too, and matches nothing. */
-static int fhsm_find_match_rest(CK_SESSION_HANDLE hSession, uint32_t h,
+ * compared here too, and matches nothing.
+ *
+ * The three nested templates are compared apart. Read as the others, into a
+ * block of heap that was not cleared, their values were written through the
+ * pointers the block happened to hold (2.7.0 to 2.11.0). */
+static int fhsm_find_match_rest(CK_SESSION_HANDLE hSession, fhsm_token_t *t, uint32_t h,
                                 CK_ATTRIBUTE *tmpl, CK_ULONG n) {
     for (CK_ULONG i = 0; i < n; ++i) {
         CK_ATTRIBUTE_TYPE ty = tmpl[i].type;
@@ -14554,8 +14590,16 @@ static int fhsm_find_match_rest(CK_SESSION_HANDLE hSession, uint32_t h,
         if (C_GetAttributeValue(hSession, h, &q, 1) != FHSM_RV_OK) return 0;
         if (q.ulValueLen != tmpl[i].ulValueLen) return 0;
         if (q.ulValueLen == 0) continue;
-        if (q.ulValueLen > 8192) return 0;
-        uint8_t *buf = OPENSSL_malloc(q.ulValueLen);
+        if (ty == CKA_WRAP_TEMPLATE_ATTR || ty == CKA_UNWRAP_TEMPLATE_ATTR
+            || ty == CKA_DERIVE_TEMPLATE_ATTR) {
+            if (!fhsm_find_match_tmpl(t, h,
+                    ty == CKA_WRAP_TEMPLATE_ATTR   ? FHSM_TMPL_WRAP
+                  : ty == CKA_UNWRAP_TEMPLATE_ATTR ? FHSM_TMPL_UNWRAP
+                                                   : FHSM_TMPL_DERIVE, &tmpl[i])) return 0;
+            continue;
+        }
+        if (q.ulValueLen > FHSM_OBJ_VALUE_MAX) return 0;
+        uint8_t *buf = OPENSSL_zalloc(q.ulValueLen);
         if (!buf) return 0;
         q.pValue = buf;
         int same = C_GetAttributeValue(hSession, h, &q, 1) == FHSM_RV_OK
@@ -14660,7 +14704,7 @@ CK_RV C_FindObjectsInit(CK_SESSION_HANDLE hSession, CK_ATTRIBUTE *pTemplate,
             if (oidl != filter_id_len) continue;
             if (oidl > 0 && memcmp(oid, filter_id, oidl) != 0) continue;
         }
-        if (has_rest && !fhsm_find_match_rest(hSession, prelim[j], pTemplate, ulCount))
+        if (has_rest && !fhsm_find_match_rest(hSession, t, prelim[j], pTemplate, ulCount))
             continue;
         f->handles[k++] = prelim[j];
     }
@@ -17491,8 +17535,9 @@ CK_RV C_Decrypt(CK_SESSION_HANDLE hSession, unsigned char *pEnc, CK_ULONG ulEncL
          * leaving decrypted-but-unverified bytes behind invites exactly the
          * mistake the code is meant to prevent.
          *
-         * C_UnwrapKey has always done it this way, decrypting into pt[] and
-         * copying afterwards. This path was written last and did not. */
+         * C_UnwrapKey decrypts into a buffer of its own too. From #29 that one
+         * was the size of the result, with none of the slack below, and the
+         * same bytes went past it: see unwrap_plain_cap. */
         const char *kwname;
         if (op->mechanism == CKM_AES_KEY_WRAP) {
             kwname = (kvl == 16) ? "AES-128-WRAP" :

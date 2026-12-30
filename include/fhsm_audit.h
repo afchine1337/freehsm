@@ -147,7 +147,11 @@ typedef enum fhsm_audit_event_e {
      * "store" says "refused", or "recovered" where the operator asked for it
      * with FHSM_RECOVER_ZERO_KEY_STORE. Anyone able to write the token file
      * can make such a store, so a refusal is worth looking into. */
-    FHSM_EV_STORE_ZERO_KEY   = 89
+    FHSM_EV_STORE_ZERO_KEY   = 89,
+    /* A token whose store was saved under its DEK with the first 8 bytes
+     * cleared, as 2.6.1 to 2.11.0 could leave it, read back at a login. Keys
+     * may have been damaged in the same way, without a trace. */
+    FHSM_EV_STORE_DEK_REPAIRED = 90
 } fhsm_audit_event_t;
 
 /* Open the audit log for a given token. Creates the file if absent,

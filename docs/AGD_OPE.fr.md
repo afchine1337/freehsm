@@ -323,7 +323,8 @@ un fichier ordinaire ; chacun est chaîné par HMAC. Le SO DOIT :
    ```
 2. Investiguer tout `login_fail` et `login_locked`, tout `state_transition`
    avec `"to":"ERROR"` (son `reason` dit ce qui a verrouillé le module), tout
-   `key_value_read`, tout `store_zero_key` (§4.5b), et les séries de lignes
+   `key_value_read`, tout `store_zero_key` (§4.5b), tout
+   `store_dek_repaired` (§4.5c), et les séries de lignes
    `verify` refusées avec
    `CKR_SIGNATURE_INVALID` (`0xc0`) : des MAC ou signatures falsifiées qu'on
    essaie. `login_throttled` et `integrity_fail` sont définis mais ne sont plus
@@ -402,6 +403,25 @@ fichier comme altéré et restaurez une sauvegarde.
    sur tous : le SO le repose là où il doit l'être.
 4. Remplacez les clés. Quiconque a lu le fichier dans cet état a pu les
    déchiffrer.
+
+### 4.5c Contenu chiffré sous une clé abîmée
+
+De la 2.6.1 à la 2.11.0, avec OpenSSL avant 3.5.10 (ou une version 3.6 ou 4.0
+sans le même correctif), le refus d'un blob `CKM_AES_KEY_WRAP_KWP` abîmé par
+`C_UnwrapKey` pouvait effacer 8 octets de la clé du token en mémoire. Le
+changement suivant enregistrait le contenu sous cette clé : le PIN ouvrait
+encore le token, et une recherche répondait `CKR_USER_NOT_LOGGED_IN`.
+
+À partir de la 2.12.0, le login suivant récupère ce contenu, sans rien à régler.
+Le log d'audit a une ligne `store_dek_repaired`, et stderr un avertissement.
+Copiez le fichier du token avant ce login.
+
+Ces 8 octets pouvaient aussi être le début de la valeur d'une clé. Rien ne le
+signale, et cette valeur ne se récupère pas. Après une ligne
+`store_dek_repaired`, ou si une application a déballé des blobs venus de
+l'extérieur avec une version touchée, vérifiez que chaque clé fonctionne encore
+avec sa clé publique, sa valeur de contrôle ou un résultat connu, et restaurez
+depuis une sauvegarde celles qui ne fonctionnent plus.
 
 ### 4.6 Discipline de logout
 

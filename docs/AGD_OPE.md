@@ -341,8 +341,8 @@ regular file; each is HMAC-chained. The SO MUST :
    ```
 2. Investigate every `login_fail` and `login_locked` event, every
    `state_transition` with `"to":"ERROR"` (its `reason` says what latched the
-   module), every `key_value_read`, every `store_zero_key` (§4.5b), and runs of
-   `verify` lines refused with
+   module), every `key_value_read`, every `store_zero_key` (§4.5b), every
+   `store_dek_repaired` (§4.5c), and runs of `verify` lines refused with
    `CKR_SIGNATURE_INVALID` (`0xc0`): forged MACs or signatures being tried.
    `login_throttled` and `integrity_fail` are defined but no longer written: a
    PIN attempt waits out its delay instead of being refused (§4.2), and a
@@ -415,6 +415,24 @@ tampered with, and restore a backup.
    on all of them: the SO sets it again where it belongs.
 4. Replace the keys. Whoever read the file while it was in that state could
    decrypt them.
+
+### 4.5c Store under a damaged key
+
+From 2.6.1 to 2.11.0, with OpenSSL before 3.5.10 (or 3.6 and 4.0 releases
+without the same fix), refusing a damaged `CKM_AES_KEY_WRAP_KWP` blob in
+`C_UnwrapKey` could clear 8 bytes of the token's key in memory. The next change
+saved the store under that key: the PIN still opened the token, and a search
+answered `CKR_USER_NOT_LOGGED_IN`.
+
+From 2.12.0 the next login recovers such a store, with nothing to set. The audit
+log has a `store_dek_repaired` line, and stderr a warning. Copy the token file
+before that login.
+
+The same 8 bytes could be the start of a key's value instead. Nothing records
+it, and the value cannot be recovered. After a `store_dek_repaired` line, or if
+an application unwrapped blobs from outside with an affected version, check that
+each key still works against its public key, its check value or a known result,
+and restore from a backup those that do not.
 
 ### 4.6 Logout discipline
 

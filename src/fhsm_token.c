@@ -1728,6 +1728,17 @@ static void zero_key_report(const fhsm_token_t *t, int taken, fhsm_rv_t rv) {
         t->serial);
 }
 
+static void cut_dek_report(const fhsm_token_t *t) {
+    (void)fhsm_audit_event(FHSM_EV_STORE_DEK_REPAIRED, -1, -1, t->logged_in,
+                           FHSM_RV_OK, "serial", t->serial, FHSM_AUDIT_END);
+    fprintf(stderr,
+        "[freehsm-c] WARNING : the objects of token %s had been saved under a\n"
+        "  damaged key, and were recovered. FreeHSM 2.6.1 to 2.11.0 could do this\n"
+        "  after C_UnwrapKey refused a damaged blob. A key of this token can have\n"
+        "  been damaged too: check them. See docs/AGD_OPE.md, 4.5c.\n",
+        t->serial);
+}
+
 /* Decrypt the store in `body` with the DEK and take it into objects[].
  *
  * Up to 2.5.0 a wrong PIN after a logout re-encrypted the blob under a DEK of
@@ -1735,7 +1746,13 @@ static void zero_key_report(const fhsm_token_t *t, int taken, fhsm_rv_t rv) {
  * other, so that its owner got the objects back -- but anyone can encrypt
  * under 32 zero bytes, so whoever could write the file could put objects in
  * the token. With `login`, such a store is still recognized; it is taken in
- * only if zero_key_asked, and refused, untouched on disk, otherwise. */
+ * only if zero_key_asked, and refused, untouched on disk, otherwise.
+ *
+ * From 2.6.1 to 2.11.0 a refused KWP blob could clear the first 8 bytes of the
+ * DEK in memory (see unwrap_plain_cap), and the next change saved the store
+ * under what was left. With `login`, that key is tried too, and the login's
+ * write puts the store back under the DEK. Nobody is asked: its other 24 bytes
+ * are the DEK's, so only a holder of the DEK can have made such a store. */
 static fhsm_rv_t store_take(fhsm_token_t *t, const uint8_t *body, size_t n,
                             int login) {
     size_t sec_len = 0;
@@ -1759,7 +1776,18 @@ static fhsm_rv_t store_take(fhsm_token_t *t, const uint8_t *body, size_t n,
             FHSM_SLICE(t->dek, DEK_LEN), FHSM_SLICE(nonce, 12),
             FHSM_SLICE(t->serial, strlen(t->serial)),
             FHSM_SLICE(ct, ct_len), ct + ct_len, pt, &pt_len);
-    int zero_key = 0;
+    int zero_key = 0, cut_dek = 0;
+    if (rv != FHSM_RV_OK && login) {
+        uint8_t cut[DEK_LEN] = { 0 };
+        memcpy(cut + 8, t->dek + 8, DEK_LEN - 8);
+        pt_len = ct_len;
+        rv = fhsm_aes_gcm_decrypt(
+                FHSM_SLICE(cut, DEK_LEN), FHSM_SLICE(nonce, 12),
+                FHSM_SLICE(t->serial, strlen(t->serial)),
+                FHSM_SLICE(ct, ct_len), ct + ct_len, pt, &pt_len);
+        fhsm_zeroize(cut, sizeof(cut));
+        cut_dek = rv == FHSM_RV_OK;
+    }
     if (rv != FHSM_RV_OK && login) {
         static const uint8_t zero_dek[DEK_LEN];
         pt_len = ct_len;
@@ -1782,6 +1810,7 @@ static fhsm_rv_t store_take(fhsm_token_t *t, const uint8_t *body, size_t n,
                 t->objects[i].flags &= (uint8_t)~FHSM_OBJF_TRUSTED;
         zero_key_report(t, 1, rv);
     }
+    if (rv == FHSM_RV_OK && cut_dek) cut_dek_report(t);
     if (rv == FHSM_RV_OK) {
         t->have_blob = 1;
         memcpy(t->blob_nonce, nonce, sizeof(t->blob_nonce));

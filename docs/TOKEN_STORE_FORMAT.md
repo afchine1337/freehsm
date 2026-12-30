@@ -356,6 +356,13 @@ taken in, with `CKA_TRUSTED` cleared, only when
 the login's write then puts it under the real DEK.
 `tests/test_zero_key_store.c`; the procedure is in `docs/AGD_OPE.md` §4.5b.
 
+From 2.6.1 to 2.11.0 the blob could also be written under the DEK with its first
+8 bytes cleared, after `C_UnwrapKey` refused a damaged KWP blob. From 2.12.0 a
+login that fails with the DEK tries that key, and its write puts the blob back
+under the DEK. No confirmation is asked: the other 24 bytes are the DEK's, so
+only a holder of the DEK can have made such a blob. `tests/test_cut_dek_store.c`;
+`docs/AGD_OPE.md` §4.5c.
+
 ## Regression note (found while writing this document)
 
 The v1.4.0 loader rejected any objects section with `ct_len > 65 536`,

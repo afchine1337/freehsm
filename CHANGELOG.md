@@ -31,6 +31,26 @@ project adheres to [Semantic Versioning](https://semver.org/).
   provider's included, are built with `enable-lms` and require the first.
 
 ### Security
+* **A damaged `CKM_AES_KEY_WRAP_KWP` blob no longer damages the token.** When
+  such a blob fails its check, OpenSSL clears 8 bytes more than the plaintext
+  (fixed in 3.5.10 and 4.1.0). From 2.6.1, `C_UnwrapKey` gave it a buffer of
+  exactly the plaintext, in the secure heap, and the first 8 bytes of the next
+  allocation were cleared: the token's own key, so that the next change made
+  every object unreadable at the following login, or the value of a key, which
+  then gave wrong results with `CKR_OK`. The buffer now has the room
+  EVP_EncryptInit(3) asks for. A token left unreadable is recovered by its next
+  login, which reports it in the audit log (`store_dek_repaired`) and on stderr;
+  a key whose value was damaged is not (`docs/AGD_OPE.md` §4.5c).
+  `tests/test_unwrap_damaged.c`, `tests/test_cut_dek_store.c`. Reported by
+  Denis Mingulov (@mingulov), found with pkcs11-check.
+* **A search by `CKA_WRAP_TEMPLATE`, `CKA_UNWRAP_TEMPLATE` or
+  `CKA_DERIVE_TEMPLATE` no longer writes through stale pointers.** From 2.7.0,
+  `C_FindObjectsInit` read the object's template into memory it had not
+  cleared, and could write the attribute values inside, up to 48 bytes each,
+  to whatever address that memory held. The templates are now compared in
+  place, in any order. A search by a value above 8192 bytes, which matched
+  nothing, works too. `tests/test_find_template.c`. Found while reviewing the
+  results of pkcs11-check 0.5.0.
 * **A token store encrypted under 32 zero bytes is no longer loaded unless
   asked for.** Since 2.5.1 a login accepted such a store, to give back the
   objects a wrong PIN had damaged in 2.5.0 and earlier. Anyone can encrypt

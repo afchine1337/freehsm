@@ -151,6 +151,7 @@ static const char *event_name(fhsm_audit_event_t ev) {
         case FHSM_EV_DECAPSULATE:      return "decapsulate";
         case FHSM_EV_KEY_VALUE_READ:   return "key_value_read";
         case FHSM_EV_STORE_ZERO_KEY:   return "store_zero_key";
+        case FHSM_EV_STORE_DEK_REPAIRED: return "store_dek_repaired";
         default:                       return "unknown";
     }
 }
