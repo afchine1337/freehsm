@@ -5,6 +5,8 @@ All notable changes to FreeHSM C are documented in this file.
 The format follows [Keep a Changelog](https://keepachangelog.com/), and the
 project adheres to [Semantic Versioning](https://semver.org/).
 
+## [Unreleased]
+
 ## [2.12.0] --- 2026-12-30
 
 *Minor, with security fixes. A damaged `CKM_AES_KEY_WRAP_KWP` blob could
