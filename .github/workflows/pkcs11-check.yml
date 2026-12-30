@@ -213,8 +213,9 @@ jobs:
           # The seven failures common to both were the module's, and are fixed
           # in 2.12.0: decryption in place, the zero padding of AES-KW, the
           # nested templates read into a short buffer, a search by a long
-          # value, a thread that ends after dlclose. The eighth is the
-          # harness's and is listed in tests/pkcs11_check_known_failures.txt.
+          # value, a thread that ends after dlclose. The eighth, C_UnwrapKey
+          # taking an X25519 key the module does not serve, is fixed with this
+          # move.
           /opt/p11check/bin/pip install --quiet 'pkcs11-check==0.5.0' 'pytest<9.2'
           ln -sf /opt/p11check/bin/pkcs11-check /usr/local/bin/pkcs11-check
           ln -sf /opt/p11check/bin/pkcs11-check-report /usr/local/bin/pkcs11-check-report

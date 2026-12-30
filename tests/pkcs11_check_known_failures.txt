@@ -46,10 +46,4 @@
 # the child without reading a sensitive value (#114), and the message-path
 # BLAKE2B_*_HMAC known answer, now HMAC over BLAKE2b as test_blake2.py
 # computes it (#120). The eight matching verify tests, xfailed under 0.3.2,
-# pass too.
-
-# X25519 is not offered in nist-approved-only: CKM_ECDH1_DERIVE with an X25519
-# key answers CKR_MECHANISM_INVALID, on purpose. The harness counts it as a
-# contradiction because the same mechanism was accepted earlier in the run
-# with a P-256 key. In all-mechanisms, which offers X25519, the test passes.
-nist-approved-only pkcs11_check/testcases/test_aes_kw_padding.py::TestWrappedEcPrivateKey::test_key_in_the_encoding_of_rfc_8410[x25519]
+# pass too. No failure is left to list.

@@ -1304,6 +1304,10 @@ tests/test_update_in_place: tests/test_update_in_place.c libfreehsm.so
 tests/test_kw_zero_pad: tests/test_kw_zero_pad.c libfreehsm.so
 	$(CC) $(CFLAGS) -o $@ $< -ldl
 
+# C_UnwrapKey and C_CreateObject take the same curves.
+tests/test_unwrap_curve: tests/test_unwrap_curve.c libfreehsm.so
+	$(CC) $(CFLAGS) -o $@ $< -ldl
+
 # A thread that used the module ends after dlclose.
 tests/test_unload_thread: tests/test_unload_thread.c libfreehsm.so
 	$(CC) $(CFLAGS) -pthread -o $@ $< -ldl
@@ -1768,6 +1772,7 @@ TEST_BINS = \
 	tests/test_secret_len \
 	tests/test_update_in_place \
 	tests/test_kw_zero_pad \
+	tests/test_unwrap_curve \
 	tests/test_unload_thread \
 	tests/test_import_checks \
 	tests/test_gcm_multipart_decrypt \
@@ -2062,6 +2067,8 @@ tests: $(TEST_BINS) tools/fhsm-token tools/fhsm-csr tools/fhsm-ca tools/fhsm-sig
 		$(TEST_LD) ./tests/test_update_in_place
 	FHSM_INTEGRITY_ALLOW_UNSIGNED=1 FHSM_TOKENS_DIR=$$(mktemp -d) OPENSSL_CONF=/dev/null \
 		$(TEST_LD) ./tests/test_kw_zero_pad
+	FHSM_INTEGRITY_ALLOW_UNSIGNED=1 FHSM_TOKENS_DIR=$$(mktemp -d) OPENSSL_CONF=/dev/null \
+		$(TEST_LD) ./tests/test_unwrap_curve
 	FHSM_INTEGRITY_ALLOW_UNSIGNED=1 FHSM_TOKENS_DIR=$$(mktemp -d) OPENSSL_CONF=/dev/null \
 		$(TEST_LD) ./tests/test_unload_thread
 	FHSM_INTEGRITY_ALLOW_UNSIGNED=1 FHSM_TOKENS_DIR=$$(mktemp -d) OPENSSL_CONF=/dev/null \
