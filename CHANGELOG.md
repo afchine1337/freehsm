@@ -7,6 +7,16 @@ project adheres to [Semantic Versioning](https://semver.org/).
 
 ## [Unreleased]
 
+### Fixed
+* **`C_UnwrapKey` takes the curves `C_CreateObject` takes, and no others.** It
+  unwrapped an X25519 or X448 private key in a module that does not offer
+  them, and `C_DeriveKey` then refused the key. It checked no EC curve either.
+  Such a key now answers `CKR_CURVE_NOT_SUPPORTED`, and so does an EC key with
+  explicit parameters. `C_CreateObject` refuses X25519 and X448 private keys
+  the same way in `nist-approved-only` and in strict mode; it did so only
+  where the OpenSSL provider lacks them. Found by pkcs11-check 0.5.0;
+  `tests/test_unwrap_curve.c`.
+
 ## [2.12.0] --- 2026-12-30
 
 *Minor, with security fixes. A damaged `CKM_AES_KEY_WRAP_KWP` blob could

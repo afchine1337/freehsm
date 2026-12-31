@@ -6095,8 +6095,11 @@ CK_RV C_CreateObject(CK_SESSION_HANDLE hSession,
                 /* A signed module loads the FIPS provider, which has no
                  * X25519 or X448 (fhsm_ecm_available). The curve is named
                  * correctly; it is not served. Said so here rather than as a
-                 * failed key build, which read as an invalid value. */
-                if (a.ckk == CKK_EC_MONTGOMERY_KT && !fhsm_ecm_available())
+                 * failed key build, which read as an invalid value. The same
+                 * where the profile or strict mode refuses these curves: the
+                 * key was taken, and C_DeriveKey then refused it. */
+                if (a.ckk == CKK_EC_MONTGOMERY_KT
+                    && (fhsm_na_refused() || !fhsm_ecm_available()))
                     return CKR_CURVE_NOT_SUPPORTED;
                 ipk = EVP_PKEY_new_raw_private_key_ex(NULL, alg, NULL,
                                                        a.value_data, a.value_len);
@@ -9759,6 +9762,36 @@ static int pkey_is_ckk(EVP_PKEY *pk, CK_ULONG ckk) {
     }
 }
 
+/* CKR_CURVE_NOT_SUPPORTED when an unwrapped EC or Montgomery key is on a curve
+ * C_CreateObject would not take, FHSM_RV_OK otherwise. The curve is read from
+ * the PrivateKeyInfo, not from the EVP_PKEY: whether OpenSSL can build a key
+ * depends on the providers loaded. What is not a key of type `ckk`, or does
+ * not parse, is left to the checks that follow. */
+static fhsm_rv_t p8_curve_refused(const PKCS8_PRIV_KEY_INFO *inf, CK_ULONG ckk) {
+    const ASN1_OBJECT *alg = NULL;
+    const X509_ALGOR *pa = NULL;
+    if (PKCS8_pkey_get0(&alg, NULL, NULL, &pa, inf) != 1) return FHSM_RV_OK;
+    const int nid = OBJ_obj2nid(alg);
+    if (ckk == 0x41UL /* CKK_EC_MONTGOMERY */ && (nid == NID_X25519 || nid == NID_X448)) {
+        if (fhsm_na_refused() || !fhsm_ecm_available()) return CKR_CURVE_NOT_SUPPORTED;
+        return FHSM_RV_OK;
+    }
+    if (ckk != 0x03UL /* CKK_EC */ || nid != NID_X9_62_id_ecPublicKey) return FHSM_RV_OK;
+    int pt = V_ASN1_UNDEF;
+    const void *pv = NULL;
+    X509_ALGOR_get0(NULL, &pt, &pv, pa);
+    if (pt == V_ASN1_SEQUENCE) return CKR_CURVE_NOT_SUPPORTED;   /* explicit parameters */
+    if (pt != V_ASN1_OBJECT) return FHSM_RV_OK;
+    uint8_t *der = NULL;
+    const int n = i2d_ASN1_OBJECT((const ASN1_OBJECT *)pv, &der);
+    fhsm_rv_t rv = FHSM_RV_OK;
+    if (n > 0 && !match_curve(der, (size_t)n)
+        && fhsm_ec_curve_refusal(der, (size_t)n) == CKR_CURVE_NOT_SUPPORTED)
+        rv = CKR_CURVE_NOT_SUPPORTED;
+    OPENSSL_free(der);
+    return rv;
+}
+
 /* ---------------------------------------------------------------------------
  * CKM_RSA_AES_KEY_WRAP and CKM_ECDH_AES_KEY_WRAP (2.8.0), PKCS#11 v2.40
  * 2.1.21 and 2.3.12, which v3.x keeps: a temporary AES key wraps the target
@@ -10550,11 +10583,17 @@ static CK_RV unwrap_import(fhsm_token_t *t, CK_SESSION_HANDLE hSession,
     size_t rest = inf ? (size_t)(pt + pt_len - pp) : 0;
     int whole = inf && rest <= (zero_padded ? 7u : 0u);
     for (size_t k = 0; whole && k < rest; ++k) whole = pp[k] == 0;
-    EVP_PKEY *pk = whole ? EVP_PKCS82PKEY(inf) : NULL;
+    /* A curve C_CreateObject refuses is refused here too. An X25519 key was
+     * taken by a module that then would not derive with it. Found by
+     * pkcs11-check 0.5.0. */
+    const fhsm_rv_t curve_rv = whole ? p8_curve_refused(inf, key_type) : FHSM_RV_OK;
+    EVP_PKEY *pk = whole && curve_rv == FHSM_RV_OK ? EVP_PKCS82PKEY(inf) : NULL;
     PKCS8_PRIV_KEY_INFO_free(inf);
     uint8_t *der = NULL;
     int dl = 0;
-    if (!pk) {
+    if (curve_rv != FHSM_RV_OK) {
+        rv = curve_rv;
+    } else if (!pk) {
         rv = 0x00000110UL;   /* CKR_WRAPPED_KEY_INVALID */
     } else if (!pkey_is_ckk(pk, key_type)) {
         rv = FHSM_RV_KEY_TYPE_INCONSISTENT;
