@@ -39,6 +39,7 @@
 #include <pthread.h>
 #include <stdint.h>             /* uintptr_t, for the smaps lookup */
 #include <stdio.h>              /* fprintf on the heap-init failure path */
+#include <stdlib.h>             /* strtoul, for VmLck */
 #include <string.h>
 #include <sys/resource.h>       /* getrlimit(RLIMIT_MEMLOCK) --- so the message
                                  * can name the limit instead of the operator
@@ -101,6 +102,23 @@ static int adopt_existing_arena(void) {
     return ok;
 }
 
+/* What this process has locked already, in kB: VmLck in /proc/self/status.
+ * 0 when it cannot be read; it is only used in messages. */
+static unsigned long locked_kb(void) {
+    FILE *f = fopen("/proc/self/status", "r");
+    if (!f) return 0;
+    char line[256];
+    unsigned long kb = 0;
+    while (fgets(line, sizeof line, f)) {
+        if (strncmp(line, "VmLck:", 6) == 0) {
+            kb = strtoul(line + 6, NULL, 10);
+            break;
+        }
+    }
+    fclose(f);
+    return kb;
+}
+
 static void heap_init_once(void) {
     g_heap_bytes = fhsm_conf_secure_heap_bytes();
     if (CRYPTO_secure_malloc_initialized()) {
@@ -144,9 +162,9 @@ static void heap_init_once(void) {
      * C_Initialize returned CKR_HOST_MEMORY. If the unlocked fallback were
      * accepted, it would have started.
      *
-     * The consequence for operators is real and belongs in AGD_PRE rather than
-     * here: raising secure_heap_kb above `ulimit -l` does not give you a bigger
-     * arena, it stops the module. The two must be raised together.
+     * The consequence for operators is in AGD_PRE 4.1: raising secure_heap_kb
+     * above `ulimit -l` does not give you a bigger arena, it stops the module.
+     * The two must be raised together.
      *
      * tests/probe_secure_heap reports what the kernel actually locked across
      * C_Initialize, so the property is observable rather than argued. Measured
@@ -164,6 +182,42 @@ static void heap_init_once(void) {
         return;
     }
 
+    struct rlimit rl;
+    unsigned long lim_kb = 0;
+    if (getrlimit(RLIMIT_MEMLOCK, &rl) == 0 && rl.rlim_cur != RLIM_INFINITY)
+        lim_kb = (unsigned long)(rl.rlim_cur / 1024);
+    int configured = fhsm_conf_secure_heap_is_set();
+    int tried_half = 0;
+
+    /* The default did not fit, and nobody asked for that size: take half of it
+     * (#87). The arena is locked or refused, as before; it holds fewer keys,
+     * and says so. A size set in freehsm.conf is not replaced.
+     *
+     * CRYPTO_secure_malloc_done frees the unlocked arena. It refuses when a
+     * block is in use, taken by another thread since; the failure below is
+     * then the answer. */
+    if (rc == 2 && !configured && CRYPTO_secure_malloc_done()) {
+        unsigned long before = locked_kb();
+        tried_half = 1;
+        rc = CRYPTO_secure_malloc_init((size_t)FHSM_SECURE_HEAP_FALLBACK_BYTES,
+                                       FHSM_SECURE_HEAP_MINSIZE);
+        if (rc == 1) {
+            g_heap_bytes = (size_t)FHSM_SECURE_HEAP_FALLBACK_BYTES;
+            g_heap_ok = 1;
+            fprintf(stderr,
+                "[freehsm-c] NOTE : the secure heap is %lu kB, not the default %lu kB,\n"
+                "  which could not be locked in memory: the limit is %lu kB (ulimit -l)\n"
+                "  and this process had already locked %lu kB. A token with several\n"
+                "  hundred private keys may not fit. Raise the limit to get the default\n"
+                "  size, or set secure_heap_kb = %lu to accept this one.\n",
+                (unsigned long)(g_heap_bytes / 1024),
+                (unsigned long)(FHSM_SECURE_HEAP_BYTES / 1024),
+                lim_kb, before,
+                (unsigned long)(g_heap_bytes / 1024));
+            return;
+        }
+    }
+
     /* Say which of the two failures this is, and name the limit.
      *
      * C_Initialize returned a bare CKR_HOST_MEMORY here. The reporter who hit
@@ -172,11 +226,6 @@ static void heap_init_once(void) {
      * true and unactionable. The module knew the size it asked for and could
      * have said so. */
     {
-        struct rlimit rl;
-        unsigned long lim_kb = 0;
-        if (getrlimit(RLIMIT_MEMLOCK, &rl) == 0 && rl.rlim_cur != RLIM_INFINITY)
-            lim_kb = (unsigned long)(rl.rlim_cur / 1024);
-
         fprintf(stderr,
             "[freehsm-c] FATAL : the secure heap could not be created.\n"
             "  Asked for %lu kB (secure_heap_kb in /etc/freehsm/freehsm.conf,\n"
@@ -193,12 +242,21 @@ static void heap_init_once(void) {
         }
         if (lim_kb)
             fprintf(stderr,
-                "  Your locked-memory limit is %lu kB (ulimit -l). The arena must\n"
-                "  fit inside it -- raising secure_heap_kb alone does not give you\n"
-                "  a bigger arena, it stops the module. Raise both, or neither.\n",
-                lim_kb);
+                "  Your locked-memory limit is %lu kB (ulimit -l), and this process\n"
+                "  has already locked %lu kB of it. The arena must fit in the rest --\n"
+                "  raising secure_heap_kb alone does not give you a bigger arena, it\n"
+                "  stops the module. Raise both, or neither.\n",
+                lim_kb, locked_kb());
         else
             fputs("  Check `ulimit -l` : the arena must fit inside it.\n", stderr);
+        if (tried_half)
+            fprintf(stderr, "  A heap of %lu kB was tried next, and refused too.\n",
+                    (unsigned long)(FHSM_SECURE_HEAP_FALLBACK_BYTES / 1024));
+        if (configured && g_heap_bytes > (size_t)FHSM_SECURE_HEAP_FALLBACK_BYTES)
+            fprintf(stderr,
+                "  The size is set in freehsm.conf, so no smaller one was tried.\n"
+                "  Without that line the module falls back to %lu kB.\n",
+                (unsigned long)(FHSM_SECURE_HEAP_FALLBACK_BYTES / 1024));
     }
 }
 

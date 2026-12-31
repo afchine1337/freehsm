@@ -21,6 +21,17 @@ project adheres to [Semantic Versioning](https://semver.org/).
   every object that the rest of the template matched. A label was cut at 63
   bytes or at its first NUL, and found the objects with that beginning.
   Listed by pkcs11-check 0.5.1; `tests/test_find_label_id.c`.
+* **`C_Initialize` no longer fails when the process has already locked some
+  memory** (#87). The default secure heap, 8 MiB, is also the usual limit on
+  locked memory, so one page locked by another library was enough for
+  `CKR_HOST_MEMORY`. When the default cannot be locked and `secure_heap_kb` is
+  not set, the module takes 4 MiB and prints a note. The heap is still locked
+  or refused. The error message now says how much the process had locked.
+  Reported by Alexandre Laroche; `tests/test_heap_memlock.c`.
+* **`make install` no longer writes `secure_heap_kb = 8192`** in
+  `freehsm.conf`, nor sets `cap_ipc_lock` on the library, which had no effect.
+  An existing `freehsm.conf` is kept: remove the line there to allow the
+  smaller heap (AGD_PRE §4.1).
 
 ### Changed
 * **A `CKA_LABEL` above 63 bytes, or with a NUL inside, is refused** with

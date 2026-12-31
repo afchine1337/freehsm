@@ -45,10 +45,14 @@ int fhsm_conf_lookup(const char *key, char *out, size_t outlen);
  * is absent, unparseable, or outside [FHSM_CONF_HEAP_MIN_KB,
  * FHSM_CONF_HEAP_MAX_KB]. The bounds exist because this value is handed to
  * mlock(): too small bricks the module, too large fails against RLIMIT_MEMLOCK
- * and silently drops the swap guarantee. */
+ * and the module does not start. */
 #define FHSM_CONF_HEAP_MIN_KB   64u
 #define FHSM_CONF_HEAP_MAX_KB   (64u * 1024u)   /* 64 MiB */
 size_t fhsm_conf_secure_heap_bytes(void);
+
+/* 1 when the size above comes from the file, 0 when it is the default. Only
+ * the default may be replaced by a smaller arena when it cannot be locked. */
+int fhsm_conf_secure_heap_is_set(void);
 
 #ifdef __cplusplus
 }

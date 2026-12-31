@@ -818,6 +818,12 @@ Not urgent: the property holds today on a default Debian. It is on this list
 because it holds by coincidence rather than by design, and because nothing
 before `probe_secure_heap` could have told us either way.
 
+**Done with #87, another way.** The default stays 8 MiB, which holds a full
+token of ML-DSA keys where 4 MiB does not. The module falls back to 4 MiB when
+the default cannot be locked and `secure_heap_kb` is not set. Point 2 was
+already true: `CRYPTO_secure_malloc_init` answers 1 only for a locked arena.
+Point 3 is AGD_PRE §4.1.
+
 ### 2105 pkcs11-check tests report nothing, and nobody knows why (noted 2026-09-04)
 
 At v2.0.2: **2 failed, 1706 passed, 2105 skipped** out of 3813. Fifty-five per

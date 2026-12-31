@@ -60,10 +60,11 @@ int fhsm_conf_lookup(const char *key, char *out, size_t outlen) {
     return found;
 }
 
-size_t fhsm_conf_secure_heap_bytes(void) {
+/* The size the file asks for, or 0 when it asks for none that can be used. */
+static size_t conf_heap_bytes(void) {
     char v[32];
     if (!fhsm_conf_lookup("secure_heap_kb", v, sizeof(v)))
-        return (size_t)FHSM_SECURE_HEAP_BYTES;
+        return 0;
 
     errno = 0;
     char *end = NULL;
@@ -73,9 +74,9 @@ size_t fhsm_conf_secure_heap_bytes(void) {
      * took effect. Falling back to the compiled default at least matches what
      * an unconfigured module does. */
     if (errno != 0 || end == v || (end && *end != '\0')) 
-        return (size_t)FHSM_SECURE_HEAP_BYTES;
+        return 0;
     if (kb < FHSM_CONF_HEAP_MIN_KB || kb > FHSM_CONF_HEAP_MAX_KB)
-        return (size_t)FHSM_SECURE_HEAP_BYTES;
+        return 0;
 
     /* OpenSSL's secure arena requires a power-of-two size and asserts on
      * anything else -- `secure_heap_kb = 100` aborted the process inside
@@ -90,4 +91,13 @@ size_t fhsm_conf_secure_heap_bytes(void) {
     size_t pow2  = 1;
     while (pow2 < bytes) pow2 <<= 1;
     return pow2;
+}
+
+size_t fhsm_conf_secure_heap_bytes(void) {
+    size_t n = conf_heap_bytes();
+    return n ? n : (size_t)FHSM_SECURE_HEAP_BYTES;
+}
+
+int fhsm_conf_secure_heap_is_set(void) {
+    return conf_heap_bytes() != 0;
 }

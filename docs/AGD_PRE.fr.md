@@ -133,11 +133,14 @@ sudo install -o root -g root -m 0755 libfreehsm.so \
     /opt/freehsm/lib/libfreehsm.so
 
 # Déploiement partagé uniquement : un utilisateur non privilégié dédié sous
-# lequel tourne le démon utilisant le HSM, propriétaire de /var/lib/freehsm et
-# porteur de CAP_IPC_LOCK.
+# lequel tourne le démon utilisant le HSM, propriétaire de /var/lib/freehsm.
 sudo useradd -r -s /usr/sbin/nologin -d /var/lib/freehsm freehsm
-sudo setcap 'cap_ipc_lock=+ep' /opt/freehsm/lib/libfreehsm.so
 ```
+
+Ne donnez pas `cap_ipc_lock` à la bibliothèque avec `setcap`, comme le disaient
+des révisions antérieures de ce guide : Linux lit les capacités du programme
+qu'il lance, jamais celles d'une bibliothèque, et la commande n'avait donc aucun
+effet. Le §4.1 dit comment relever la limite de mémoire verrouillée.
 
 ### 3.3 Activation du provider FIPS OpenSSL
 
@@ -275,8 +278,32 @@ mode = strict
 
 # Secure heap mlock(2)-é contenant la matière de clé, en Kio.
 # Plage 64..65536, arrondie à la puissance de deux supérieure.
-secure_heap_kb = 8192
+# Absente : 8192, ou 4096 si 8192 ne peut pas être verrouillé.
+#secure_heap_kb = 8192
 ```
+
+**Le secure heap et la limite de mémoire verrouillée.** Le tas est verrouillé en
+mémoire : il compte donc dans `RLIMIT_MEMLOCK` (`ulimit -l`), 8 Mio sur la
+plupart des systèmes, avec ce que le reste du processus a verrouillé. Le module
+ne tourne jamais avec un tas qu'il n'a pas pu verrouiller :
+
+- `secure_heap_kb` absente : le module prend 8192 Kio. Si cela ne peut pas être
+  verrouillé, il prend 4096 Kio et l'écrit sur stderr. Si cela échoue aussi,
+  `C_Initialize` répond `CKR_HOST_MEMORY`.
+- `secure_heap_kb` présente : cette taille ou rien. `C_Initialize` répond
+  `CKR_HOST_MEMORY` si elle ne peut pas être verrouillée.
+
+Jusqu'à la 2.12.0, `make install` écrivait `secure_heap_kb = 8192`, et il ne
+remplace pas un fichier existant. Retirez cette ligne, ou mettez-la en
+commentaire, pour que le module puisse prendre le tas plus petit.
+
+Chaque valeur privée ou sensible occupe la puissance de deux supérieure à sa
+taille : une clé privée ML-DSA-87 occupe 8 Kio, et 4096 Kio en contiennent donc
+environ 500. Au-delà, les appels répondent `CKR_DEVICE_MEMORY`. Pour un tas plus
+grand, relevez ensemble la limite et `secure_heap_kb` : `LimitMEMLOCK=` dans une
+unité systemd, ou `/etc/security/limits.conf` pour les sessions. Un service qui
+détient `CAP_IPC_LOCK` (`AmbientCapabilities=CAP_IPC_LOCK`) n'est pas soumis à
+la limite.
 
 **Seules ces deux clés sont lues.** Des révisions antérieures de ce guide en
 listaient neuf — `fips_strict`, `audit_mandatory`, `pin_max_failed`,
