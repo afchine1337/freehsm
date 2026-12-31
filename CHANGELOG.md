@@ -16,6 +16,17 @@ project adheres to [Semantic Versioning](https://semver.org/).
   the same way in `nist-approved-only` and in strict mode; it did so only
   where the OpenSSL provider lacks them. Found by pkcs11-check 0.5.0;
   `tests/test_unwrap_curve.c`.
+* **A search by a `CKA_ID` or `CKA_LABEL` that no object can have finds
+  nothing.** An id above 32 bytes was left out of the search, which returned
+  every object that the rest of the template matched. A label was cut at 63
+  bytes or at its first NUL, and found the objects with that beginning.
+  Listed by pkcs11-check 0.5.1; `tests/test_find_label_id.c`.
+
+### Changed
+* **A `CKA_LABEL` above 63 bytes, or with a NUL inside, is refused** with
+  `CKR_ATTRIBUTE_VALUE_INVALID` by every call that makes or changes an object.
+  It was cut, and the call answered `CKR_OK`. NULs at the end are still
+  dropped, so a label passed with its terminator works as before.
 
 ## [2.12.0] --- 2026-12-30
 
