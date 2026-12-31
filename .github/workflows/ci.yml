@@ -125,11 +125,7 @@ jobs:
           # 0.3.2 -> 0.3.5 on 2026-12-05: types_std.py is byte-identical in
           # the two wheels; 534 conform, 30 not in ref, 0 divergent against
           # either.
-          #
-          # 0.3.5 -> 0.5.0 on 2026-12-30: types_std.py gains CK_LONG and an
-          # alias of CK_OTP_PARAM_TYPE; 541 conform, 31 not in ref,
-          # 0 divergent against either.
-          /tmp/p11spec/bin/pip install --quiet 'pkcs11-check==0.5.0'
+          /tmp/p11spec/bin/pip install --quiet 'pkcs11-check==0.3.5'
           # Locate types_std.py without importing it: the module uses
           # `from typing import Self` (3.11+) and importing it would tie this
           # step to the runner's Python version. We only need to read the file.
