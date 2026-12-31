@@ -3544,7 +3544,25 @@ static CK_RV fhsm_reject_mech_supplied(CK_ATTRIBUTE *t, CK_ULONG n) {
  * fhsm_apply_nested_tmpl store, fhsm_check_allowed_mech, fhsm_check_nested_tmpl
  * and fhsm_check_wrap_tmpl enforce. */
 
-static CK_RV fhsm_check_template(CK_ATTRIBUTE *t, CK_ULONG n) {
+/* A label is kept as text in a field of 64 bytes that a NUL ends, a key
+ * identifier in one of 32. */
+#define FHSM_LABEL_MAX  63u
+#define FHSM_ID_MAX     32u
+
+/* The length of a CKA_LABEL value as the store keeps it: without the NULs at
+ * its end, which a caller that passes sizeof a string, or a padded field,
+ * sends along. 0 when the store cannot keep the value as given: longer than
+ * FHSM_LABEL_MAX, or with a NUL before its end. */
+static int fhsm_label_fits(const CK_ATTRIBUTE *a, size_t *len) {
+    const uint8_t *p = (const uint8_t *)a->pValue;
+    size_t n = p ? (size_t)a->ulValueLen : 0;
+    while (n > 0 && p[n - 1] == 0) --n;
+    *len = n;
+    return n <= FHSM_LABEL_MAX && (n == 0 || memchr(p, 0, n) == NULL);
+}
+
+/* The shape of any template, that of a search included. */
+static CK_RV fhsm_check_template_shape(CK_ATTRIBUTE *t, CK_ULONG n) {
     if (n == 0) return FHSM_RV_OK;
     if (t == NULL) return FHSM_RV_ARGUMENTS_BAD;
     if (n > FHSM_MAX_TEMPLATE_ATTRS) return FHSM_RV_ARGUMENTS_BAD;
@@ -3556,6 +3574,20 @@ static CK_RV fhsm_check_template(CK_ATTRIBUTE *t, CK_ULONG n) {
     for (CK_ULONG i = 0; i < n; ++i)
         if (t[i].pValue == NULL && t[i].ulValueLen != 0)
             return FHSM_RV_ATTRIBUTE_VALUE_INVALID;
+    return FHSM_RV_OK;
+}
+
+/* The template of a call that makes or changes an object: also, a label that
+ * the store cannot keep is refused. It was cut at 63 bytes or at its first
+ * NUL and the call answered CKR_OK, so two labels became one. */
+static CK_RV fhsm_check_template(CK_ATTRIBUTE *t, CK_ULONG n) {
+    CK_RV rv = fhsm_check_template_shape(t, n);
+    if (rv != FHSM_RV_OK) return rv;
+    for (CK_ULONG i = 0; i < n; ++i) {
+        size_t len = 0;
+        if (t[i].type == CKA_LABEL && !fhsm_label_fits(&t[i], &len))
+            return FHSM_RV_ATTRIBUTE_VALUE_INVALID;
+    }
     return FHSM_RV_OK;
 }
 
@@ -13564,8 +13596,9 @@ CK_RV C_GetObjectSize(CK_SESSION_HANDLE hSession, CK_OBJECT_HANDLE hObject,
  * enumerates which attributes are settable per object class ; the
  * v1.3.0 implementation supports the four most commonly mutated :
  *
- *     CKA_LABEL          : NUL-terminated UTF-8, max 63 chars after
- *                          truncation. Always settable.
+ *     CKA_LABEL          : UTF-8, max 63 bytes, no NUL inside; a longer
+ *                          one is CKR_ATTRIBUTE_VALUE_INVALID. Always
+ *                          settable.
  *     CKA_ID             : opaque byte string, max 32 bytes. Always
  *                          settable.
  *     CKA_SENSITIVE      : one-way FALSE -> TRUE (per §C.6.7.5
@@ -14660,12 +14693,16 @@ CK_RV C_FindObjectsInit(CK_SESSION_HANDLE hSession, CK_ATTRIBUTE *pTemplate,
         return FHSM_RV_SESSION_HANDLE_INVALID;
     fhsm_find_state_t *f = &g_finds[hSession];
     if (f->active) return FHSM_RV_OPERATION_ACTIVE;
-    { CK_RV cr = fhsm_check_template(pTemplate, ulCount); if (cr != FHSM_RV_OK) return cr; }
+    { CK_RV cr = fhsm_check_template_shape(pTemplate, ulCount); if (cr != FHSM_RV_OK) return cr; }
     memset(f, 0, sizeof(*f));
 
     uint32_t   filter_class = 0;  int has_class = 0;
-    char       filter_label[64] = ""; int has_label = 0;
-    uint8_t    filter_id[32]; size_t filter_id_len = 0; int has_id = 0;
+    char       filter_label[FHSM_LABEL_MAX + 1] = ""; int has_label = 0;
+    uint8_t    filter_id[FHSM_ID_MAX]; size_t filter_id_len = 0; int has_id = 0;
+    /* A label or an id that no object can have. The label was cut, and found
+     * the objects that have its beginning; the id was left out, and found
+     * every object that the rest of the template matched. */
+    int        none = 0;
     /* Every other attribute of the template is matched on the object's value
      * (fhsm_find_match_rest). Only the class, label and id were looked at, so
      * {CKA_TOKEN} or {CKA_KEY_TYPE} matched every object -- a CKA_TOKEN of
@@ -14684,18 +14721,17 @@ CK_RV C_FindObjectsInit(CK_SESSION_HANDLE hSession, CK_ATTRIBUTE *pTemplate,
             filter_class = (uint32_t)(*(CK_ULONG*)pTemplate[i].pValue);
             has_class = 1;
         } else if (pTemplate[i].type == CKA_LABEL) {
-            size_t n = pTemplate[i].ulValueLen;
-            if (n >= sizeof(filter_label)) n = sizeof(filter_label) - 1;
-            memcpy(filter_label, pTemplate[i].pValue, n);
+            size_t n = 0;
+            if (!fhsm_label_fits(&pTemplate[i], &n)) { none = 1; continue; }
+            if (n) memcpy(filter_label, pTemplate[i].pValue, n);
             filter_label[n] = '\0';
             has_label = 1;
         } else if (pTemplate[i].type == CKA_ID) {
             size_t n = pTemplate[i].ulValueLen;
-            if (n <= sizeof(filter_id)) {
-                memcpy(filter_id, pTemplate[i].pValue, n);
-                filter_id_len = n;
-                has_id = 1;
-            }
+            if (n > sizeof(filter_id)) { none = 1; continue; }
+            if (n) memcpy(filter_id, pTemplate[i].pValue, n);
+            filter_id_len = n;
+            has_id = 1;
         }
     }
     /* First-pass : ask the token store for class+label matches, then
@@ -14729,6 +14765,7 @@ CK_RV C_FindObjectsInit(CK_SESSION_HANDLE hSession, CK_ATTRIBUTE *pTemplate,
     size_t scanned = got;
     if (scanned > sizeof(prelim)/sizeof(prelim[0]))
         scanned = sizeof(prelim)/sizeof(prelim[0]);
+    if (none) scanned = 0;
     for (size_t j = 0; j < scanned && k < sizeof(f->handles)/sizeof(f->handles[0]); ++j) {
         if (!authed_user) {
             const uint8_t *pv = NULL; size_t pl = 0; uint32_t ocl = 0, okt = 0;
