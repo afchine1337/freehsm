@@ -10958,6 +10958,10 @@ CK_RV C_EncapsulateKey(CK_SESSION_HANDLE hSession, CK_MECHANISM *pMechanism,
     { CK_RV cr = fhsm_check_ro_token(hSession, pTemplate, ulCount); if (cr != FHSM_RV_OK) return cr; }
     if (pMechanism->mechanism != CKM_ML_KEM_OP)
         return FHSM_RV_MECHANISM_INVALID;
+    /* CKM_ML_KEM has no parameter (PKCS#11 v3.2 §6.68.5). One that was ignored
+     * left the caller believing it had been used. */
+    if (pMechanism->pParameter || pMechanism->ulParameterLen)
+        return FHSM_RV_MECHANISM_PARAM_INVALID;
     fhsm_token_t *t = fhsm_session_token(hSession);
     if (!t) return FHSM_RV_SESSION_HANDLE_INVALID;
     /* A public session may make a public session object (#45);
@@ -11076,6 +11080,9 @@ CK_RV C_DecapsulateKey(CK_SESSION_HANDLE hSession, CK_MECHANISM *pMechanism,
     { CK_RV cr = fhsm_check_ro_token(hSession, pTemplate, ulCount); if (cr != FHSM_RV_OK) return cr; }
     if (pMechanism->mechanism != CKM_ML_KEM_OP)
         return FHSM_RV_MECHANISM_INVALID;
+    /* No parameter, as in C_EncapsulateKey. */
+    if (pMechanism->pParameter || pMechanism->ulParameterLen)
+        return FHSM_RV_MECHANISM_PARAM_INVALID;
     fhsm_token_t *t = fhsm_session_token(hSession);
     if (!t) return FHSM_RV_SESSION_HANDLE_INVALID;
     /* A public session may make a public session object (#45);

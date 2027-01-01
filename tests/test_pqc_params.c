@@ -21,6 +21,8 @@
  *       decapsulates
  *   (4) C_DecapsulateKey under a handle that does not exist, and under the
  *       public half: the two CKR_UNWRAPPING_KEY_* codes of §5.18.9
+ *   (5) CKM_ML_KEM with a parameter is refused by both calls, and no key is
+ *       made
  * ======================================================================== */
 #include <dlfcn.h>
 #include <stdio.h>
@@ -33,6 +35,7 @@ typedef struct { CK_ULONG type; void *pValue; CK_ULONG ulValueLen; } CK_ATTRIBUT
 typedef struct { CK_ULONG mechanism; void *pParameter; CK_ULONG ulParameterLen; } CK_MECHANISM;
 
 #define CKR_OK                        0UL
+#define CKR_MECHANISM_PARAM_INVALID   0x71UL
 #define CKR_WRAPPED_KEY_LEN_RANGE     0x112UL
 #define CKR_UNWRAPPING_KEY_HANDLE_INVALID     0xF0UL
 #define CKR_UNWRAPPING_KEY_TYPE_INCONSISTENT  0xF2UL
@@ -208,6 +211,17 @@ int main(void)
         rv = C_DecapsulateKey(s, &m, kem_pub[i], NULL, 0, ct, ct_len, &ss);
         snprintf(what, sizeof what, "(4) %s: the public half is refused (rv=0x%lx)", kem_names[i], rv);
         ok(rv == CKR_UNWRAPPING_KEY_TYPE_INCONSISTENT, what);
+
+        CK_BYTE junk[16] = { 0 }, ct2[1568];
+        CK_MECHANISM mp = { CKM_ML_KEM, junk, sizeof junk };
+        CK_ULONG ct2_len = sizeof ct2;
+        CK_OBJECT_HANDLE none = 0;
+        rv = C_EncapsulateKey(s, &mp, kem_pub[i], NULL, 0, ct2, &ct2_len, &none);
+        snprintf(what, sizeof what, "(5) %s: encapsulate, a parameter (rv=0x%lx)", kem_names[i], rv);
+        ok(rv == CKR_MECHANISM_PARAM_INVALID && none == 0, what);
+        rv = C_DecapsulateKey(s, &mp, kem_priv[i], NULL, 0, ct, ct_len, &none);
+        snprintf(what, sizeof what, "(5) %s: decapsulate, a parameter (rv=0x%lx)", kem_names[i], rv);
+        ok(rv == CKR_MECHANISM_PARAM_INVALID && none == 0, what);
     }
 
     printf("\n%s\n", fails ? "FAILED" : "all passed");
