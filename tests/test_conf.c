@@ -44,10 +44,12 @@ int main(void) {
     setenv("FHSM_CONF", "/nonexistent/freehsm.conf", 1);
     fhsm_mode_reset_cache();
     ck("absent file: heap = compiled default", (long)fhsm_conf_secure_heap_bytes(), (long)DEF);
+    ck("  and it does not count as set", (long)fhsm_conf_secure_heap_is_set(), 0L);
 
     /* Both keys are read. This is the assertion #128 exists for. */
     write_conf("mode = strict\nsecure_heap_kb = 2048\n");
     ck("secure_heap_kb = 2048 is read", (long)fhsm_conf_secure_heap_bytes(), 2048L * 1024);
+    ck("  and counts as set", (long)fhsm_conf_secure_heap_is_set(), 1L);
     ck("mode = strict is read", fhsm_mode_is_fips(), 1);
 
     write_conf("mode = permissive\nsecure_heap_kb = 512\n");
@@ -97,6 +99,7 @@ int main(void) {
     ck("above maximum -> default", (long)fhsm_conf_secure_heap_bytes(), (long)DEF);
     write_conf("secure_heap_kb = 900abc\n");
     ck("trailing garbage -> default", (long)fhsm_conf_secure_heap_bytes(), (long)DEF);
+    ck("  and it does not count as set", (long)fhsm_conf_secure_heap_is_set(), 0L);
     write_conf("secure_heap_kb =\n");
     ck("empty value -> default", (long)fhsm_conf_secure_heap_bytes(), (long)DEF);
 

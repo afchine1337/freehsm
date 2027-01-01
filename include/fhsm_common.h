@@ -341,13 +341,23 @@ void fhsm_state_latch_error(const char *reason);
  * larger tokens raise `secure_heap_kb` in freehsm.conf (#128); exhaustion is a
  * hard CKR_DEVICE_MEMORY, never a silent fallback to pageable memory.
  *
- * The arena is mlock'd, so it is charged against RLIMIT_MEMLOCK. `make install`
- * sets cap_ipc_lock on the library for that reason. Where mlock fails OpenSSL
- * returns 2 from CRYPTO_secure_malloc_init -- measured, not assumed -- and the
- * `== 1` test in fhsm_memory.c rejects the arena rather than accept one that is
- * not swap-excluded. */
+ * The arena is mlock'd, so it is charged against RLIMIT_MEMLOCK, unless the
+ * process holds CAP_IPC_LOCK. Where mlock fails OpenSSL returns 2 from
+ * CRYPTO_secure_malloc_init -- measured, not assumed -- and the `== 1` test in
+ * fhsm_memory.c rejects the arena rather than accept one that is not
+ * swap-excluded. */
 #define FHSM_SECURE_HEAP_BYTES   (8 * 1024 * 1024)
 #endif
+
+/* The arena used when the default one cannot be locked and secure_heap_kb is
+ * not set (#87). The default is also the usual RLIMIT_MEMLOCK, 8 MiB, so one
+ * page locked by anything else in the process is enough to refuse it. OpenSSL
+ * takes powers of two only: the next size down is half.
+ *
+ * It does not hold a full token of the largest keys. OpenSSL rounds each block
+ * up to a power of two, so an ML-DSA-87 private key takes 8 KiB and 4 MiB hold
+ * about 500 of them. Past that, CKR_DEVICE_MEMORY, as for any full arena. */
+#define FHSM_SECURE_HEAP_FALLBACK_BYTES  (FHSM_SECURE_HEAP_BYTES / 2)
 
 #ifndef FHSM_SECURE_HEAP_MINSIZE
 #define FHSM_SECURE_HEAP_MINSIZE 32  /* must be a power of 2 */

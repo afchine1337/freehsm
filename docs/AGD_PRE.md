@@ -141,10 +141,14 @@ sudo install -o root -g root -m 0755 libfreehsm.so \
     /opt/freehsm/lib/libfreehsm.so
 
 # For a shared deployment only: a dedicated unprivileged user under which the
-# HSM-using daemon runs, owning /var/lib/freehsm and holding CAP_IPC_LOCK.
+# HSM-using daemon runs, owning /var/lib/freehsm.
 sudo useradd -r -s /usr/sbin/nologin -d /var/lib/freehsm freehsm
-sudo setcap 'cap_ipc_lock=+ep' /opt/freehsm/lib/libfreehsm.so
 ```
+
+Do not give the library itself `cap_ipc_lock` with `setcap`, as earlier
+revisions of this guide said: Linux reads file capabilities from the program it
+starts, never from a library, so it had no effect. §4.1 says how to raise the
+locked-memory limit.
 
 ### 3.3 OpenSSL FIPS provider activation
 
@@ -281,8 +285,31 @@ mode = strict
 
 # mlock(2)-ed secure heap holding key material, in KiB.
 # Range 64..65536, rounded up to a power of two.
-secure_heap_kb = 8192
+# Left out: 8192, or 4096 when 8192 cannot be locked.
+#secure_heap_kb = 8192
 ```
+
+**The secure heap and the locked-memory limit.** The heap is locked in memory,
+so it counts against `RLIMIT_MEMLOCK` (`ulimit -l`), 8 MiB on most systems,
+together with what the rest of the process has locked. The module never runs
+with a heap it could not lock:
+
+- `secure_heap_kb` left out: the module takes 8192 KiB. If that cannot be
+  locked, it takes 4096 KiB and prints a note on stderr. If that cannot be
+  locked either, `C_Initialize` answers `CKR_HOST_MEMORY`.
+- `secure_heap_kb` set: that size or nothing. `C_Initialize` answers
+  `CKR_HOST_MEMORY` if it cannot be locked.
+
+Up to 2.12.0, `make install` wrote `secure_heap_kb = 8192`, and it does not
+replace an existing file. Remove that line, or comment it out, to let the
+module take the smaller heap.
+
+Each private or sensitive value takes the next power of two above its size: an
+ML-DSA-87 private key takes 8 KiB, so 4096 KiB hold about 500 of them. Beyond
+that, calls answer `CKR_DEVICE_MEMORY`. For a larger heap, raise the limit and
+`secure_heap_kb` together: `LimitMEMLOCK=` in a systemd unit, or
+`/etc/security/limits.conf` for login sessions. A service that holds
+`CAP_IPC_LOCK` (`AmbientCapabilities=CAP_IPC_LOCK`) is not subject to the limit.
 
 **Only these two keys are read.** Earlier revisions of this guide listed nine —
 `fips_strict`, `audit_mandatory`, `pin_max_failed`, `pin_throttle_base_ms`,
