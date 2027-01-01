@@ -72,7 +72,7 @@ Terminer tous les threads qui ont appelé le module avant `C_Finalize` et `dlclo
 | Chiffrement symétrique au repos          | `CKM_AES_GCM` (IV 96 bits, tag 128 bits) — **pas** `CKM_AES_CBC_PAD`, cf. §3.1 |
 | Chiffrement symétrique en transit        | `CKM_AES_GCM` ou `CKM_AES_CCM`             |
 | Authentification symétrique              | `CKM_SHA256_HMAC` ou `CKM_AES_CMAC`        |
-| MAC streaming (gros messages)            | `CKM_SHA256_HMAC` ou `CKM_AES_CMAC` en plusieurs parties (`C_SignUpdate`). KMAC n'est pas offert : PKCS#11 v3.2 ne définit aucun mécanisme KMAC, et `CKM_KMAC128` / `CKM_KMAC256` ont été retirés le 2026-09-14. |
+| MAC streaming (gros messages)            | `CKM_SHA256_HMAC`, `CKM_AES_CMAC` ou `CKM_KMAC128` / `CKM_KMAC256` en plusieurs parties (`C_SignUpdate`). Les deux mécanismes KMAC ont les valeurs du projet PKCS#11 v3.3 ; PKCS#11 v3.2 n'en a aucun. Prendre une clé d'au moins 128 bits avec KMAC128 et 256 bits avec KMAC256. |
 | Chiffrement de stockage par secteur ou bloc | `CKM_AES_XTS` avec une clé `CKK_AES_XTS`, le tweak désignant le secteur — confidentialité seulement, cf. §3.1 |
 | Signature asymétrique (classique)        | `CKM_SHA384_RSA_PKCS_PSS` ou `CKM_ECDSA_SHA384` |
 | Signature asymétrique (PQ)               | `CKM_ML_DSA` (jeu paramètre ML-DSA-65)     |

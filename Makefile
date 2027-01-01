@@ -1308,6 +1308,10 @@ tests/test_kw_zero_pad: tests/test_kw_zero_pad.c libfreehsm.so
 tests/test_find_label_id: tests/test_find_label_id.c libfreehsm.so
 	$(CC) $(CFLAGS) -o $@ $< -ldl
 
+# CKM_KMAC128 and CKM_KMAC256 against NIST's samples.
+tests/test_kmac: tests/test_kmac.c libfreehsm.so
+	$(CC) $(CFLAGS) -o $@ $< -ldl
+
 # The secure heap when the process has locked memory already (#87).
 tests/test_heap_memlock: tests/test_heap_memlock.c libfreehsm.so
 	$(CC) $(CFLAGS) -o $@ $< -ldl
@@ -1782,6 +1786,7 @@ TEST_BINS = \
 	tests/test_kw_zero_pad \
 	tests/test_unwrap_curve \
 	tests/test_find_label_id \
+	tests/test_kmac \
 	tests/test_heap_memlock \
 	tests/test_unload_thread \
 	tests/test_import_checks \
@@ -2081,6 +2086,8 @@ tests: $(TEST_BINS) tools/fhsm-token tools/fhsm-csr tools/fhsm-ca tools/fhsm-sig
 		$(TEST_LD) ./tests/test_unwrap_curve
 	FHSM_INTEGRITY_ALLOW_UNSIGNED=1 FHSM_TOKENS_DIR=$$(mktemp -d) OPENSSL_CONF=/dev/null \
 		$(TEST_LD) ./tests/test_find_label_id
+	FHSM_INTEGRITY_ALLOW_UNSIGNED=1 FHSM_TOKENS_DIR=$$(mktemp -d) OPENSSL_CONF=/dev/null \
+		$(TEST_LD) ./tests/test_kmac
 	FHSM_INTEGRITY_ALLOW_UNSIGNED=1 FHSM_TOKENS_DIR=$$(mktemp -d) OPENSSL_CONF=/dev/null \
 		$(TEST_LD) ./tests/test_heap_memlock
 	FHSM_INTEGRITY_ALLOW_UNSIGNED=1 FHSM_TOKENS_DIR=$$(mktemp -d) OPENSSL_CONF=/dev/null \

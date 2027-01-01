@@ -36,6 +36,8 @@ struct ctx_p    { ul hedgeVariant; unsigned char *pContext; ul ulContextLen; };
 struct hkdf_p   { unsigned char bExtract, bExpand; ul prfHashMechanism, ulSaltType; void *pSalt;
                   ul ulSaltLen; ul hSaltKey; void *pInfo; ul ulInfoLen; };
 
+struct kmac_p   { ul hKey, ulMacLength; void *pCustomizationString; ul ulCustomizationStringLen; };
+
 /* --- constants the parameters name --------------------------------------- */
 
 struct named { const char *n; ul v; };
@@ -97,6 +99,7 @@ enum p11_mech_family p11_mech_family_of(unsigned long type) {
         return P11_FAM_SIGN_CTX;
     if (!strcmp(n, "CKM_HKDF_DERIVE") || !strcmp(n, "CKM_HKDF_DATA")) return P11_FAM_HKDF;
     if (ends(n, "_GENERAL"))                                    return P11_FAM_MAC_GENERAL;
+    if (!strcmp(n, "CKM_KMAC128") || !strcmp(n, "CKM_KMAC256")) return P11_FAM_KMAC;
     if (!strncmp(n, "CKM_AES_KEY_WRAP", 16))                    return P11_FAM_IV_OPT;
     if (ends(n, "_CBC") || ends(n, "_CBC_PAD") || ends(n, "_CTS") || ends(n, "_OFB")
         || strstr(n, "_CFB") || !strcmp(n, "CKM_AES_XTS"))
@@ -119,6 +122,7 @@ const char *p11_mech_help(unsigned long type) {
     case P11_FAM_SIGN_CTX:    return "CK_SIGN_ADDITIONAL_CONTEXT: hedge, context -- none: no parameter";
     case P11_FAM_HKDF:        return "CK_HKDF_PARAMS: prf (CKM_SHA256), extract, expand (true), salt or salt_key, info";
     case P11_FAM_MAC_GENERAL: return "CK_MAC_GENERAL_PARAMS: length (required)";
+    case P11_FAM_KMAC:        return "CK_KMAC_PARAMS: length (32, or 64 for KMAC256), customization, key (the operation's)";
     case P11_FAM_NONE:
     default:                  return "no parameter (raw = ... sends bytes anyway)";
     }
@@ -381,6 +385,14 @@ static int build(struct p11_mech *m, struct fields *fs, struct perr *pe) {
         ul st_def = keyed ? 4UL : m->buf_len[0] ? 2UL : 1UL;
         return ulong_field(fs, "salt_type", st_def, &p->ulSaltType, NULL, pe);
     }
+    case P11_FAM_KMAC: {
+        struct kmac_p *p = param_alloc(m, sizeof *p);
+        if (!p) return fail(pe, "out of memory");
+        if (bytes_field(fs, "customization", 0, m, 0, pe)) return -1;
+        p->pCustomizationString = m->buf[0]; p->ulCustomizationStringLen = (ul)m->buf_len[0];
+        if (ulong_field(fs, "length", m->type == 0x1E ? 32 : 64, &p->ulMacLength, NULL, pe)) return -1;
+        return ulong_field(fs, "key", 0, &p->hKey, &m->key_typed, pe);
+    }
     case P11_FAM_MAC_GENERAL: {
         ul *p = param_alloc(m, sizeof *p);
         if (!p) return fail(pe, "out of memory");
@@ -407,6 +419,7 @@ static const char *family_fields(enum p11_mech_family f) {
     case P11_FAM_SIGN_CTX:    return "hedge, context";
     case P11_FAM_HKDF:        return "prf, extract, expand, salt, salt_key, salt_type, info";
     case P11_FAM_MAC_GENERAL: return "length";
+    case P11_FAM_KMAC:        return "length, customization, key";
     case P11_FAM_NONE:
     default:                  return "none";
     }
@@ -451,6 +464,11 @@ void p11_mech_free(struct p11_mech *m) {
 void p11_mech_set_data_len(struct p11_mech *m, size_t len) {
     if (m && m->family == P11_FAM_CCM && !m->raw && !m->data_len_typed && m->param)
         ((struct ccm_p *)m->param)->ulDataLen = (ul)len;
+}
+
+void p11_mech_set_key(struct p11_mech *m, unsigned long key) {
+    if (m && m->family == P11_FAM_KMAC && !m->raw && !m->key_typed && m->param)
+        ((struct kmac_p *)m->param)->hKey = key;
 }
 
 /* --- describing ---------------------------------------------------------- */
@@ -539,6 +557,12 @@ char *p11_mech_describe(const struct p11_mech *m, char *out, size_t cap) {
                  "info %lu bytes }", mn, p->bExtract ? "true" : "false", p->bExpand ? "true" : "false",
                  ckm(p->prfHashMechanism, a, sizeof a), cst("CKF_HKDF_", p->ulSaltType, b, sizeof b),
                  p->ulSaltLen, p->ulInfoLen);
+        break;
+    }
+    case P11_FAM_KMAC: {
+        const struct kmac_p *p = m->param;
+        snprintf(out, cap, "%s, CK_KMAC_PARAMS { %lu bytes, customization %lu bytes }", mn,
+                 p->ulMacLength, p->ulCustomizationStringLen);
         break;
     }
     case P11_FAM_MAC_GENERAL:

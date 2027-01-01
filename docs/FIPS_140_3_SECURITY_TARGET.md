@@ -93,6 +93,7 @@ All interfaces use the OASIS PKCS#11 v3.2 calling convention. The `CK_FUNCTION_L
 | **XTS-AES** | XTS-AES-128, XTS-AES-256, one data unit per operation | SP 800-38E | A-AES-#### |
 | **Hash** | SHA-224, SHA-256, SHA-384, SHA-512; SHA3-224/256/384/512 | FIPS 180-4, FIPS 202 | A-SHS-#### |
 | **HMAC** | HMAC with the SHA-2 and SHA-3 digests above, whole or truncated to ≥ 32 bits | FIPS 198-1, SP 800-107 rev. 1 | A-HMAC-#### |
+| **KMAC** | KMAC128, KMAC256, MAC of 32 to 4096 bits | SP 800-185 | A-KMAC-#### |
 | **Symmetric key generation** | AES, XTS-AES and HMAC keys from the DRBG | SP 800-133 rev. 2 | (vendor affirmed) |
 | **PBKDF2** | PBKDF2-HMAC-SHA-256 (≥ 200 000 iter, ≥ 14-byte password, ≥ 16-byte salt) | SP 800-132 | A-PBKDF-#### |
 | **DRBG** | CTR_DRBG-AES-256, no derivation function | SP 800-90A Rev. 1 | A-DRBG-#### |

@@ -317,6 +317,10 @@ extern "C" {
 #define CKM_BLAKE2B_384_KEY_DERIVE           0x00004019u
 #define CKM_BLAKE2B_512_KEY_DERIVE           0x0000401Eu
 
+/* --- KMAC --- */
+#define CKM_KMAC128                          0x0000001Eu
+#define CKM_KMAC256                          0x00000022u
+
 /* --- Composite-Sig --- */
 #define CKM_COMPOSITE_MLDSA65_ED25519        0x80004202u
 

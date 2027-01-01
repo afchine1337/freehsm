@@ -3203,6 +3203,7 @@ int pkiops_x_crypt(pkiops_handle session, enum pkiops_xop op, struct p11_mech *m
     CK_SESSION_HANDLE s = (CK_SESSION_HANDLE)session;
     CK_OBJECT_HANDLE k = (CK_OBJECT_HANDLE)key;
     p11_mech_set_data_len(m, in_len);
+    p11_mech_set_key(m, k);
     CK_MECHANISM cm = ck_mech(m);
     const int multi = chunk > 0;
     if (multi && (op == PKIOPS_XOP_SIGN_RECOVER || op == PKIOPS_XOP_VERIFY_RECOVER))

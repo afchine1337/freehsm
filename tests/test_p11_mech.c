@@ -40,6 +40,8 @@ typedef struct { unsigned char phFlag; ul ulContextDataLen; unsigned char *pCont
 typedef struct { ul hedgeVariant; unsigned char *pContext; ul ulContextLen; } CK_SIGN_ADDITIONAL_CONTEXT;
 typedef struct { unsigned char bExtract, bExpand; ul prfHashMechanism, ulSaltType; void *pSalt; ul ulSaltLen;
                  ul hSaltKey; void *pInfo; ul ulInfoLen; } CK_HKDF_PARAMS;
+/* PKCS#11 v3.3 draft. */
+typedef struct { ul hKey, ulMacLength; void *pCustomizationString; ul ulCustomizationStringLen; } CK_KMAC_PARAMS;
 
 static struct p11_mech m;
 static char err[300];
@@ -171,6 +173,17 @@ int main(void) {
     ok(parse("CKM_AES_CCM", "nonce = 10111213141516\ndata_len = 9") == 0, "  a typed data_len");
     p11_mech_set_data_len(&m, 4);
     ok(m.param && ((const CK_CCM_PARAMS *)m.param)->ulDataLen == 9, "  stays as typed");
+
+    ok(parse("CKM_KMAC128", "") == 0 && m.param_len == sizeof(CK_KMAC_PARAMS), "CK_KMAC_PARAMS");
+    p11_mech_set_key(&m, 7);
+    ok(m.param && ((const CK_KMAC_PARAMS *)m.param)->ulMacLength == 32
+       && ((const CK_KMAC_PARAMS *)m.param)->pCustomizationString == NULL
+       && ((const CK_KMAC_PARAMS *)m.param)->hKey == 7, "  32 bytes, and the key set by the operation");
+    ok(parse("CKM_KMAC256", "customization = \"abc\"\nkey = 3") == 0, "  a customization string and a typed key");
+    p11_mech_set_key(&m, 7);
+    ok(m.param && ((const CK_KMAC_PARAMS *)m.param)->ulMacLength == 64
+       && ((const CK_KMAC_PARAMS *)m.param)->ulCustomizationStringLen == 3
+       && ((const CK_KMAC_PARAMS *)m.param)->hKey == 3, "  64 bytes, and the key stays as typed");
 
     /* (6) */
     ok(parse("CKM_AES_GCM", "raw = hex:0102") == 0 && m.raw && m.param_len == 2

@@ -7,6 +7,19 @@ project adheres to [Semantic Versioning](https://semver.org/).
 
 ## [Unreleased]
 
+### Added
+* **KMAC: `CKM_KMAC128` and `CKM_KMAC256`** (SP 800-185), with the values and
+  the `CK_KMAC_PARAMS` of the PKCS#11 v3.3 draft, which the OASIS committee
+  approved in October 2026. `C_Sign` and `C_Verify`, in one part or several,
+  with a customization string of up to 512 bytes and a MAC of 4 to 512 bytes.
+  The key is a `CKK_GENERIC_SECRET` or a `CKK_KMAC`, of 4 to 512 bytes. The
+  draft has no KMAC key generation: use `CKM_GENERIC_SECRET_KEY_GEN`, or
+  import the key. A MAC length of 0 asks for the `C_DigestXof` functions,
+  which the module does not have, and is refused. Both mechanisms are approved
+  and are in both profiles. The module had KMAC until 2026-09-14, on values
+  that PKCS#11 never assigned. Tested against NIST's six samples;
+  `tests/test_kmac.c`.
+
 ### Fixed
 * **`C_UnwrapKey` takes the curves `C_CreateObject` takes, and no others.** It
   unwrapped an X25519 or X448 private key in a module that does not offer
