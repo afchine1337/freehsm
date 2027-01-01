@@ -307,6 +307,8 @@ MODULE_PROFILE="$(module_profile "$MODULE")"
     # profile did it test? -- had no answer in the directory it left behind.
     echo "module-profile $MODULE_PROFILE"
     echo "module-vs-tree $([ -n "$STALE" ] && echo "STALE (override)" || echo "up to date")"
+    # The harness's own setting; on unless the caller turns it off.
+    echo "memory-watch ${P11TEST_WATCH_MEMORY:-true}"
     echo "date         $(date -Is)"
 } > "$REPORTS/provenance.txt"
 

@@ -400,9 +400,18 @@ jobs:
           pkcs11-check fetch-data --status
 
       # No FHSM_ALLOW_UNSIGNED: that is the point of this job.
+      #
+      # P11TEST_WATCH_MEMORY=false, from 2027-01-01. The harness's memory watch
+      # reports reads that did not happen on GitHub's runners, each time in
+      # another test (mingulov/pkcs11-check#652), and one such report fails
+      # this gate. The same tests run. What is lost here: reads beside or after
+      # a buffer, and output reported but not written. Writes beside an output
+      # buffer are still looked for, and the job above keeps the watch, as
+      # nothing there gates. Remove the line once #652 is fixed.
       - name: Run pkcs11-check (signed, FIPS provider, ${{ matrix.profile }})
         env:
           FHSM_EXPECT_PROFILE: ${{ matrix.profile }}
+          P11TEST_WATCH_MEMORY: 'false'
         run: |
           set -o pipefail
           bash scripts/run_pkcs11_check.sh ./libfreehsm.so ./reports/pkcs11-check \
