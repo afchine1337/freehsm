@@ -15,8 +15,8 @@
  *   (C) neither counter wraps: 65 bytes from 0xFFFFFFFF (32-bit) and from
  *       2^64 - 1 (64-bit) are CKR_DATA_LEN_RANGE, single-part and in parts.
  *   (M) Poly1305: RFC 8439 2.5.2, the empty message (the tag is s) and 100
- *       bytes; C_Sign, in parts, C_Verify, in parts; a changed message and
- *       a short tag are CKR_SIGNATURE_INVALID.
+ *       bytes; C_Sign, in parts, C_Verify, in parts; a changed message is
+ *       CKR_SIGNATURE_INVALID, a short tag CKR_SIGNATURE_LEN_RANGE.
  *   (G) both key generators make 32-byte keys of their type; CKA_VALUE_LEN
  *       16 is CKR_TEMPLATE_INCONSISTENT. A generated ChaCha20 key round-trips.
  *   (P) CK_CHACHA20_PARAMS: no parameter, a 32-bit counter with a 64-bit
@@ -50,6 +50,7 @@ typedef struct { CK_BYTE *pBlockCounter; CK_ULONG blockCounterBits;
 #define CKR_MECHANISM_INVALID          0x070UL
 #define CKR_MECHANISM_PARAM_INVALID    0x071UL
 #define CKR_SIGNATURE_INVALID          0x0C0UL
+#define CKR_SIGNATURE_LEN_RANGE        0x0C1UL
 #define CKR_TEMPLATE_INCONSISTENT      0x0D1UL
 #define CKF_RW                         6UL
 #define CKO_SECRET_KEY                 4UL
@@ -391,9 +392,9 @@ int main(void) {
         CK_RV r1 = mac(0, 1, &m, pkh, other, 100, want, &tl);
         tl = 15;
         CK_RV r2 = mac(1, 1, &m, pkh, pt, 100, want, &tl);
-        snprintf(what, sizeof what, "(M) changed message, 15-byte tag: SIGNATURE_INVALID (0x%lx 0x%lx)",
+        snprintf(what, sizeof what, "(M) changed message, 15-byte tag: INVALID, LEN_RANGE (0x%lx 0x%lx)",
                  r1, r2);
-        ok(r1 == CKR_SIGNATURE_INVALID && r2 == CKR_SIGNATURE_INVALID, what);
+        ok(r1 == CKR_SIGNATURE_INVALID && r2 == CKR_SIGNATURE_LEN_RANGE, what);
     }
 
     /* (G) */

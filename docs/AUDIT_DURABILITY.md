@@ -159,8 +159,9 @@ several calls, the MAC branches of `C_SignFinal`, `C_Verify` and
   something, or the `Final`. One barrier per operation, not one per part. A
   `Final` that ends in an error writes that error if nothing was written
   before;
-- a verification writes its answer, `CKR_SIGNATURE_INVALID` included, so
-  forged MACs cannot be tried without a trace;
+- a verification writes its answer, `CKR_SIGNATURE_INVALID` and
+  `CKR_SIGNATURE_LEN_RANGE` included, so forged MACs cannot be tried without
+  a trace;
 - a private or secret key's value read in clear writes `key_value_read`, as
   a key leaving wrapped writes `wrap`.
 

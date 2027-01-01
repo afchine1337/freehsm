@@ -319,7 +319,7 @@ int main(void) {
     sig[10] ^= 0x01;
     v2 = verify(CKM_DSA_SHA256, pub, msg, 100, sig, 63);
     snprintf(what, sizeof what, "(S) a changed byte and 63 bytes refused (0x%lx 0x%lx)", v1, v2);
-    ok(v1 == CKR_SIGNATURE_INVALID && (v2 == CKR_SIGNATURE_INVALID || v2 == CKR_SIGNATURE_LEN_RANGE), what);
+    ok(v1 == CKR_SIGNATURE_INVALID && v2 == CKR_SIGNATURE_LEN_RANGE, what);
 
     /* --- (F) refusals ---------------------------------------------------- */
     {

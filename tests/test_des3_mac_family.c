@@ -10,8 +10,9 @@
  *   (M) CBC-MAC with a zero IV over the data padded with zero bytes:
  *       CKM_DES3_MAC gives 4 bytes, CKM_DES3_MAC_GENERAL the leading 3 and 8.
  *       Each through C_Sign, C_Sign in parts of 5 bytes and the rest,
- *       C_Verify and C_Verify in parts. A changed message, and a MAC of
- *       another length, are CKR_SIGNATURE_INVALID.
+ *       C_Verify and C_Verify in parts. A changed message is
+ *       CKR_SIGNATURE_INVALID, a MAC of another length
+ *       CKR_SIGNATURE_LEN_RANGE.
  *   (P) a GENERAL length of 0 or 9, or none, is CKR_MECHANISM_PARAM_INVALID.
  *   (K) an AES key is CKR_KEY_TYPE_INCONSISTENT.
  *   (N) where NIST's rules apply, C_SignInit is CKR_MECHANISM_INVALID; the
@@ -37,6 +38,7 @@ typedef struct { CK_ULONG mechanism; void *pParameter; CK_ULONG ulParameterLen; 
 #define CKR_MECHANISM_INVALID          0x070UL
 #define CKR_MECHANISM_PARAM_INVALID    0x071UL
 #define CKR_SIGNATURE_INVALID          0x0C0UL
+#define CKR_SIGNATURE_LEN_RANGE        0x0C1UL
 #define CKF_RW                         6UL
 #define CKO_SECRET_KEY                 4UL
 #define CKK_DES3                       0x15UL
@@ -312,10 +314,10 @@ int main(void) {
         ref_cbcmac(msg, 37, t);
         CK_RV r3 = verify(0, &half, other, 37, t, 4);
         CK_RV r4 = verify(1, &half, msg, 37, t, 8);
-        snprintf(what, sizeof what, "changed message, other length: SIGNATURE_INVALID (0x%lx 0x%lx 0x%lx 0x%lx)",
+        snprintf(what, sizeof what, "changed message, other length: INVALID, LEN_RANGE, twice (0x%lx 0x%lx 0x%lx 0x%lx)",
                  r1, r2, r3, r4);
-        ok(r1 == CKR_SIGNATURE_INVALID && r2 == CKR_SIGNATURE_INVALID
-           && r3 == CKR_SIGNATURE_INVALID && r4 == CKR_SIGNATURE_INVALID, what);
+        ok(r1 == CKR_SIGNATURE_INVALID && r2 == CKR_SIGNATURE_LEN_RANGE
+           && r3 == CKR_SIGNATURE_INVALID && r4 == CKR_SIGNATURE_LEN_RANGE, what);
     }
 
     /* (P) */

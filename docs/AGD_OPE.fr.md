@@ -326,7 +326,8 @@ un fichier ordinaire ; chacun est chaîné par HMAC. Le SO DOIT :
    `key_value_read`, tout `store_zero_key` (§4.5b), tout
    `store_dek_repaired` (§4.5c), et les séries de lignes
    `verify` refusées avec
-   `CKR_SIGNATURE_INVALID` (`0xc0`) : des MAC ou signatures falsifiées qu'on
+   `CKR_SIGNATURE_INVALID` (`0xc0`) ou `CKR_SIGNATURE_LEN_RANGE` (`0xc1`,
+   mauvaise longueur) : des MAC ou signatures falsifiées qu'on
    essaie. `login_throttled` et `integrity_fail` sont définis mais ne sont plus
    écrits : une tentative de PIN attend la fin du délai au lieu d'être refusée
    (§4.2), et un échec d'intégrité au démarrage survient avant l'ouverture du

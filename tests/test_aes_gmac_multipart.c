@@ -42,6 +42,7 @@ typedef struct { CK_BYTE *pIv; CK_ULONG ulIvLen, ulIvBits; CK_BYTE *pAAD;
 
 #define CKR_OK                0UL
 #define CKR_SIGNATURE_INVALID 0xC0UL
+#define CKR_SIGNATURE_LEN_RANGE 0xC1UL
 #define CKF_RW                6UL
 #define CKA_CLASS             0x000UL
 #define CKA_TOKEN             0x001UL
@@ -236,7 +237,7 @@ int main(void)
                 if (tl < 16) {
                     rv = verify_mp(s, &m, k, msg, ml, ref, 16);
                     snprintf(what, sizeof what, "(3) %s: the 16-byte tag, rejected (rv 0x%lx)", name, rv);
-                    ok(rv == CKR_SIGNATURE_INVALID, what);
+                    ok(rv == CKR_SIGNATURE_LEN_RANGE, what);
                 }
             }
         }

@@ -268,7 +268,8 @@ does with a parameter that is wrong on purpose.
 What comes out is shown in hex — a decryption's too: expert mode shows what
 the module gives — with the parameter as it was sent, by lengths and
 constants; *Save output...* writes the bytes to a file. A verification says
-*valid*, or the module's `CKR_SIGNATURE_INVALID`. The call log gives byte
+*valid*, or the module's `CKR_SIGNATURE_INVALID` (`CKR_SIGNATURE_LEN_RANGE`
+for a signature of the wrong length). The call log gives byte
 counts, never the bytes.
 
 **Import / export.** On the same session, import:

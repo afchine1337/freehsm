@@ -10,7 +10,7 @@
  *       NIST's rules do not apply) 4 bytes; single-part and in parts, sign
  *       and verify. No parameter, 0 or 17 bytes, and 4 bytes under NIST's
  *       rules are CKR_MECHANISM_PARAM_INVALID. A MAC of another length is
- *       CKR_SIGNATURE_INVALID.
+ *       CKR_SIGNATURE_LEN_RANGE.
  *   (M) CKM_AES_MAC (8 bytes) and CKM_AES_MAC_GENERAL (12 and 16 bytes),
  *       CBC-MAC with a zero IV over the data padded with zero bytes, over
  *       0, 16, 20, 37 and 64 bytes; single-part and in parts. A changed
@@ -36,6 +36,7 @@ typedef struct { CK_ULONG mechanism; void *pParameter; CK_ULONG ulParameterLen; 
 #define CKR_MECHANISM_INVALID        0x070UL
 #define CKR_MECHANISM_PARAM_INVALID  0x071UL
 #define CKR_SIGNATURE_INVALID        0x0C0UL
+#define CKR_SIGNATURE_LEN_RANGE      0x0C1UL
 #define CKF_RW                       6UL
 #define CKO_SECRET_KEY               4UL
 #define CKK_GENERIC_SECRET           0x10UL
@@ -207,9 +208,9 @@ int main(void) {
         unhex(C[2].tag, sig);
         rv = C_VerifyInit(s, &m, k);
         if (rv == CKR_OK) rv = C_Verify(s, M, 40, sig, len == 16 ? 15UL : 16UL);
-        snprintf(what, sizeof what, "(C) CMAC_GENERAL/%lu: a MAC of another length: INVALID (0x%lx)",
+        snprintf(what, sizeof what, "(C) CMAC_GENERAL/%lu: a MAC of another length: LEN_RANGE (0x%lx)",
                  len, rv);
-        ok(rv == CKR_SIGNATURE_INVALID, what);
+        ok(rv == CKR_SIGNATURE_LEN_RANGE, what);
     }
     {
         CK_ULONG zero = 0, big = 17;

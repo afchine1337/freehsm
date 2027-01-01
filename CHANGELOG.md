@@ -77,6 +77,14 @@ project adheres to [Semantic Versioning](https://semver.org/).
 * **Two identical public objects made without a login are both kept** by the
   next login. It took the second for a copy of the first and dropped it;
   `tests/test_unique_id.c`.
+* **An RSA-PSS or `CKM_RSA_X_509` signature with its leading zero bytes
+  dropped is refused.** It verified, where RFC 8017 §8.1.2 asks for the
+  length of the modulus. It was the signer's own signature, written shorter;
+  `tests/test_sig_len.c`.
+* **An ECDSA or DSA signature of the wrong length leaves a `verify` line** in
+  the audit log, as every other refused signature does.
+* **`C_Verify` with a NULL signature and a length that is not 0** is
+  `CKR_ARGUMENTS_BAD`. For a MAC of the right length it read address 0.
 
 ### Changed
 * **A `CKA_LABEL` above 63 bytes, or with a NUL inside, is refused** with
@@ -95,6 +103,11 @@ project adheres to [Semantic Versioning](https://semver.org/).
   `CKR_MECHANISM_PARAM_INVALID` by `C_EncapsulateKey` and `C_DecapsulateKey`.
   The mechanism has none, and one that was given was ignored. Found by
   pkcs11-check; `tests/test_pqc_params.c`.
+* **A signature or a MAC of the wrong length is `CKR_SIGNATURE_LEN_RANGE`**
+  from every function that verifies (was `CKR_SIGNATURE_INVALID`). A program
+  that takes only `CKR_SIGNATURE_INVALID` for a bad signature must take both,
+  and so must a filter on the `verify` lines of the audit log. HSS and composite signatures keep
+  `CKR_SIGNATURE_INVALID`. Found by pkcs11-check; `tests/test_sig_len.c`.
 
 ## [2.12.0] --- 2026-12-30
 
