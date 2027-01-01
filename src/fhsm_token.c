@@ -127,7 +127,7 @@ _Static_assert(FHSM_SECURE_HEAP_BYTES
  * file. */
 
 #define FHSM_PENDING_GONE_MAX 64
-#define FHSM_PENDING_TAG_LEN  6
+#define FHSM_OBJ_TAG_LEN  6
 
 typedef struct fhsm_object_s {
     uint32_t handle;        /* CK_OBJECT_HANDLE, opaque to PKCS#11 caller */
@@ -213,11 +213,14 @@ typedef struct fhsm_object_s {
     uint8_t  hash_subj[FHSM_OBJ_CERT_HASH_MAX];
     uint8_t  hash_iss_len;
     uint8_t  hash_iss[FHSM_OBJ_CERT_HASH_MAX];
-    /* A pending object's name across processes (#45): random, given when it
-     * is made, written in the v5 record's pad after the two hash lengths
-     * while the object is pending, and kept in memory after. Handles cannot
-     * serve: two processes give the same one to different objects. */
-    uint8_t  pending_tag[FHSM_PENDING_TAG_LEN];
+    /* The object's name across processes: random, given when it is made and
+     * never changed, written in the v5 record's pad after the two hash
+     * lengths. Handles cannot serve: two processes give the same one to
+     * different objects. First for the pending objects only (#45), for every
+     * object since CKA_UNIQUE_ID is made from it
+     * (fhsm_token_object_get_unique_id). All zero for a token object written
+     * by an older build, which has none and is not given one. */
+    uint8_t  obj_tag[FHSM_OBJ_TAG_LEN];
     uint8_t  seen;          /* reconcile()'s own mark */
 } fhsm_object_t;
 
@@ -274,7 +277,7 @@ struct fhsm_token_s {
      * the section (pending_adopt); without this list it would take back the
      * ones this process destroyed, which are in the section on disk until
      * that same write replaces it. A ring of the last FHSM_PENDING_GONE_MAX. */
-    struct { uint8_t tag[FHSM_PENDING_TAG_LEN]; } pending_gone[FHSM_PENDING_GONE_MAX];
+    struct { uint8_t tag[FHSM_OBJ_TAG_LEN]; } pending_gone[FHSM_PENDING_GONE_MAX];
     uint32_t       pending_gone_n;
 
     /* The file as this process last read or wrote it: see "Several processes
@@ -691,11 +694,11 @@ static void pending_settle(fhsm_object_t *o) {
 /* Remember a pending object this process destroys; see pending_gone. */
 static void pending_forget(fhsm_token_t *t, const fhsm_object_t *o) {
     uint32_t k = t->pending_gone_n++ % FHSM_PENDING_GONE_MAX;
-    memcpy(t->pending_gone[k].tag, o->pending_tag, FHSM_PENDING_TAG_LEN);
+    memcpy(t->pending_gone[k].tag, o->obj_tag, FHSM_OBJ_TAG_LEN);
 }
 
 static int tag_set(const uint8_t *g) {
-    for (uint32_t k = 0; k < FHSM_PENDING_TAG_LEN; ++k)
+    for (uint32_t k = 0; k < FHSM_OBJ_TAG_LEN; ++k)
         if (g[k]) return 1;
     return 0;
 }
@@ -703,17 +706,18 @@ static int tag_set(const uint8_t *g) {
 /* Is the pending object `o`, read from the section on disk, one this process
  * holds already or destroyed? (Or `o` is itself in objects[], and the question
  * is whether another one there is the same.) Held: a token object with its tag -- the same
- * object, renamed or not, taken into the store or not; or, the tag being
- * written only while an object is pending, a token object of the same class,
- * key type, value, label and CKA_ID: another process's login took it into the
- * blob, and this one read it from there. */
+ * object, renamed or not, taken into the store or not; or a token object
+ * without a tag of the same class, key type, value, label and CKA_ID: the
+ * login of a process of an older build took it into the blob, and dropped its
+ * tag. Two objects with a tag each are two objects, however alike. */
 static int pending_held(const fhsm_token_t *t, const fhsm_object_t *o) {
-    const int tagged = tag_set(o->pending_tag);
+    const int tagged = tag_set(o->obj_tag);
     for (uint32_t i = 0; i < t->object_count; ++i) {
         const fhsm_object_t *m = &t->objects[i];
         if (m == o || m->owner_session != 0) continue;
-        if (tagged && memcmp(m->pending_tag, o->pending_tag, FHSM_PENDING_TAG_LEN) == 0)
+        if (tagged && memcmp(m->obj_tag, o->obj_tag, FHSM_OBJ_TAG_LEN) == 0)
             return 1;
+        if (tagged && tag_set(m->obj_tag)) continue;
         if (m->class != o->class || m->key_type != o->key_type
             || m->value_len != o->value_len || m->id_len != o->id_len)
             continue;
@@ -726,8 +730,14 @@ static int pending_held(const fhsm_token_t *t, const fhsm_object_t *o) {
     uint32_t n = t->pending_gone_n < FHSM_PENDING_GONE_MAX
                      ? t->pending_gone_n : FHSM_PENDING_GONE_MAX;
     for (uint32_t k = 0; tagged && k < n; ++k)
-        if (memcmp(t->pending_gone[k].tag, o->pending_tag, FHSM_PENDING_TAG_LEN) == 0)
+        if (memcmp(t->pending_gone[k].tag, o->obj_tag, FHSM_OBJ_TAG_LEN) == 0)
             return 1;
+    return 0;
+}
+
+static int tag_taken(const fhsm_token_t *t, const uint8_t *g) {
+    for (uint32_t i = 0; i < t->object_count; ++i)
+        if (memcmp(t->objects[i].obj_tag, g, FHSM_OBJ_TAG_LEN) == 0) return 1;
     return 0;
 }
 
@@ -932,9 +942,8 @@ static size_t serialize_record(const fhsm_object_t *o, uint8_t *out) {
                          ? (uint8_t)FHSM_OBJ_CERT_HASH_MAX : o->hash_iss_len;
         q[0] = hs;
         q[1] = hi;
-        /* The pad after the two lengths: a pending object's tag (#45). */
-        if (o->owner_session == 0 && (o->flags3 & FHSM_OBJF3_PENDING))
-            memcpy(q + 2, o->pending_tag, FHSM_PENDING_TAG_LEN);
+        /* The pad after the two lengths: the object's tag. */
+        memcpy(q + 2, o->obj_tag, FHSM_OBJ_TAG_LEN);
         memcpy(q + 8, o->hash_subj, hs);
         memcpy(q + 8 + FHSM_OBJ_CERT_HASH_MAX, o->hash_iss, hi);
     }
@@ -1214,8 +1223,7 @@ static fhsm_rv_t parse_record_fields(fhsm_object_t *o, const uint8_t *r,
             return FHSM_RV_FUNCTION_FAILED;
         o->hash_subj_len = q[0];
         o->hash_iss_len  = q[1];
-        if (o->flags3 & FHSM_OBJF3_PENDING)
-            memcpy(o->pending_tag, q + 2, FHSM_PENDING_TAG_LEN);
+        memcpy(o->obj_tag, q + 2, FHSM_OBJ_TAG_LEN);
         memcpy(o->hash_subj, q + 8, o->hash_subj_len);
         memcpy(o->hash_iss, q + 8 + FHSM_OBJ_CERT_HASH_MAX, o->hash_iss_len);
     }
@@ -1522,28 +1530,28 @@ static int section_has_pending(const uint8_t *sec, size_t len, const uint8_t *ta
         off += rl;
         if ((r[118] & FHSM_OBJF3_PENDING)
             && memcmp(r + FHSM_OBJ_REC_V4_FIXED + FHSM_OBJ_REC_V5_HASHES + 2, tag,
-                      FHSM_PENDING_TAG_LEN) == 0) return 1;
+                      FHSM_OBJ_TAG_LEN) == 0) return 1;
     }
     return 0;
 }
 
 /* The object in memory that the record `in`, of value `val`, is; or NULL.
  *
- * A pending record is known by its tag, any other by its number in the file,
- * which is given once -- and both by their class, type and value, which
- * nothing changes: the section is not authenticated, and a token emptied of every object starts its numbers at 1 again, and
- * a number alone could then name another key. A pending object that another
- * process's login has taken into the store may have been given a new number
- * there, and is known by what it holds. */
+ * A record is known by its tag; one without, which an older build wrote, by
+ * its number in the file, which is given once -- and both by their class, type
+ * and value, which nothing changes: the section is not authenticated, and a
+ * token emptied of every object starts its numbers at 1 again, and a number
+ * alone could then name another key. A pending object that the login of a
+ * process of an older build has taken into the store has lost its tag and may
+ * have a new number, and is known by what it holds. */
 static fhsm_object_t *rec_match(fhsm_token_t *t, const fhsm_object_t *in,
                                 const uint8_t *val) {
     fhsm_object_t *was_pending = NULL;
-    const int pend = (in->flags3 & FHSM_OBJF3_PENDING) != 0;
+    const int by_tag = tag_set(in->obj_tag);
     for (uint32_t i = 0; i < t->object_count; ++i) {
         fhsm_object_t *m = &t->objects[i];
         if (m->owner_session != 0) continue;
-        const int by_tag = pend && tag_set(in->pending_tag);
-        if (by_tag && memcmp(m->pending_tag, in->pending_tag, FHSM_PENDING_TAG_LEN) != 0)
+        if (by_tag && memcmp(m->obj_tag, in->obj_tag, FHSM_OBJ_TAG_LEN) != 0)
             continue;
         const int by_sid = by_tag || (m->sid == in->sid && in->sid != 0);
         const int by_content = obj_pending(m) && !was_pending
@@ -1619,7 +1627,7 @@ static fhsm_rv_t reconcile(fhsm_token_t *t, const uint8_t *buf, size_t len,
         const int stays = o->owner_session != 0 || o->seen
             || (sec_mode ? !obj_is_public(o)
                          : obj_pending(o)
-                           || section_has_pending(sec, sec_len, o->pending_tag));
+                           || section_has_pending(sec, sec_len, o->obj_tag));
         if (stays) { i++; continue; }
         obj_remove(t, i);
         removed = 1;
@@ -1643,8 +1651,8 @@ static fhsm_rv_t reconcile(fhsm_token_t *t, const uint8_t *buf, size_t len,
             in->handle       = m->handle;
             in->value        = m->value;
             in->value_secure = m->value_secure;
-            if (!tag_set(in->pending_tag))
-                memcpy(in->pending_tag, m->pending_tag, FHSM_PENDING_TAG_LEN);
+            if (!tag_set(in->obj_tag))
+                memcpy(in->obj_tag, m->obj_tag, FHSM_OBJ_TAG_LEN);
             *m = *in;
             rv = obj_value_secure(m);
             if (rv != FHSM_RV_OK) break;
@@ -3356,19 +3364,18 @@ fhsm_rv_t fhsm_token_object_add_ex(fhsm_token_t *t, uint32_t cko_class,
         token_unlock(t);
         return FHSM_RV_DEVICE_MEMORY;
     }
-    /* The pending tag, drawn before the slot is touched. This was
+    /* The object's tag, drawn before the slot is touched. This was
      *     do fhsm_rng_bytes(tag) while (!tag_set(tag));
      * with the return unchecked: once the module is in its error state the
      * RNG writes nothing, the tag stays zero, and the loop never ended, with
      * the token's lock held. An all-zero draw is retried; a failed one ends
-     * the call. */
-    uint8_t ptag[FHSM_PENDING_TAG_LEN] = {0};
-    if (flags3 & FHSM_OBJF3_PENDING) {
-        do {
-            fhsm_rv_t tr = fhsm_rng_bytes(ptag, sizeof(ptag));
-            if (tr != FHSM_RV_OK) { token_unlock(t); return tr; }
-        } while (!tag_set(ptag));
-    }
+     * the call. One that another object has is drawn again: CKA_UNIQUE_ID is
+     * made from it. */
+    uint8_t ptag[FHSM_OBJ_TAG_LEN] = {0};
+    do {
+        fhsm_rv_t tr = fhsm_rng_bytes(ptag, sizeof(ptag));
+        if (tr != FHSM_RV_OK) { token_unlock(t); return tr; }
+    } while (!tag_set(ptag) || tag_taken(t, ptag));
     fhsm_object_t *o = &t->objects[t->object_count];
     memset(o, 0, sizeof(*o));
     o->handle    = (t->next_handle == 0) ? 1 : t->next_handle;
@@ -3385,8 +3392,7 @@ fhsm_rv_t fhsm_token_object_add_ex(fhsm_token_t *t, uint32_t cko_class,
     if (id && id_len)       { memcpy(o->id, id, id_len); o->id_len = (uint32_t)id_len; }
     o->flags = flags;
     o->flags3 = flags3;
-    if (flags3 & FHSM_OBJF3_PENDING)
-        memcpy(o->pending_tag, ptag, FHSM_PENDING_TAG_LEN);
+    memcpy(o->obj_tag, ptag, FHSM_OBJ_TAG_LEN);
     if (!(flags & FHSM_OBJF_SENSITIVE))  o->flags3 |= FHSM_OBJF3_WAS_NOT_SENSITIVE;
     if (flags & FHSM_OBJF_EXTRACTABLE)   o->flags3 |= FHSM_OBJF3_WAS_EXTRACTABLE;
     /* A session object made here is one from the start and is never written.
@@ -4236,6 +4242,32 @@ fhsm_rv_t fhsm_token_object_get_keygen_mech(fhsm_token_t *t, uint32_t handle,
             pthread_mutex_unlock(&t->mu);
             return FHSM_RV_OK;
         }
+    }
+    pthread_mutex_unlock(&t->mu);
+    return FHSM_RV_KEY_HANDLE_INVALID;
+}
+
+/* CKA_UNIQUE_ID (PKCS#11 v3.2 4.4.1): the token's serial number, and the
+ * object's tag. Not stored, since both parts are: nothing to keep in step. An
+ * object without a tag was written by an older build; its number in the file,
+ * which no other object there has and which stays its own, serves. Eight
+ * digits against twelve, so the two forms never meet. */
+fhsm_rv_t fhsm_token_object_get_unique_id(fhsm_token_t *t, uint32_t handle,
+                                          char out[FHSM_UNIQUE_ID_MAX]) {
+    if (!t || !out) return FHSM_RV_ARGUMENTS_BAD;
+    pthread_mutex_lock(&t->mu);
+    for (uint32_t i = 0; i < t->object_count; ++i) {
+        const fhsm_object_t *o = &t->objects[i];
+        if (o->handle != handle) continue;
+        const uint8_t *g = o->obj_tag;
+        if (tag_set(g))
+            snprintf(out, FHSM_UNIQUE_ID_MAX, "%.63s-%02x%02x%02x%02x%02x%02x",
+                     t->serial, g[0], g[1], g[2], g[3], g[4], g[5]);
+        else
+            snprintf(out, FHSM_UNIQUE_ID_MAX, "%.63s-%08x",
+                     t->serial, (unsigned)o->sid);
+        pthread_mutex_unlock(&t->mu);
+        return FHSM_RV_OK;
     }
     pthread_mutex_unlock(&t->mu);
     return FHSM_RV_KEY_HANDLE_INVALID;

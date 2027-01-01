@@ -150,6 +150,13 @@ int main(void)
            && ol == 0,
            "and a v4 data object an empty CKA_OBJECT_ID");
     }
+    /* CKA_UNIQUE_ID: the record has no tag, so it comes from its number. */
+    char u16[FHSM_UNIQUE_ID_MAX] = "", u32[FHSM_UNIQUE_ID_MAX] = "", up[FHSM_UNIQUE_ID_MAX] = "";
+    ok(fhsm_token_object_get_unique_id(t, h16, u16) == FHSM_RV_OK
+       && fhsm_token_object_get_unique_id(t, h32, u32) == FHSM_RV_OK
+       && fhsm_token_object_get_unique_id(t, hp, up) == FHSM_RV_OK
+       && *u16 && strcmp(u16, u32) && strcmp(u16, up) && strcmp(u32, up),
+       "the three objects have a CKA_UNIQUE_ID each, all different");
 
     /* Set both, which writes the file as v5, and load it again. */
     static const uint8_t oid[5] = { 0x06, 0x03, 0x2A, 0x03, 0x04 };
@@ -197,6 +204,11 @@ int main(void)
            && fhsm_token_object_get(t, h16, &v, &vl, &cl, &kt) == FHSM_RV_OK
            && vl == sizeof v16 && memcmp(v, v16, sizeof v16) == 0,
            "the values crossed the migration unchanged");
+        char a[FHSM_UNIQUE_ID_MAX] = "", b[FHSM_UNIQUE_ID_MAX] = "", c[FHSM_UNIQUE_ID_MAX] = "";
+        ok(fhsm_token_object_get_unique_id(t, h16, a) == FHSM_RV_OK && !strcmp(a, u16)
+           && fhsm_token_object_get_unique_id(t, h32, b) == FHSM_RV_OK && !strcmp(b, u32)
+           && fhsm_token_object_get_unique_id(t, hp, c) == FHSM_RV_OK && !strcmp(c, up),
+           "and each object kept its CKA_UNIQUE_ID");
         uint32_t m[8] = { 0 }; uint8_t n = 8;
         ok(fhsm_token_object_get_allowed_mechs(t, h16, m, &n) == FHSM_RV_OK
            && n == 2 && m[0] == 0x1082u && m[1] == 0x1087u,
