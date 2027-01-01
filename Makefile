@@ -1312,6 +1312,10 @@ tests/test_find_label_id: tests/test_find_label_id.c libfreehsm.so
 tests/test_unique_id: tests/test_unique_id.c libfreehsm.so
 	$(CC) $(CFLAGS) -o $@ $< -ldl $(LDFLAGS)
 
+# CKA_PUBLIC_KEY_INFO of public and private keys.
+tests/test_key_spki: tests/test_key_spki.c libfreehsm.so
+	$(CC) $(CFLAGS) -o $@ $< -ldl $(LDFLAGS)
+
 # CKM_KMAC128 and CKM_KMAC256 against NIST's samples.
 tests/test_kmac: tests/test_kmac.c libfreehsm.so
 	$(CC) $(CFLAGS) -o $@ $< -ldl
@@ -1792,6 +1796,7 @@ TEST_BINS = \
 	tests/test_find_label_id \
 	tests/test_kmac \
 	tests/test_unique_id \
+	tests/test_key_spki \
 	tests/test_heap_memlock \
 	tests/test_unload_thread \
 	tests/test_import_checks \
@@ -2095,6 +2100,8 @@ tests: $(TEST_BINS) tools/fhsm-token tools/fhsm-csr tools/fhsm-ca tools/fhsm-sig
 		$(TEST_LD) ./tests/test_kmac
 	FHSM_INTEGRITY_ALLOW_UNSIGNED=1 FHSM_TOKENS_DIR=$$(mktemp -d) OPENSSL_CONF=/dev/null \
 		$(TEST_LD) ./tests/test_unique_id
+	FHSM_INTEGRITY_ALLOW_UNSIGNED=1 FHSM_TOKENS_DIR=$$(mktemp -d) OPENSSL_CONF=/dev/null \
+		$(TEST_LD) ./tests/test_key_spki
 	FHSM_INTEGRITY_ALLOW_UNSIGNED=1 FHSM_TOKENS_DIR=$$(mktemp -d) OPENSSL_CONF=/dev/null \
 		$(TEST_LD) ./tests/test_heap_memlock
 	FHSM_INTEGRITY_ALLOW_UNSIGNED=1 FHSM_TOKENS_DIR=$$(mktemp -d) OPENSSL_CONF=/dev/null \

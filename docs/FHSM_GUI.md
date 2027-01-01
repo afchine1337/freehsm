@@ -292,7 +292,7 @@ and not imported.
 
 Export writes a certificate (its `CKA_VALUE`) or a public key (a
 SubjectPublicKeyInfo built from its attributes, or a private key's
-`CKA_PUBLIC_KEY_INFO` when the module keeps one), DER or PEM. A private or
+`CKA_PUBLIC_KEY_INFO` when the module gives one), DER or PEM. A private or
 a secret key is not exported: it leaves a module wrapped, with the
 Operations tab's *Wrap a key*.
 

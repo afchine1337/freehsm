@@ -4135,6 +4135,56 @@ static CK_RV fhsm_cert_spki_check(CK_ATTRIBUTE *tmpl, CK_ULONG n,
     return same ? FHSM_RV_OK : FHSM_RV_ATTRIBUTE_VALUE_INVALID;
 }
 
+/* A public or private key's CKA_PUBLIC_KEY_INFO: the DER SubjectPublicKeyInfo
+ * of the public key, from the stored value `v`. A public key is stored in
+ * that form; of a private key, OpenSSL has the public half from the private
+ * one, and nothing else leaves. The length, with *der the caller's to
+ * OPENSSL_free; 0 for a key this module has no such encoding of (HSS, the
+ * composite), or cannot read. */
+static size_t fhsm_key_spki(uint32_t cls, const uint8_t *v, size_t vl, unsigned char **der) {
+    const unsigned char *p = v;
+    EVP_PKEY *k = !v ? NULL
+                : cls == CKO_PUBLIC_KEY  ? fhsm_d2i_pubkey(NULL, &p, (long)vl)
+                : cls == CKO_PRIVATE_KEY ? fhsm_d2i_private(NULL, &p, (long)vl) : NULL;
+    *der = NULL;
+    const int l = k ? i2d_PUBKEY(k, der) : 0;
+    EVP_PKEY_free(k);
+    ERR_clear_error();
+    if (l > 0 && *der) return (size_t)l;
+    OPENSSL_free(*der);
+    *der = NULL;
+    return 0;
+}
+
+/* A CKA_PUBLIC_KEY_INFO given for the key of stored value `v`. PKCS#11 v3.2
+ * (4.10) has the token verify it against the private key:
+ * CKR_ATTRIBUTE_VALUE_INVALID when it is another key's, and
+ * CKR_ATTRIBUTE_TYPE_INVALID where the attribute is not supported. A public
+ * key is held to the same. It was accepted and dropped. The same key in
+ * another encoding, such as a compressed point, is the same key. */
+static CK_RV fhsm_key_spki_check(const CK_ATTRIBUTE *a, uint32_t cls,
+                                 const uint8_t *v, size_t vl) {
+    unsigned char *der = NULL;
+    const size_t l = fhsm_key_spki(cls, v, vl, &der);
+    if (!l) return 0x00000012UL;                     /* CKR_ATTRIBUTE_TYPE_INVALID */
+    int same = 0;
+    if (a->pValue && a->ulValueLen && a->ulValueLen <= FHSM_OBJ_VALUE_MAX) {
+        same = a->ulValueLen == l && memcmp(a->pValue, der, l) == 0;
+        if (!same) {
+            const unsigned char *p = a->pValue, *q = der;
+            EVP_PKEY *given = fhsm_d2i_pubkey(NULL, &p, (long)a->ulValueLen);
+            EVP_PKEY *own = fhsm_d2i_pubkey(NULL, &q, (long)l);
+            same = given && own && p == (const unsigned char *)a->pValue + a->ulValueLen
+                   && EVP_PKEY_eq(given, own) == 1;
+            EVP_PKEY_free(given);
+            EVP_PKEY_free(own);
+            ERR_clear_error();
+        }
+    }
+    OPENSSL_free(der);
+    return same ? FHSM_RV_OK : FHSM_RV_ATTRIBUTE_VALUE_INVALID;
+}
+
 /* Both hashes, from a template, onto the certificate `handle`. They were
  * accepted at creation and dropped: C_GetAttributeValue then answered
  * CKR_ATTRIBUTE_TYPE_INVALID for an attribute the caller had just set (found
@@ -4336,6 +4386,15 @@ static fhsm_rv_t fhsm_obj_add(fhsm_token_t *t, CK_SESSION_HANDLE hSession,
      * through, and the value the template's must match is the one stored. */
     { CK_RV kr = fhsm_tmpl_check_value(tmpl, n, cls, kt, value, value_len, &f3);
       if (kr != FHSM_RV_OK) return (fhsm_rv_t)kr; }
+    /* CKA_PUBLIC_KEY_INFO of a key, for the same reason. An empty one is the
+     * attribute's default, and says nothing. */
+    if (cls == CKO_PUBLIC_KEY || cls == CKO_PRIVATE_KEY) {
+        long pi = find_attr(tmpl, n, CKA_PUBLIC_KEY_INFO_ATTR);
+        if (pi >= 0 && tmpl[pi].ulValueLen != 0) {
+            CK_RV pr = fhsm_key_spki_check(&tmpl[pi], cls, value, value_len);
+            if (pr != FHSM_RV_OK) return (fhsm_rv_t)pr;
+        }
+    }
     /* CKA_SIGN_RECOVER on a private key, CKA_VERIFY_RECOVER on a public one:
      * FALSE unless asked. */
     if (cls == CKO_PRIVATE_KEY && tmpl_bbool(tmpl, n, CKA_SIGN_RECOVER_ATTR, 0))
@@ -13550,9 +13609,26 @@ CK_RV C_GetAttributeValue(CK_SESSION_HANDLE hSession, CK_OBJECT_HANDLE hObject,
             case CKA_ISSUER_ATTR:
             case CKA_SERIAL_NUMBER_ATTR:
             case CKA_PUBLIC_KEY_INFO_ATTR: {
+                /* A key's CKA_PUBLIC_KEY_INFO. Not secret, so given whatever
+                 * CKA_SENSITIVE and CKA_EXTRACTABLE say, as CKA_MODULUS is;
+                 * empty for a key with no such encoding here. */
+                if (pTemplate[i].type == CKA_PUBLIC_KEY_INFO_ATTR
+                    && (cko_class == CKO_PUBLIC_KEY || cko_class == CKO_PRIVATE_KEY)) {
+                    unsigned char *der = NULL;
+                    const size_t l = fhsm_key_spki(cko_class, value, value_len, &der);
+                    if (pTemplate[i].pValue && pTemplate[i].ulValueLen < l) {
+                        pTemplate[i].ulValueLen = (CK_ULONG)-1;
+                        fhsm_buf_too_small = 1;
+                    } else {
+                        if (pTemplate[i].pValue && l) memcpy(pTemplate[i].pValue, der, l);
+                        pTemplate[i].ulValueLen = (CK_ULONG)l;
+                    }
+                    OPENSSL_free(der);
+                    continue;
+                }
                 /* CKA_PUBLIC_KEY_INFO of a certificate this module cannot
-                 * read is empty, the attribute's default; of anything but a
-                 * certificate, absent. */
+                 * read is empty, the attribute's default; of anything else,
+                 * absent. */
                 const int spki = pTemplate[i].type == CKA_PUBLIC_KEY_INFO_ATTR
                                  && cko_class == CKO_CERTIFICATE;
                 if (pTemplate[i].pValue == NULL) {
@@ -13937,13 +14013,27 @@ CK_RV C_SetAttributeValue(CK_SESSION_HANDLE hSession,
                 break;
             case CKA_HASH_OF_SUBJECT_PUBLIC_KEY_ATTR:
             case CKA_HASH_OF_ISSUER_PUBLIC_KEY_ATTR:
-            case CKA_PUBLIC_KEY_INFO_ATTR:
                 /* Set at creation and not changed after: a certificate's
                  * attributes are fixed once it exists, as its CKA_VALUE is.
                  * Other classes do not have them. */
                 if (obj_class != CKO_CERTIFICATE)
                     return 0x00000012UL;             /* CKR_ATTRIBUTE_TYPE_INVALID */
                 return 0x00000010UL;                 /* CKR_ATTRIBUTE_READ_ONLY */
+            case CKA_PUBLIC_KEY_INFO_ATTR: {
+                /* May be set on a private key (4.10, footnote 8), to the one
+                 * value it has, so there is nothing to store. Fixed on a
+                 * public key and on a certificate. */
+                if (obj_class == CKO_PUBLIC_KEY || obj_class == CKO_CERTIFICATE)
+                    return 0x00000010UL;             /* CKR_ATTRIBUTE_READ_ONLY */
+                const uint8_t *kv = NULL; size_t kvl = 0;
+                if (obj_class != CKO_PRIVATE_KEY
+                    || fhsm_token_object_get(t, (uint32_t)hObject, &kv, &kvl, NULL, NULL)
+                           != FHSM_RV_OK)
+                    return 0x00000012UL;             /* CKR_ATTRIBUTE_TYPE_INVALID */
+                { CK_RV cr = fhsm_key_spki_check(a, obj_class, kv, kvl);
+                  if (cr != FHSM_RV_OK) return cr; }
+                break;
+            }
             case CKA_OBJECT_ID_ATTR:
                 /* The data object's other descriptive attribute, treated as
                  * CKA_APPLICATION is: it may change after creation, and keys
@@ -14374,11 +14464,19 @@ CK_RV C_CopyObject(CK_SESSION_HANDLE hSession, CK_OBJECT_HANDLE hObject,
                 return 0x00000010UL;                 /* CKR_ATTRIBUTE_READ_ONLY */
             case CKA_HASH_OF_SUBJECT_PUBLIC_KEY_ATTR:
             case CKA_HASH_OF_ISSUER_PUBLIC_KEY_ATTR:
-            case CKA_PUBLIC_KEY_INFO_ATTR:
                 /* Fixed, as in C_SetAttributeValue; carried from the source. */
                 if (src_class != CKO_CERTIFICATE)
                     return 0x00000012UL;             /* CKR_ATTRIBUTE_TYPE_INVALID */
                 return 0x00000010UL;                 /* CKR_ATTRIBUTE_READ_ONLY */
+            case CKA_PUBLIC_KEY_INFO_ATTR:
+                /* As in C_SetAttributeValue. */
+                if (src_class == CKO_PUBLIC_KEY || src_class == CKO_CERTIFICATE)
+                    return 0x00000010UL;             /* CKR_ATTRIBUTE_READ_ONLY */
+                if (src_class != CKO_PRIVATE_KEY)
+                    return 0x00000012UL;             /* CKR_ATTRIBUTE_TYPE_INVALID */
+                { CK_RV cr = fhsm_key_spki_check(a, src_class, src_value, src_value_len);
+                  if (cr != FHSM_RV_OK) return cr; }
+                break;
             case CKA_OBJECT_ID_ATTR:
                 /* May change in a copy, as in C_SetAttributeValue; a data
                  * object's only (#38). Applied after the copy exists. */

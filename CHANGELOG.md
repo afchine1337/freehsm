@@ -33,6 +33,17 @@ project adheres to [Semantic Versioning](https://semver.org/).
   creation template, a value that is not the certificate's own key is refused
   with `CKR_ATTRIBUTE_VALUE_INVALID`. It was accepted, dropped, and could not
   be read back. Found by pkcs11-check; `tests/test_unique_id.c`.
+* **`CKA_PUBLIC_KEY_INFO` of a public or a private key**, the DER
+  SubjectPublicKeyInfo (PKCS#11 v3.2 §4.9, §4.10). It is computed from the key,
+  so a private key gives its public half even when it is sensitive and its
+  public key object is gone. `C_CreateObject`, `C_UnwrapKey` and
+  `C_GenerateKeyPair` refuse a value that is another key's, with
+  `CKR_ATTRIBUTE_VALUE_INVALID`; so do `C_SetAttributeValue` and
+  `C_CopyObject` on a private key. On a public key these two answer
+  `CKR_ATTRIBUTE_READ_ONLY`. The attribute is empty on an HSS or a composite
+  key, and a template that gives one is refused with
+  `CKR_ATTRIBUTE_TYPE_INVALID`. It was accepted, dropped, and could not be
+  read back. `tests/test_key_spki.c`.
 
 ### Fixed
 * **`C_UnwrapKey` takes the curves `C_CreateObject` takes, and no others.** It
