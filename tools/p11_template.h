@@ -62,7 +62,7 @@ enum p11_attr_kind p11_attr_kind_of(unsigned long type);
 
 /* An attribute whose value is a key's secret, or part of it, when the object
  * is a private or secret key: CKA_VALUE, CKA_PRIVATE_EXPONENT, the primes,
- * exponents and coefficient. */
+ * exponents and coefficient, CKA_SEED. */
 int p11_attr_is_secret(unsigned long type);
 
 /* The value as a person reads it -- and as p11_tmpl_parse takes it back,

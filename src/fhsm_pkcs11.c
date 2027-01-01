@@ -5850,10 +5850,14 @@ static const char *fhsm_pqc_alg_from_priv_len(size_t len, CK_ULONG ckk) {
  * key's. FIPS 203 has 64 bytes of seed (d || z) and FIPS 204 has 32, and the
  * private key follows from them alone, so the seed is expanded and the two
  * keys compared. CKA_SEED was not read at all: one of any length, or another
- * key's, was accepted beside CKA_VALUE (#76). It is not stored, and an empty
- * one says nothing. The value's length is known to be right here. */
+ * key's, was accepted beside CKA_VALUE (#76). An empty one says nothing. The
+ * value's length is known to be right here.
+ *
+ * On a match *pk, the key made from the value, is replaced by the one made
+ * from the seed: the same key, which OpenSSL then writes with its seed, as it
+ * does a generated one, so that CKA_SEED reads back. */
 static CK_RV pqc_seed_check(const char *alg, CK_ULONG ckk, const CK_ATTRIBUTE *seed,
-                            const uint8_t *value, size_t value_len) {
+                            const uint8_t *value, size_t value_len, EVP_PKEY **pk) {
     if (seed->ulValueLen == 0) return FHSM_RV_OK;
     if (!seed->pValue || seed->ulValueLen != (ckk == CKK_ML_KEM ? 64u : 32u))
         return FHSM_RV_ATTRIBUTE_VALUE_INVALID;
@@ -5872,6 +5876,7 @@ static CK_RV pqc_seed_check(const char *alg, CK_ULONG ckk, const CK_ATTRIBUTE *s
              && EVP_PKEY_get_raw_private_key(k, sk, &n) == 1)
         rv = n == value_len && CRYPTO_memcmp(sk, value, n) == 0
              ? FHSM_RV_OK : CKR_TEMPLATE_INCONSISTENT;
+    if (rv == FHSM_RV_OK) { EVP_PKEY_free(*pk); *pk = k; k = NULL; }
     EVP_PKEY_free(k);
     EVP_PKEY_CTX_free(ctx);
     fhsm_secure_free(sk);
@@ -6213,7 +6218,7 @@ CK_RV C_CreateObject(CK_SESSION_HANDLE hSession,
                               : find_attr(pTemplate, ulCount, CKA_SEED);
                 if (ipk && si >= 0) {
                     const CK_RV sr = pqc_seed_check(alg, a.ckk, &pTemplate[si],
-                                                    a.value_data, a.value_len);
+                                                    a.value_data, a.value_len, &ipk);
                     if (sr != FHSM_RV_OK) { EVP_PKEY_free(ipk); return sr; }
                 }
                 from_raw = 1;
@@ -12077,6 +12082,10 @@ static CK_RV generate_keypair_impl(CK_SESSION_HANDLE hSession, CK_MECHANISM *pMe
                 if (ai == 0 ? req != want_cls[ti] : (kt_known && req != want_kt))
                     return CKR_TEMPLATE_INCONSISTENT;
             }
+            /* The mechanism contributes the seed (§6.67.4, §6.68.4). One in
+             * the template was ignored: the pair was another than the one
+             * asked for, and the call answered CKR_OK. */
+            if (find_attr(tp[ti], tn[ti], CKA_SEED) >= 0) return CKR_TEMPLATE_INCONSISTENT;
         }
     }
 
@@ -12913,15 +12922,19 @@ static int extract_cert_attr(fhsm_token_t *t, uint32_t handle,
  *   - EC: CKA_VALUE, the private scalar d, big-endian, padded to the order's
  *     length;
  *   - Edwards, Montgomery, ML-KEM, ML-DSA, SLH-DSA: CKA_VALUE, the raw private
- *     key (RFC 8032 / RFC 7748; FIPS 203, 204, 205).
+ *     key (RFC 8032 / RFC 7748; FIPS 203, 204, 205);
+ *   - ML-KEM and ML-DSA: CKA_SEED too, d || z (64 bytes) and xi (32 bytes),
+ *     when the key was stored with it: a generated key is, an imported one
+ *     when its template gave the seed.
  * Given only for a key that is neither sensitive nor unextractable, outside
  * strict mode; the caller checks that. Returns 0 with *out_len set, -1 when
- * the key type has no such attribute, -3 when the stored key will not give
+ * the key has no such attribute, -3 when the stored key will not give
  * it. `out` holds FHSM_PRIV_VALUE_MAX bytes and is cleansed on failure. */
 static int private_value_of(const uint8_t *der, size_t der_len, CK_ULONG ckk,
                             CK_ATTRIBUTE_TYPE type, uint8_t *out, size_t *out_len) {
     const char *bn_name = NULL;
     int raw = 0, ec_scalar = 0;
+    size_t seed = 0;
     if (ckk == 0x00000000UL /* CKK_RSA */) {
         switch (type) {
             case 0x123UL: bn_name = OSSL_PKEY_PARAM_RSA_D; break;
@@ -12932,6 +12945,9 @@ static int private_value_of(const uint8_t *der, size_t der_len, CK_ULONG ckk,
             case 0x128UL: bn_name = OSSL_PKEY_PARAM_RSA_COEFFICIENT1; break;
             default: return -1;
         }
+    } else if (type == CKA_SEED) {
+        seed = ckk == CKK_ML_KEM ? 64u : ckk == CKK_ML_DSA ? 32u : 0u;
+        if (!seed) return -1;
     } else if (type != CKA_VALUE) {
         return -1;
     } else if (ckk == 0x00000003UL /* CKK_EC */) {
@@ -12953,7 +12969,12 @@ static int private_value_of(const uint8_t *der, size_t der_len, CK_ULONG ckk,
     EVP_PKEY *pk = fhsm_d2i_private(NULL, &p, (long)der_len);
     if (!pk) return -3;
     int rc = -3;
-    if (raw) {
+    if (seed) {
+        size_t l = 0;
+        rc = EVP_PKEY_get_octet_string_param(pk, "seed", out, FHSM_PRIV_VALUE_MAX, &l) == 1
+             && l == seed ? 0 : -1;
+        if (rc == 0) *out_len = l;
+    } else if (raw) {
         size_t l = FHSM_PRIV_VALUE_MAX;
         if (EVP_PKEY_get_raw_private_key(pk, out, &l) == 1) { *out_len = l; rc = 0; }
     } else {
@@ -13373,7 +13394,8 @@ CK_RV C_GetAttributeValue(CK_SESSION_HANDLE hSession, CK_OBJECT_HANDLE hObject,
             case 0x125UL:   /* CKA_PRIME_2 */
             case 0x126UL:   /* CKA_EXPONENT_1 */
             case 0x127UL:   /* CKA_EXPONENT_2 */
-            case 0x128UL: { /* CKA_COEFFICIENT */
+            case 0x128UL:   /* CKA_COEFFICIENT */
+            case CKA_SEED: {
                 /* The private components of an RSA key. They had no case and
                  * fell to the default, so the private exponent was
                  * CKR_ATTRIBUTE_TYPE_INVALID where a sensitive EC key's
@@ -13381,8 +13403,15 @@ CK_RV C_GetAttributeValue(CK_SESSION_HANDLE hSession, CK_OBJECT_HANDLE hObject,
                  * CKA_VALUE is: when the key is sensitive or unextractable,
                  * and always in strict mode. Since 2.8.0 a key that is
                  * neither gives them (fhsm_check_private_key_sensitive_kt).
-                 * Any other object has no such attribute. */
-                if (!(cko_class == CKO_PRIVATE_KEY && ckk_type == CKK_RSA)) {
+                 * Any other object has no such attribute.
+                 *
+                 * CKA_SEED, which an ML-KEM or ML-DSA private key follows
+                 * from, had no case either. A key that is withheld answers
+                 * the same whether or not it was stored with a seed. */
+                const int has = pTemplate[i].type == CKA_SEED
+                              ? ckk_type == CKK_ML_KEM || ckk_type == CKK_ML_DSA
+                              : ckk_type == CKK_RSA;
+                if (cko_class != CKO_PRIVATE_KEY || !has) {
                     pTemplate[i].ulValueLen = (CK_ULONG)-1; fhsm_type_invalid = 1; continue;
                 }
                 uint8_t of = 0;
@@ -13806,6 +13835,8 @@ static int fhsm_key_material_attr(uint32_t cls, uint32_t kt, CK_ATTRIBUTE_TYPE t
         if (type == 0x180UL /* CKA_EC_PARAMS */) return 1;
         return cls == CKO_PUBLIC_KEY && type == 0x181UL;      /* CKA_EC_POINT */
     }
+    if (kt == CKK_ML_KEM || kt == CKK_ML_DSA)
+        return cls == CKO_PRIVATE_KEY && type == CKA_SEED;
     if (kt == 0x46UL /* CKK_HSS */)                             /* HSS_LEVELS, _LMS_TYPE, _LMOTS_TYPE */
         return type >= 0x617UL && type <= 0x619UL;
     return 0;
@@ -14462,6 +14493,11 @@ CK_RV C_CopyObject(CK_SESSION_HANDLE hSession, CK_OBJECT_HANDLE hObject,
                  * CKR_ATTRIBUTE_READ_ONLY, the answer C_SetAttributeValue
                  * already gives for it (#33 C3). It shared the arm above. */
                 return 0x00000010UL;                 /* CKR_ATTRIBUTE_READ_ONLY */
+            case CKA_SEED:
+                /* As CKA_VALUE, on the keys that have one. */
+                return fhsm_key_material_attr(src_class, src_key_type, CKA_SEED)
+                     ? 0x00000010UL                  /* CKR_ATTRIBUTE_READ_ONLY */
+                     : 0x00000012UL;                 /* CKR_ATTRIBUTE_TYPE_INVALID */
             case CKA_HASH_OF_SUBJECT_PUBLIC_KEY_ATTR:
             case CKA_HASH_OF_ISSUER_PUBLIC_KEY_ATTR:
                 /* Fixed, as in C_SetAttributeValue; carried from the source. */

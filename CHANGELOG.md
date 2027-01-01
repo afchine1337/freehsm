@@ -44,6 +44,15 @@ project adheres to [Semantic Versioning](https://semver.org/).
   key, and a template that gives one is refused with
   `CKR_ATTRIBUTE_TYPE_INVALID`. It was accepted, dropped, and could not be
   read back. `tests/test_key_spki.c`.
+* **`CKA_SEED` of an ML-KEM or ML-DSA private key** (PKCS#11 v3.2 §6.67.3,
+  §6.68.3), protected as `CKA_VALUE` is. From a key that is sensitive or not
+  extractable, and from any key in strict mode, it is
+  `CKR_ATTRIBUTE_SENSITIVE`; it was `CKR_ATTRIBUTE_TYPE_INVALID`. Any other
+  key gives it: 64 bytes for ML-KEM, 32 for ML-DSA. A generated key has its
+  seed, also one made by an older version. An imported key has the seed its
+  template gave, which was checked and then dropped; without one, it has none.
+  `fhsm-gui` reads the seed only with *Read secret values* ticked. Found by
+  pkcs11-check; `tests/test_pqc_seed.c`.
 
 ### Fixed
 * **`C_UnwrapKey` takes the curves `C_CreateObject` takes, and no others.** It
@@ -93,6 +102,9 @@ project adheres to [Semantic Versioning](https://semver.org/).
   `CKR_ARGUMENTS_BAD`. For a MAC of the right length it read address 0.
 
 ### Changed
+* **`C_GenerateKeyPair` refuses a template with `CKA_SEED`**, with
+  `CKR_TEMPLATE_INCONSISTENT`. It was ignored, and the pair was not the one
+  that the seed gives. `tests/test_pqc_seed.c`.
 * **A `CKA_LABEL` above 63 bytes, or with a NUL inside, is refused** with
   `CKR_ATTRIBUTE_VALUE_INVALID` by every call that makes or changes an object.
   It was cut, and the call answered `CKR_OK`. NULs at the end are still

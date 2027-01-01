@@ -13,6 +13,7 @@
  *   (4) what p11_attr_text shows reads back, through p11_tmpl_parse, as the
  *       same bytes -- so the window's values can be copied into a template
  *   (5) a long value is cut, and says how long it was
+ *   (6) a key's secret attributes, and no others, are known as such
  * ========================================================================= */
 #include "p11_template.h"
 
@@ -163,6 +164,13 @@ int main(int argc, char **argv) {
     p11_attr_text(0x011, big, sizeof big, small, sizeof small);
     ok(strlen(small) < sizeof small && strstr(small, "(300 bytes)"),
        "a long value is cut, and says how long it was");
+
+    /* (6) CKA_VALUE, CKA_PRIVATE_EXPONENT .. CKA_COEFFICIENT, CKA_SEED */
+    int secrets = 0;
+    for (unsigned long ty = 0; ty < 0x700; ty++) secrets += p11_attr_is_secret(ty) != 0;
+    ok(secrets == 8 && p11_attr_is_secret(0x011) && p11_attr_is_secret(0x123)
+       && p11_attr_is_secret(0x128) && p11_attr_is_secret(0x637),
+       "the secret attributes are known, CKA_SEED among them");
 
     printf("\n%s: %d failure(s)\n", fails ? "FAIL" : "PASS", fails);
     return fails ? 1 : 0;

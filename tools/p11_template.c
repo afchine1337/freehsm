@@ -58,7 +58,7 @@ enum p11_attr_kind p11_attr_kind_of(unsigned long t) {
 }
 
 int p11_attr_is_secret(unsigned long t) {
-    return t == 0x011 || (t >= 0x123 && t <= 0x128);
+    return t == 0x011 || (t >= 0x123 && t <= 0x128) || t == 0x637;
 }
 
 /* --- small text helpers -------------------------------------------------- */
