@@ -3,7 +3,8 @@
 #
 # Structured fuzzing on the PKCS#11 v3.2 parser surfaces (#191).
 #
-#   on push to main : 5 min per harness, fail the workflow if any crash
+#   on push to main, and on a pull request, when a file below changes :
+#                     5 min per harness, fail the workflow if any crash
 #                     is reproduced.
 #   on schedule     : 1 h per harness nightly, upload corpus + crashes
 #                     as workflow artifacts even on success.
@@ -14,6 +15,17 @@ name: fuzz
 on:
   push:
     branches: [main]
+    paths:
+      - 'fuzz/**'
+      - 'src/fhsm_ecdsa_raw.c'
+      - 'src/fhsm_pq_params.c'
+      - 'src/fhsm_create_attrs.c'
+      - 'include/fhsm_ecdsa_raw.h'
+      - 'include/fhsm_pq_params.h'
+      - 'include/fhsm_attr_utils.h'
+      - 'include/fhsm_create_attrs.h'
+      - '.github/workflows/fuzz.yml'
+  pull_request:
     paths:
       - 'fuzz/**'
       - 'src/fhsm_ecdsa_raw.c'
@@ -65,7 +77,7 @@ jobs:
       - name: Pick fuzz duration
         id: dur
         run: |
-          # Push runs : 5 min per harness ; nightly : 1 h ; dispatch : input.
+          # Push and pull request runs : 5 min per harness ; nightly : 1 h ; dispatch : input.
           case "${{ github.event_name }}" in
             schedule)         echo "seconds=3600" >> "$GITHUB_OUTPUT" ;;
             workflow_dispatch) echo "seconds=${{ inputs.duration }}" >> "$GITHUB_OUTPUT" ;;
