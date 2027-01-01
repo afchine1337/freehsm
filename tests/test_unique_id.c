@@ -134,20 +134,24 @@ static CK_RV make_cert(CK_BYTE *der, CK_ULONG len, CK_BYTE *spki, CK_ULONG sl,
 static int cert_of(unsigned char **der, int *dl, unsigned char **spki, int *sl) {
     EVP_PKEY *k = EVP_EC_gen("P-256");
     X509 *x = X509_new();
+    /* A name of its own: OpenSSL 4 gives out the certificate's as const. */
+    X509_NAME *nm = X509_NAME_new();
     int good = 0;
     *der = *spki = NULL;
-    if (k && x && ASN1_INTEGER_set(X509_get_serialNumber(x), 7)
+    if (k && x && nm && ASN1_INTEGER_set(X509_get_serialNumber(x), 7)
         && X509_gmtime_adj(X509_getm_notBefore(x), 0)
         && X509_gmtime_adj(X509_getm_notAfter(x), 86400)
         && X509_set_pubkey(x, k)
-        && X509_NAME_add_entry_by_txt(X509_get_subject_name(x), "CN", MBSTRING_ASC,
+        && X509_NAME_add_entry_by_txt(nm, "CN", MBSTRING_ASC,
                                       (const unsigned char *)"unique", -1, -1, 0)
-        && X509_set_issuer_name(x, X509_get_subject_name(x))
+        && X509_set_subject_name(x, nm)
+        && X509_set_issuer_name(x, nm)
         && X509_sign(x, k, EVP_sha256())) {
         *dl = i2d_X509(x, der);
         *sl = i2d_PUBKEY(k, spki);
         good = *dl > 0 && *sl > 0;
     }
+    X509_NAME_free(nm);
     X509_free(x);
     EVP_PKEY_free(k);
     return good;
