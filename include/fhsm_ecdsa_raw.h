@@ -83,10 +83,11 @@ size_t fhsm_ecdsa_der_to_raw(const uint8_t *der, size_t der_len,
                               size_t nlen,
                               uint8_t *out, size_t out_cap);
 
-/* Convert raw r||s (2 * nlen bytes) into a DER ECDSA_SIG.
+/* Convert raw r||s into a DER ECDSA_SIG.
  *
- *   raw, raw_len : input raw bytes ; raw_len must equal 2 * nlen.
- *   nlen         : curve order length in octets.
+ *   raw, raw_len : input raw bytes, r in the first half and s in the second ;
+ *                  raw_len must be even and not 0. The caller checks it
+ *                  against the curve : at most 2 * nlen for ECDSA.
  *   out_der      : on success, *out_der points to a newly-allocated DER
  *                  buffer of length = returned value. Caller MUST free
  *                  it with OPENSSL_free() (it was allocated by OpenSSL
@@ -95,7 +96,7 @@ size_t fhsm_ecdsa_der_to_raw(const uint8_t *der, size_t der_len,
  *
  * Returns the DER length on success, 0 on failure. */
 size_t fhsm_ecdsa_raw_to_der(const uint8_t *raw, size_t raw_len,
-                              size_t nlen, uint8_t **out_der);
+                              uint8_t **out_der);
 
 #ifdef __cplusplus
 }

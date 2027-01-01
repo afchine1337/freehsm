@@ -14,6 +14,11 @@
  *       still verifies;
  *   (Z) RSA-PSS and CKM_RSA_X_509: a signature that starts with a zero byte
  *       verifies whole, and not without that byte. OpenSSL takes both;
+ *   (E) ECDSA is the exception (v3.2 §6.3.1): r and s may be written shorter,
+ *       in two halves of the same length. A P-521 signature whose halves both
+ *       start with a zero byte verifies without them; an odd length is
+ *       CKR_SIGNATURE_LEN_RANGE, and an even one that cuts anything else
+ *       CKR_SIGNATURE_INVALID;
  *   (N) C_Verify with a NULL signature: CKR_ARGUMENTS_BAD with a length,
  *       CKR_SIGNATURE_LEN_RANGE without.
  * ======================================================================== */
@@ -263,6 +268,46 @@ int main(void) {
         }
         BN_free(n);
         EVP_PKEY_free(k);
+    }
+
+    printf("\n(E) an ECDSA signature written shorter\n");
+    {
+        /* The order of P-521 has 521 bits in 66 bytes: the first byte of r,
+         * and of s, is 0 one time in two. */
+        CK_BYTE p521[] = { 0x06,0x05,0x2b,0x81,0x04,0x00,0x23 };
+        CK_ATTRIBUTE t = { CKA_EC_PARAMS, p521, sizeof p521 };
+        CK_MECHANISM m = { 0x1046UL, NULL, 0 };              /* CKM_ECDSA_SHA512 */
+        CK_OBJECT_HANDLE v = 0, k = 0;
+        CK_BYTE sig[132], cut[130], zero[2] = { 0, 0 };
+        CK_ULONG sl = 0;
+        int got = 0;
+        const int good = pair(0x1040, &t, 1, &v, &k);
+        ok(good, "a P-521 key");
+        for (int i = 0; good && !got && i < 200; ++i) {
+            sl = sizeof sig;
+            if (C_SignInit(s, &m, k) != CKR_OK || C_Sign(s, msg, ML, sig, &sl) != CKR_OK || sl != 132) break;
+            got = sig[0] == 0 && sig[66] == 0;
+        }
+        ok(got, "a signature with a zero byte before r and before s");
+        if (got) {
+            static const char *WAY[] = { "C_Verify", "in parts", "C_VerifySignature" };
+            memcpy(cut, sig + 1, 65);
+            memcpy(cut + 65, sig + 67, 65);
+            for (int w = 0; w < 3; ++w) {
+                const CK_RV a = verify(w, &m, v, msg, ML, cut, 130);
+                cut[40] ^= 1;
+                const CK_RV b = verify(w, &m, v, msg, ML, cut, 130);
+                cut[40] ^= 1;
+                const CK_RV c = verify(w, &m, v, msg, ML, cut, 129);
+                const CK_RV d = verify(w, &m, v, msg, ML, sig, 130);
+                const CK_RV e = verify(w, &m, v, msg, ML, zero, 2);
+                const CK_RV f = verify(w, &m, v, msg, ML, sig, 132);
+                snprintf(what, sizeof what, "%s: without both (0x%lx 0x%lx 0x%lx 0x%lx 0x%lx 0x%lx)",
+                         WAY[w], a, b, c, d, e, f);
+                ok(a == CKR_OK && b == CKR_SIGNATURE_INVALID && c == CKR_SIGNATURE_LEN_RANGE
+                   && d == CKR_SIGNATURE_INVALID && e == CKR_SIGNATURE_INVALID && f == CKR_OK, what);
+            }
+        }
     }
 
     printf("\n(N) C_Verify with a NULL signature\n");

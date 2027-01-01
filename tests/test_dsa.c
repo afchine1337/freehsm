@@ -320,6 +320,10 @@ int main(void) {
     v2 = verify(CKM_DSA_SHA256, pub, msg, 100, sig, 63);
     snprintf(what, sizeof what, "(S) a changed byte and 63 bytes refused (0x%lx 0x%lx)", v1, v2);
     ok(v1 == CKR_SIGNATURE_INVALID && v2 == CKR_SIGNATURE_LEN_RANGE, what);
+    /* An even length is no better: only ECDSA has shorter signatures. */
+    v2 = verify(CKM_DSA_SHA256, pub, msg, 100, sig, 62);
+    snprintf(what, sizeof what, "(S) 62 bytes refused (0x%lx)", v2);
+    ok(v2 == CKR_SIGNATURE_LEN_RANGE, what);
 
     /* --- (F) refusals ---------------------------------------------------- */
     {

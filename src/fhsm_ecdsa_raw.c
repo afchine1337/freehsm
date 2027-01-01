@@ -51,10 +51,11 @@ size_t fhsm_ecdsa_der_to_raw(const uint8_t *der, size_t der_len,
 }
 
 size_t fhsm_ecdsa_raw_to_der(const uint8_t *raw, size_t raw_len,
-                              size_t nlen, uint8_t **out_der) {
-    if (raw_len != 2 * nlen) return 0;
-    BIGNUM *r = BN_bin2bn(raw,         (int)nlen, NULL);
-    BIGNUM *s = BN_bin2bn(raw + nlen,  (int)nlen, NULL);
+                              uint8_t **out_der) {
+    if (raw_len == 0 || raw_len % 2 != 0) return 0;
+    const size_t half = raw_len / 2;
+    BIGNUM *r = BN_bin2bn(raw,         (int)half, NULL);
+    BIGNUM *s = BN_bin2bn(raw + half,  (int)half, NULL);
     if (!r || !s) { BN_free(r); BN_free(s); return 0; }
     ECDSA_SIG *sig = ECDSA_SIG_new();
     if (!sig) { BN_free(r); BN_free(s); return 0; }
