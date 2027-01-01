@@ -31,6 +31,7 @@ typedef struct { CK_ULONG ulMinKeySize, ulMaxKeySize; CK_FLAGS flags; } CK_MECHA
 #define CKR_OK                       0x000UL
 #define CKR_MECHANISM_PARAM_INVALID  0x071UL
 #define CKR_SIGNATURE_INVALID        0x0C0UL
+#define CKR_SIGNATURE_LEN_RANGE      0x0C1UL
 #define CKF_RW                       6UL
 #define CKF_SIGN                     0x0800UL
 #define CKF_VERIFY                   0x2000UL
@@ -190,7 +191,7 @@ int main(void) {
            && verify(H[i].general, 10, cut, 10, 1) == CKR_OK, what);
         CK_BYTE bad[64]; memcpy(bad, cut, 10); bad[3] = (CK_BYTE)(bad[3] ^ 1u);
         snprintf(what, sizeof what, "(V) %s: 9 bytes, or one changed, do not", H[i].name);
-        ok(verify(H[i].general, 10, cut, 9, 0) == CKR_SIGNATURE_INVALID
+        ok(verify(H[i].general, 10, cut, 9, 0) == CKR_SIGNATURE_LEN_RANGE
            && verify(H[i].general, 10, bad, 10, 0) == CKR_SIGNATURE_INVALID
            && verify(H[i].general, 10, bad, 10, 1) == CKR_SIGNATURE_INVALID, what);
 

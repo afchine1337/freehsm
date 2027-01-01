@@ -34,6 +34,7 @@ typedef struct { CK_OBJECT_HANDLE hKey; CK_ULONG ulMacLength; void *pCustomizati
 #define CKR_NOT_PERMITTED        0x068UL   /* CKR_KEY_FUNCTION_NOT_PERMITTED */
 #define CKR_PARAM_INVALID        0x071UL   /* CKR_MECHANISM_PARAM_INVALID */
 #define CKR_SIGNATURE_INVALID    0x0C0UL
+#define CKR_SIGNATURE_LEN_RANGE  0x0C1UL
 #define CKR_BUFFER_TOO_SMALL     0x150UL
 #define CKF_RW          6UL
 #define CKF_SIGN        0x00000800UL
@@ -261,8 +262,8 @@ int main(void) {
                 && verify(m, kmac, APP, 20, data, 200, step, mac, 32, 32) == CKR_SIGNATURE_INVALID
                 && verify(m, kmac, "", 0, data, 200, step, mac, 32, 32) == CKR_SIGNATURE_INVALID
                 && verify(m, kmac, APP, 21, data, 199, step, mac, 32, 32) == CKR_SIGNATURE_INVALID
-                && verify(m, kmac, APP, 21, data, 200, step, mac, 32, 31) == CKR_SIGNATURE_INVALID
-                && verify(m, kmac, APP, 21, data, 200, step, mac, 32, 33) == CKR_SIGNATURE_INVALID
+                && verify(m, kmac, APP, 21, data, 200, step, mac, 32, 31) == CKR_SIGNATURE_LEN_RANGE
+                && verify(m, kmac, APP, 21, data, 200, step, mac, 32, 33) == CKR_SIGNATURE_LEN_RANGE
                 && verify(m, kmac, APP, 21, data, 200, step, mac, 31, 31) == CKR_SIGNATURE_INVALID
                 && verify(CKM_KMAC256, kmac, APP, 21, data, 200, step, mac, 32, 32)
                    == CKR_SIGNATURE_INVALID;

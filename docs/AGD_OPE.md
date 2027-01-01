@@ -343,7 +343,8 @@ regular file; each is HMAC-chained. The SO MUST :
    `state_transition` with `"to":"ERROR"` (its `reason` says what latched the
    module), every `key_value_read`, every `store_zero_key` (§4.5b), every
    `store_dek_repaired` (§4.5c), and runs of `verify` lines refused with
-   `CKR_SIGNATURE_INVALID` (`0xc0`): forged MACs or signatures being tried.
+   `CKR_SIGNATURE_INVALID` (`0xc0`) or `CKR_SIGNATURE_LEN_RANGE` (`0xc1`, a
+   wrong length): forged MACs or signatures being tried.
    `login_throttled` and `integrity_fail` are defined but no longer written: a
    PIN attempt waits out its delay instead of being refused (§4.2), and a
    start-up integrity failure happens before the log is open (limit 2 above).

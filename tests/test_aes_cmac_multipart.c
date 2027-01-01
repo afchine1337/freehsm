@@ -17,7 +17,8 @@
  *       operation active
  *   (3) multipart with no C_SignUpdate at all gives the empty message's tag
  *   (4) C_VerifyUpdate / C_VerifyFinal accepts the tag, and answers
- *       CKR_SIGNATURE_INVALID with one bit changed or one byte short
+ *       CKR_SIGNATURE_INVALID with one bit changed, CKR_SIGNATURE_LEN_RANGE
+ *       one byte short
  * ======================================================================== */
 #include <dlfcn.h>
 #include <stdio.h>
@@ -31,6 +32,7 @@ typedef struct { CK_ULONG mechanism; void *pParameter; CK_ULONG ulParameterLen; 
 
 #define CKR_OK                0UL
 #define CKR_SIGNATURE_INVALID 0xC0UL
+#define CKR_SIGNATURE_LEN_RANGE 0xC1UL
 #define CKF_RW                6UL
 #define CKA_CLASS             0x000UL
 #define CKA_TOKEN             0x001UL
@@ -196,7 +198,7 @@ int main(void)
         ok(rv == CKR_SIGNATURE_INVALID, what);
         rv = verify_mp(s, k, msg, ml, tag, 15);
         snprintf(what, sizeof what, "(4) %s, 15 bytes: rejected (rv 0x%lx)", EX[i].name, rv);
-        ok(rv == CKR_SIGNATURE_INVALID, what);
+        ok(rv == CKR_SIGNATURE_LEN_RANGE, what);
     }
 
     (void)C_Finalize(NULL);

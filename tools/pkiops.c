@@ -1419,7 +1419,7 @@ int pkiops_verify_end(pkiops_handle session, const uint8_t *sig, size_t sig_len,
         sig_len = 2 * h;
     }
     CK_RV rv = p11.VerifyFinal((CK_SESSION_HANDLE)session, (CK_BYTE*)(uintptr_t)sig, (CK_ULONG)sig_len);
-    if (rv == CKR_SIGNATURE_INVALID) { *valid = 0; return 0; }
+    if (rv == CKR_SIGNATURE_INVALID || rv == CKR_SIGNATURE_LEN_RANGE) { *valid = 0; return 0; }
     if (rv != CKR_OK) return p11_fail(e, 2, "C_VerifyFinal failed (0x%lx)\n", (unsigned long)rv);
     *valid = 1;
     return 0;

@@ -19487,6 +19487,15 @@ static fhsm_rv_t verify_asymmetric(CK_SESSION_HANDLE hSession, fhsm_token_t *t,
                                     unsigned char *pData, CK_ULONG ulDataLen,
                                     unsigned char *pSig, CK_ULONG ulSigLen);
 
+/* What a verification answers (PKCS#11 v3.2 C_Verify, C_VerifyFinal): a
+ * signature or MAC of another length than the operation's is
+ * CKR_SIGNATURE_LEN_RANGE, whatever its bytes; one of that length that does
+ * not match is CKR_SIGNATURE_INVALID. */
+static fhsm_rv_t verify_answer(CK_ULONG got, size_t want, int match) {
+    if (got != want) return FHSM_RV_SIGNATURE_LEN_RANGE;
+    return match ? FHSM_RV_OK : FHSM_RV_SIGNATURE_INVALID;
+}
+
 CK_RV C_Verify(CK_SESSION_HANDLE hSession, unsigned char *pData,
                CK_ULONG ulDataLen, unsigned char *pSig, CK_ULONG ulSigLen) {
     FHSM_API_SHARED(); FHSM_REQUIRE_INITIALIZED();
@@ -19518,6 +19527,8 @@ CK_RV C_Verify(CK_SESSION_HANDLE hSession, unsigned char *pData,
      * through C_VerifyMessage, which runs this). No signature here is longer
      * than SLH-DSA's 49856 bytes. */
     if (ulSigLen > 0x7FFFFFFFUL) { op->active = 0; return 0x000000C1UL; }   /* CKR_SIGNATURE_LEN_RANGE */
+    /* As for the data: the MACs below read the signature. */
+    if (pSig == NULL && ulSigLen != 0) { op->active = 0; return FHSM_RV_ARGUMENTS_BAD; }
     fhsm_token_t *t = fhsm_session_token(hSession);
     if (!t) return FHSM_RV_SESSION_HANDLE_INVALID;
     const uint8_t *kv = NULL; size_t kvl = 0; uint32_t cl = 0, kt = 0;
@@ -19552,7 +19563,7 @@ CK_RV C_Verify(CK_SESSION_HANDLE hSession, unsigned char *pData,
                           ? op->mac_out_len : mac_len;
         int vok = ulSigLen == want_len && fhsm_ct_memcmp(mac, pSig, want_len) == 0;
         OPENSSL_cleanse(mac, sizeof mac);
-        return audit_verify(hSession, vok ? FHSM_RV_OK : FHSM_RV_SIGNATURE_INVALID, 0);
+        return audit_verify(hSession, verify_answer(ulSigLen, want_len, vok), 0);
     }
 
     if (op->mechanism == 0x00001228UL /* CKM_POLY1305 */) {
@@ -19563,7 +19574,7 @@ CK_RV C_Verify(CK_SESSION_HANDLE hSession, unsigned char *pData,
         int vok = rv == FHSM_RV_OK && ulSigLen == 16 && fhsm_ct_memcmp(mac, pSig, 16) == 0;
         OPENSSL_cleanse(mac, sizeof mac);
         if (rv != FHSM_RV_OK) return rv;
-        return audit_verify(hSession, vok ? FHSM_RV_OK : FHSM_RV_SIGNATURE_INVALID, 0);
+        return audit_verify(hSession, verify_answer(ulSigLen, 16, vok), 0);
     }
 
     if (mech_is_kmac(op->mechanism)) {
@@ -19574,7 +19585,7 @@ CK_RV C_Verify(CK_SESSION_HANDLE hSession, unsigned char *pData,
                && fhsm_ct_memcmp(km, pSig, op->mac_out_len) == 0;
         OPENSSL_cleanse(km, sizeof km);
         if (rv != FHSM_RV_OK) return rv;
-        return audit_verify(hSession, vok ? FHSM_RV_OK : FHSM_RV_SIGNATURE_INVALID, 0);
+        return audit_verify(hSession, verify_answer(ulSigLen, op->mac_out_len, vok), 0);
     }
 
     if (mech_is_cbcmac(op->mechanism)) {
@@ -19585,7 +19596,7 @@ CK_RV C_Verify(CK_SESSION_HANDLE hSession, unsigned char *pData,
                && fhsm_ct_memcmp(mac, pSig, op->mac_out_len) == 0;
         OPENSSL_cleanse(mac, sizeof mac);
         if (rv != FHSM_RV_OK) return rv;
-        return audit_verify(hSession, vok ? FHSM_RV_OK : FHSM_RV_SIGNATURE_INVALID, 0);
+        return audit_verify(hSession, verify_answer(ulSigLen, op->mac_out_len, vok), 0);
     }
 
     if (mech_is_cmac(op->mechanism) || op->mechanism == CKM_AES_GMAC) {
@@ -19613,13 +19624,9 @@ CK_RV C_Verify(CK_SESSION_HANDLE hSession, unsigned char *pData,
         size_t mac_len = (op->mechanism == CKM_AES_GMAC && op->gcm_tag_len)
                          ? op->gcm_tag_len
                          : (op->mechanism == CKM_AES_GMAC) ? 16 : cmac_tag_len(op);
-        if (ulSigLen != mac_len) {
-            OPENSSL_cleanse(mac, sizeof mac);
-            return audit_verify(hSession, FHSM_RV_SIGNATURE_INVALID, 0);
-        }
-        const int cok = fhsm_ct_memcmp(mac, pSig, mac_len) == 0;
+        const int cok = ulSigLen == mac_len && fhsm_ct_memcmp(mac, pSig, mac_len) == 0;
         OPENSSL_cleanse(mac, sizeof mac);
-        return audit_verify(hSession, cok ? FHSM_RV_OK : FHSM_RV_SIGNATURE_INVALID, 0);
+        return audit_verify(hSession, verify_answer(ulSigLen, mac_len, cok), 0);
     }
 
     /* Asymmetric: one implementation, reached from here and from
@@ -19732,6 +19739,25 @@ static fhsm_rv_t verify_asymmetric(CK_SESSION_HANDLE hSession, fhsm_token_t *t,
     }
     if (!pkey) { op->active = 0; return FHSM_RV_FUNCTION_FAILED; }
 
+    /* Every scheme from here on has signatures of one length for a key. It
+     * is checked before OpenSSL sees the signature, which for CKM_RSA_X_509
+     * and RSA-PSS accepts one whose leading zero bytes were dropped
+     * (RFC 8017 §8.1.2 step 1 refuses it). */
+    {
+        const int is_rs = mech_is_rs(op->mechanism);
+        const int ks = is_rs ? 0 : EVP_PKEY_get_size(pkey);
+        const size_t want = is_rs ? 2 * rs_half_len(pkey, op->mechanism)
+                                  : ks > 0 ? (size_t)ks : 0;
+        if (want == 0) {
+            EVP_PKEY_free(pkey); op->active = 0;
+            return FHSM_RV_FUNCTION_FAILED;
+        }
+        if (ulSigLen != want) {
+            EVP_PKEY_free(pkey); op->active = 0;
+            return (fhsm_rv_t)audit_verify(hSession, FHSM_RV_SIGNATURE_LEN_RANGE, 0);
+        }
+    }
+
     /* HashML-DSA: Verify_internal over the same M' the sign path builds. */
     if (op->hm_row) {
         uint8_t mp[HMLDSA_MP_MAX];
@@ -19755,8 +19781,7 @@ static fhsm_rv_t verify_asymmetric(CK_SESSION_HANDLE hSession, fhsm_token_t *t,
         EVP_MD_CTX *mdctx = EVP_MD_CTX_new();
         int init = mdctx
                    && EVP_DigestVerifyInit_ex(mdctx, NULL, NULL, NULL, NULL, pkey, vp) == 1;
-        /* Any answer but 1 is a signature that does not verify -- a wrong
-         * length included, which OpenSSL reports as an error rather than 0. */
+        /* Any answer but 1 is a signature that does not verify. */
         int v = init ? EVP_DigestVerify(mdctx, pSig, ulSigLen, mp, mp_len) : -1;
         EVP_MD_CTX_free(mdctx); EVP_PKEY_free(pkey);
         op->active = 0;
@@ -19835,7 +19860,7 @@ static fhsm_rv_t verify_asymmetric(CK_SESSION_HANDLE hSession, fhsm_token_t *t,
     EVP_PKEY_CTX *pkctx_raw = NULL;
 
     /* Convert raw r||s ECDSA signature to DER (single conversion used for
-     * both raw and hashed paths). nlen check rejects malformed wire sig. */
+     * both raw and hashed paths). Its length was checked above. */
     const unsigned char *sig_to_verify = pSig;
     CK_ULONG sig_to_verify_len = ulSigLen;
     uint8_t *der_buf = NULL;
@@ -20856,7 +20881,7 @@ CK_RV C_VerifyFinal(CK_SESSION_HANDLE hSession, unsigned char *pSig,
         int bok = br == FHSM_RV_OK && ulSigLen == bl && fhsm_ct_memcmp(bm, pSig, bl) == 0;
         OPENSSL_cleanse(bm, sizeof bm);
         if (br != FHSM_RV_OK) return br;
-        return audit_verify(hSession, bok ? FHSM_RV_OK : FHSM_RV_SIGNATURE_INVALID, 1);
+        return audit_verify(hSession, verify_answer(ulSigLen, bl, bok), 1);
     }
     /* CBC-MAC: as in C_SignFinal. */
     if (mech_is_cbcmac(op->mechanism)) {
@@ -20872,7 +20897,7 @@ CK_RV C_VerifyFinal(CK_SESSION_HANDLE hSession, unsigned char *pSig,
                && fhsm_ct_memcmp(cm, pSig, op->mac_out_len) == 0;
         OPENSSL_cleanse(cm, sizeof cm);
         if (cr != FHSM_RV_OK) return cr;
-        return audit_verify(hSession, cok ? FHSM_RV_OK : FHSM_RV_SIGNATURE_INVALID, 1);
+        return audit_verify(hSession, verify_answer(ulSigLen, op->mac_out_len, cok), 1);
     }
     const size_t fmac = mac_stream_len(op);
     if (fmac == 0) {
@@ -20902,7 +20927,7 @@ CK_RV C_VerifyFinal(CK_SESSION_HANDLE hSession, unsigned char *pSig,
     int ok = (ulSigLen == fmac) && (mac_len >= fmac) &&
              (fhsm_ct_memcmp(mac, pSig, fmac) == 0);
     OPENSSL_cleanse(mac, sizeof mac);
-    return audit_verify(hSession, ok ? FHSM_RV_OK : FHSM_RV_SIGNATURE_INVALID, 1);
+    return audit_verify(hSession, verify_answer(ulSigLen, fmac, ok), 1);
 }
 
 /* ---------------------------------------------------------------------------

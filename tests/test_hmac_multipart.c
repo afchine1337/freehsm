@@ -207,7 +207,7 @@ int main(void)
             rv = C_VerifyFinal(s, mp, mplen - 1);
         }
         snprintf(what, sizeof what, "%s: truncated MAC refused", MECHS[i].name);
-        ok(rv == CKR_SIGNATURE_INVALID || rv == CKR_SIGNATURE_LEN_RANGE, what);
+        ok(rv == CKR_SIGNATURE_LEN_RANGE, what);
 
         /* (5) Final with no Update is the HMAC of the empty string -- the
          *     branch that carried its own literal SHA-256. */

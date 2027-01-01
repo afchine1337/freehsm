@@ -50,6 +50,7 @@ typedef struct {
 
 #define CKR_OK                 0UL
 #define CKR_SIGNATURE_INVALID  0xC0UL
+#define CKR_SIGNATURE_LEN_RANGE 0xC1UL
 #define CKF_RW                 6UL
 #define CKA_CLASS              0UL
 #define CKA_VALUE              0x11UL
@@ -201,7 +202,7 @@ int main(void)
            && C_Verify(s, aad, aad_len, got, 4) == CKR_OK,
            "C_Verify accepts the 4-byte tag it would itself make");
         ok(C_VerifyInit(s, &m, hk) == CKR_OK
-           && C_Verify(s, aad, aad_len, got, 16) == CKR_SIGNATURE_INVALID,
+           && C_Verify(s, aad, aad_len, got, 16) == CKR_SIGNATURE_LEN_RANGE,
            "and refuses the same bytes claimed to be 16 long");
     }
 

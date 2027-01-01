@@ -50,6 +50,7 @@ typedef struct { CK_ULONG mechanism; void *pParameter; CK_ULONG ulParameterLen; 
 
 #define CKR_OK      0UL
 #define CKR_SIGNATURE_INVALID 0x000000C0UL
+#define CKR_SIGNATURE_LEN_RANGE 0x000000C1UL
 #define CKF_RW      6UL
 #define CKU_SO      0UL
 #define CKU_USER    1UL
