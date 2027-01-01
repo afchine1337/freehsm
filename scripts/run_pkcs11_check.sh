@@ -12,9 +12,10 @@
 #  Wycheproof / ACVP vector corpora). Large xfail/fail counts are
 #  NORMAL : findings are evidence to investigate, not a verdict (see
 #  pkcs11-check docs/interpreting-results.md). This script therefore
-#  gates on "the harness ran to completion and produced a report", NOT
-#  on a zero-failure count. Regression gating against a baseline is a
-#  follow-up (pkcs11-check compare-results).
+#  gates on "the harness ran to completion and wrote its report", NOT
+#  on a zero-failure count: it exits 0 when that happened, and 1 or 2 when
+#  it did not. Regression gating against a baseline is a follow-up
+#  (pkcs11-check compare-results).
 #
 #  Prereqs : pkcs11-tool (opensc), pkcs11-check (pip install
 #  pkcs11-check, Python >= 3.12), a built module.
@@ -395,6 +396,12 @@ pkcs11-tool --module "$MODULE" --slot 0 --login --so-pin "$SO_PIN" \
     || { echo "FATAL: C_InitPIN failed" >&2; exit 2; }
 
 echo "== Running pkcs11-check =="
+# What identifies the report that is there now, if there is one. Compared with
+# itself after the run and never with the clock: the reports may be on a shared
+# folder, whose times are the host's.
+report_id() { stat -c '%i %s %y' "$REPORTS/report.jsonl" 2>/dev/null || echo none; }
+REPORT_BEFORE="$(report_id)"
+
 MATCH_ARGS=()
 [ -n "${FHSM_PKCS11CHECK_MATCH:-}" ] && MATCH_ARGS=(--match "$FHSM_PKCS11CHECK_MATCH")
 
@@ -405,26 +412,25 @@ pkcs11-check test \
     "${MATCH_ARGS[@]}" \
     --output json  --output-file "$REPORTS/results.json"  \
     2>&1 | tee "$REPORTS/run.log"
-RC_JSON=$?
+RC_HARNESS=${PIPESTATUS[0]}     # not tee's, which is what $? holds here
 
 # Second pass not needed for JUnit : derive it in-run next time the
 # tool supports multi-output ; for now re-emit is too costly, the JSON
 # + log are the canonical artifacts.
 
-# Select the report to summarise. Newer pkcs11-check versions write a
-# pytest --report-log at report.jsonl (the accurate per-test report) and
-# ALSO an aggregate results.json whose counts are not per-test ; older
-# versions write only results.json. Prefer report.jsonl when present, and
-# require it to be at least as new as results.json so we never read a
-# stale prior run.
-REPORT_FILE=""
-if [ -s "$REPORTS/report.jsonl" ]; then
-    REPORT_FILE="$REPORTS/report.jsonl"
-elif [ -s "$REPORTS/results.json" ]; then
-    REPORT_FILE="$REPORTS/results.json"
-fi
-if [ -z "$REPORT_FILE" ]; then
-    echo "FATAL: pkcs11-check did not produce a report (exit=$RC_JSON) --- harness crash?" >&2
+# Did this run write the report?
+#
+# A harness that refuses to start leaves the report of an earlier run in place.
+# This script then summarised that one and exited 0, as seen on 2026-12-31 with
+# runs stopped by the harness's artifact guard. The exit code alone does not
+# settle it, as the harness answers 1 for failed tests and also for a module
+# that crashes before the first test.
+REPORT_FILE="$REPORTS/report.jsonl"
+if [ ! -s "$REPORT_FILE" ] || [ "$(report_id)" = "$REPORT_BEFORE" ]; then
+    echo "result       NOT RUN (pkcs11-check exit $RC_HARNESS)" >> "$REPORTS/provenance.txt"
+    echo "FATAL: pkcs11-check wrote no report (exit $RC_HARNESS). See $REPORTS/run.log" >&2
+    [ ! -s "$REPORT_FILE" ] \
+        || echo "       $REPORT_FILE is from an EARLIER run." >&2
     exit 1
 fi
 
@@ -477,4 +483,12 @@ echo
 # to travel with them, not with the header nobody copies.
 echo "Harness: pkcs11-check $HARNESS_VERSION   module: $MODULE"
 echo "Report: $REPORT_FILE (findings are evidence, not a gate)"
-exit 0
+
+# 0: all passed. 1: some tests failed, which is a finding. Anything else is the
+# harness itself: stopped, killed, or unable to go on.
+case "$RC_HARNESS" in
+    0|1) exit 0 ;;
+esac
+echo "result       INCOMPLETE (pkcs11-check exit $RC_HARNESS)" >> "$REPORTS/provenance.txt"
+echo "FATAL: pkcs11-check did not finish (exit $RC_HARNESS): the counts above are partial." >&2
+exit 1
