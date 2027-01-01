@@ -45,6 +45,10 @@ project adheres to [Semantic Versioning](https://semver.org/).
   `freehsm.conf`, nor sets `cap_ipc_lock` on the library, which had no effect.
   An existing `freehsm.conf` is kept: remove the line there to allow the
   smaller heap (AGD_PRE §4.1).
+* **`scripts/run_pkcs11_check.sh` fails when the harness did not run.** If
+  pkcs11-check refused to start, the script summarised the report of an
+  earlier run and exited 0. It now checks the exit code of the harness and
+  that the report was written by this run.
 
 ### Changed
 * **A `CKA_LABEL` above 63 bytes, or with a NUL inside, is refused** with
