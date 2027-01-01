@@ -63,6 +63,10 @@ project adheres to [Semantic Versioning](https://semver.org/).
   `CKR_UNWRAPPING_KEY_TYPE_INCONSISTENT` (was `CKR_KEY_TYPE_INCONSISTENT`).
   The same calls are refused as before. Found by pkcs11-check;
   `tests/test_pqc_params.c`.
+* **`CKM_ML_KEM` with a parameter is refused** with
+  `CKR_MECHANISM_PARAM_INVALID` by `C_EncapsulateKey` and `C_DecapsulateKey`.
+  The mechanism has none, and one that was given was ignored. Found by
+  pkcs11-check; `tests/test_pqc_params.c`.
 
 ## [2.12.0] --- 2026-12-30
 
