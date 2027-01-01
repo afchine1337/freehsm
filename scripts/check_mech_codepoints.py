@@ -83,6 +83,16 @@ ALIASES = {
     "CKA_ALWAYS_AUTH":         "CKA_ALWAYS_AUTHENTICATE",
 }
 
+# Constants of the PKCS#11 v3.3 draft (oasis-tcs/pkcs11, approved by the
+# committee in October 2026), which the published header does not have. Each
+# must hold exactly this value, and one the header leaves free. Once the
+# header knows a name, the header decides and its line here is removed.
+DRAFT_3_3 = {
+    "CKM_KMAC128":             0x1E,
+    "CKM_KMAC256":             0x22,
+    "CKK_KMAC":                0x4E,
+}
+
 # CKF_ is not one namespace. Slot, token, session and mechanism flags are
 # disjoint spaces that overlap by design -- CKF_HW = 0x1 as a mechanism flag
 # and CKF_TOKEN_PRESENT = 0x1 as a slot flag are both correct. So a CKF_
@@ -141,7 +151,7 @@ def main() -> int:
         sys.exit("no constants found -- run from the repository")
 
     problems: list[str] = []
-    checked = vendor = 0
+    checked = vendor = draft = 0
     seen: set[tuple[str, int, str]] = set()
 
     for name, value, where in entries:
@@ -162,6 +172,10 @@ def main() -> int:
             continue
 
         want = header.get(base)
+        if (want is None and DRAFT_3_3.get(base) == value
+                and (family(base), value) not in by_value):
+            draft += 1
+            continue
         if want is None:
             other = by_value.get((family(base), value)) if hint else None
             detail = (f"; {value:#x} is {other}" if other
@@ -176,6 +190,7 @@ def main() -> int:
             checked += 1
 
     print(f"{checked} constants match, {vendor} vendor-defined, "
+          f"{draft} from the v3.3 draft, "
           f"{len(header)} names in the header")
     if problems:
         print()

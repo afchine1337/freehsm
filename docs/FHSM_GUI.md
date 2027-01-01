@@ -253,6 +253,7 @@ typed as a template is, one field per line:
 | ML-DSA, SLH-DSA | `CK_SIGN_ADDITIONAL_CONTEXT`, or none | `hedge`, `context` |
 | `CKM_HKDF_DERIVE`, `CKM_HKDF_DATA` | `CK_HKDF_PARAMS` | `prf`, `extract`, `expand`, `salt` or `salt_key`, `info` |
 | `*_GENERAL` | `CK_MAC_GENERAL_PARAMS` | `length` |
+| `CKM_KMAC128`, `CKM_KMAC256` | `CK_KMAC_PARAMS` | `length` (32 or 64), `customization`, `key` (the operation's) |
 
 For PSS and OAEP the hash is the mechanism's own (SHA-256 for the bare ones),
 the MGF is MGF1 with it, and PSS's salt is the hash's length; each can be

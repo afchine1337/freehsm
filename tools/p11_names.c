@@ -66,7 +66,9 @@ static const struct named CKM[] = {
     { 0x0000001BUL, "CKM_DSA_SHA3_512" },
     { 0x0000001CUL, "CKM_ML_DSA_KEY_PAIR_GEN" },
     { 0x0000001DUL, "CKM_ML_DSA" },
+    { 0x0000001EUL, "CKM_KMAC128" },
     { 0x0000001FUL, "CKM_HASH_ML_DSA" },
+    { 0x00000022UL, "CKM_KMAC256" },
     { 0x00000020UL, "CKM_DH_PKCS_KEY_PAIR_GEN" },
     { 0x00000021UL, "CKM_DH_PKCS_DERIVE" },
     { 0x00000023UL, "CKM_HASH_ML_DSA_SHA224" },
@@ -469,7 +471,7 @@ static const struct named CKK[] = {
     { 0x45UL, "CKK_SHA512_T_HMAC" },    { 0x46UL, "CKK_HSS" },
     { 0x47UL, "CKK_XMSS" },             { 0x48UL, "CKK_XMSSMT" },
     { 0x49UL, "CKK_ML_KEM" },           { 0x4AUL, "CKK_ML_DSA" },
-    { 0x4BUL, "CKK_SLH_DSA" },
+    { 0x4BUL, "CKK_SLH_DSA" },          { 0x4EUL, "CKK_KMAC" },
     { 0x80004202UL, "CKK_COMPOSITE_MLDSA65_ED25519" },
 };
 const char *p11_ckk_name(unsigned long k) { return find(CKK, N(CKK), k); }

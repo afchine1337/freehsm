@@ -31,6 +31,9 @@
  *                                                     extract, expand (true),
  *                                                     salt or salt_key, info
  *    CK_MAC_GENERAL    *_GENERAL                      length (required)
+ *    CK_KMAC_PARAMS    CKM_KMAC128, CKM_KMAC256       length (32 or 64),
+ *                                                     customization,
+ *                                                     key (the operation's)
  *
  *  Bytes are typed as an attribute's: hex, hex:..., "text", file:/path.
  *  Numbers and constants by name or number: hash = CKM_SHA384,
@@ -66,7 +69,8 @@ enum p11_mech_family {
     P11_FAM_EDDSA,
     P11_FAM_SIGN_CTX,
     P11_FAM_HKDF,
-    P11_FAM_MAC_GENERAL
+    P11_FAM_MAC_GENERAL,
+    P11_FAM_KMAC
 };
 
 #define P11_MECH_BUFS 4
@@ -78,6 +82,7 @@ struct p11_mech {
     enum p11_mech_family family;
     int                  raw;      /* the parameter is "raw = ...", as given */
     int                  data_len_typed; /* CCM: data_len was given */
+    int                  key_typed;      /* KMAC: key was given */
     /* What the parameter points into; owned, wiped when freed. */
     unsigned char       *buf[P11_MECH_BUFS];
     size_t               buf_len[P11_MECH_BUFS];
@@ -94,6 +99,10 @@ void p11_mech_free(struct p11_mech *m);
 /* CK_CCM_PARAMS needs the data's length; the operation sets it, unless the
  * person typed data_len. */
 void p11_mech_set_data_len(struct p11_mech *m, size_t len);
+
+/* CK_KMAC_PARAMS names the key too; the operation sets it, unless the person
+ * typed key. */
+void p11_mech_set_key(struct p11_mech *m, unsigned long key);
 
 /* What is sent, for the window: "CK_GCM_PARAMS { iv 12 bytes, aad 20 bytes,
  * tag 128 bits }". Lengths and constants, never a byte of the values. */

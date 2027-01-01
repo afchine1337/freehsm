@@ -92,8 +92,8 @@ The mechanism table is not hand-written: it is generated from a **single
 source of truth** (`scripts/gen_p11_thunks.py`), which lets an evaluator diff
 one file against §4 of the Security Policy. The generated reference,
 [`docs/MECHANISMS.md`](docs/MECHANISMS.md), lists every mechanism with its
-approval status, handler and reference, and its header gives the counts: 262
-mechanisms at the time of writing, 151 of them approved.
+approval status, handler and reference, and its header gives the counts: 264
+mechanisms at the time of writing, 153 of them approved.
 
 Two settings decide what a deployment offers:
 
@@ -106,12 +106,11 @@ Two settings decide what a deployment offers:
   (`docs/AGD_OPE.md` §7bis).
 
 The families covered include AES (GCM, CCM, CBC, CTR, XTS, key wrap, CMAC,
-GMAC), SHA-2, SHA-3 and SHAKE, HMAC, RSA (PSS, OAEP, PKCS #1 v1.5), ECDSA and
+GMAC), SHA-2, SHA-3 and SHAKE, HMAC, KMAC, RSA (PSS, OAEP, PKCS #1 v1.5), ECDSA and
 ECDH, EdDSA, X25519 and X448, ML-KEM, ML-DSA and HashML-DSA, SLH-DSA and
 HashSLH-DSA, HSS/LMS verification, a composite ML-DSA-65 + Ed25519 signature
 (`all-mechanisms`), DSA and DH, HKDF, PBKDF2, SP 800-108 KDFs and the TLS and
-IKE derivations. KMAC and the two early hybrid constructions were withdrawn
-in 2026; `docs/AGD_OPE.md` §3 says why.
+IKE derivations. The two early hybrid constructions were withdrawn in 2026; `docs/AGD_OPE.md` §3 says why.
 
 ## Tools
 
@@ -167,7 +166,7 @@ objects, not by copying the files.
 ## Synthesis
 
 - **Strict C11** hardened (`-Werror -Wpedantic -fstack-protector-strong ...`), single cryptographic boundary (`libfreehsm.so` + the OpenSSL FIPS provider).
-- **261 mechanisms** in the generated table, 150 of them approved, from a single auditable source of truth; the build profile decides which are compiled in.
+- **264 mechanisms** in the generated table, 153 of them approved, from a single auditable source of truth; the build profile decides which are compiled in.
 - **A result never leaves before its audit line is durable**, and a module in its error state refuses every operation and records why.
 - **Boot self-test FIPS 140-3 §7.10.2** : `.fhsm_digest` ELF section patched post-build, SHA-256 of the .so (digest area zeroized) verified before the FIPS provider loads.
 - **Reproducible build** : `Dockerfile.build` pinned by digest. `make dist-verify` builds twice and asserts identical SHA-256.

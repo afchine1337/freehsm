@@ -947,10 +947,22 @@ MECHANISMS: tuple[Mech, ...] = (
     Mech("CKM_SHAKE_256_KEY_DERIVATION",  0x0000039C, "KDF-hash", "derive",
          "dispatch_xor_base_and_data", fips="non-approved", refs=("FIPS 202",)),
 
-    # === KMAC: removed, 2026-09-14 ====================================
+    # === KMAC =========================================================
+    #
+    # The values and CK_KMAC_PARAMS are those of the PKCS#11 v3.3 draft
+    # (oasis-tcs/pkcs11, working/doc/spec/kmac.md), approved by the committee
+    # in October 2026 and not in a published header yet:
+    # scripts/check_mech_codepoints.py lists them apart until one has them.
+    # The draft defines no KMAC key generation.
+    Mech("CKM_KMAC128",            0x0000001E, "KMAC", "sign", "dispatch_aes_cmac",
+         fips="approved", key_type="CKK_KMAC", refs=("SP 800-185", "PKCS#11 v3.3 draft")),
+    Mech("CKM_KMAC256",            0x00000022, "KMAC", "sign", "dispatch_aes_cmac",
+         fips="approved", key_type="CKK_KMAC", refs=("SP 800-185", "PKCS#11 v3.3 draft")),
+    #
+    # History: removed on 2026-09-14, on other values.
     #
     # CKM_KMAC128 (0x4080) and CKM_KMAC256 (0x4081) were advertised here and
-    # are not PKCS#11 mechanisms. The OASIS v3.2 pkcs11t.h contains no KMAC
+    # were not PKCS#11 mechanisms. The OASIS v3.2 pkcs11t.h contains no KMAC
     # of any spelling; the standard mechanism range it defines ends at
     # CKM_PUB_KEY_FROM_PRIV_KEY = 0x403A, and 0x4080 is unassigned.
     #
@@ -973,7 +985,8 @@ MECHANISMS: tuple[Mech, ...] = (
     # a table that has no KMAC entry either, so they skip against every
     # module.
     #
-    # If PKCS#11 assigns KMAC a code point, it comes back with that value.
+    # That comment ended: "If PKCS#11 assigns KMAC a code point, it comes back
+    # with that value." It did, above.
 
     # === The two hybrids: de-advertised, 2026-09-24 ===================
     #

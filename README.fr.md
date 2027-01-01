@@ -97,8 +97,8 @@ d'une **source unique de vérité** (`scripts/gen_p11_thunks.py`), ce qui permet
 à un évaluateur de comparer un seul fichier à la §4 de la Security Policy. La
 référence générée, [`docs/MECHANISMS.md`](docs/MECHANISMS.md), liste chaque
 mécanisme avec son statut d'approbation, son handler et sa référence, et son
-en-tête donne les décomptes : 261 mécanismes au moment où ces lignes sont
-écrites, dont 150 approuvés.
+en-tête donne les décomptes : 264 mécanismes au moment où ces lignes sont
+écrites, dont 153 approuvés.
 
 Deux réglages décident de ce qu'offre un déploiement :
 
@@ -111,12 +111,12 @@ Deux réglages décident de ce qu'offre un déploiement :
   (`docs/AGD_OPE.md` §7bis).
 
 Les familles couvertes comprennent AES (GCM, CCM, CBC, CTR, XTS, key wrap,
-CMAC, GMAC), SHA-2, SHA-3 et SHAKE, HMAC, RSA (PSS, OAEP, PKCS #1 v1.5), ECDSA
+CMAC, GMAC), SHA-2, SHA-3 et SHAKE, HMAC, KMAC, RSA (PSS, OAEP, PKCS #1 v1.5), ECDSA
 et ECDH, EdDSA, X25519 et X448, ML-KEM, ML-DSA et HashML-DSA, SLH-DSA et
-HashSLH-DSA, une signature composite ML-DSA-65 + Ed25519
+HashSLH-DSA, la vérification HSS/LMS, une signature composite ML-DSA-65 + Ed25519
 (`all-mechanisms`), DSA et DH, HKDF, PBKDF2, les KDF SP 800-108 et les
-dérivations TLS et IKE. KMAC et les deux premières constructions hybrides ont
-été retirés en 2026 ; `docs/AGD_OPE.md` §3 dit pourquoi.
+dérivations TLS et IKE. Les deux premières constructions hybrides ont été
+retirées en 2026 ; `docs/AGD_OPE.md` §3 dit pourquoi.
 
 ## Outils
 
@@ -173,7 +173,7 @@ fichiers.
 ## Synthèse
 
 - **C11 strict** durci (`-Werror -Wpedantic -fstack-protector-strong …`), frontière cryptographique unique (`libfreehsm.so` + le provider FIPS d'OpenSSL).
-- **261 mécanismes** dans la table générée, dont 150 approuvés, depuis une source unique de vérité auditable ; le profil de construction décide lesquels sont compilés.
+- **264 mécanismes** dans la table générée, dont 153 approuvés, depuis une source unique de vérité auditable ; le profil de construction décide lesquels sont compilés.
 - **Aucun résultat ne sort avant que sa ligne d'audit soit durable**, et un module dans son état d'erreur refuse toute opération et enregistre pourquoi.
 - **Boot self-test FIPS 140-3 §7.10.2** : section ELF `.fhsm_digest` patchée après le build, SHA-256 du `.so` (zone du digest mise à zéro) vérifié avant le chargement du provider FIPS.
 - **Build reproductible** : `Dockerfile.build` pinné par digest. `make dist-verify` construit deux fois et vérifie des SHA-256 identiques.

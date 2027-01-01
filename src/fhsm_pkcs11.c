@@ -2320,6 +2320,8 @@ static int fhsm_provider_mech_available(CK_ULONG m) {
             return fhsm_cipher_available("ChaCha20-Poly1305");
         case 0x00001227UL: case 0x00001228UL:   /* CKM_POLY1305_KEY_GEN, CKM_POLY1305 */
             return fhsm_mac_available("POLY1305");
+        case 0x0000001EUL: return fhsm_mac_available("KMAC-128");   /* CKM_KMAC128 */
+        case 0x00000022UL: return fhsm_mac_available("KMAC-256");   /* CKM_KMAC256 */
         default:
             return 1;
     }
@@ -2500,6 +2502,19 @@ static int secret_len_ok(CK_ULONG kt, const uint8_t *v, size_t n) {
     }
 }
 
+/* KMAC (SP 800-185 section 4), CKM_KMAC128 and CKM_KMAC256 of the PKCS#11
+ * v3.3 draft. The key and customization string limits are OpenSSL's. A MAC
+ * is at least 4 bytes, the 32 bits SP 800-185 section 8.4.2 requires, and at
+ * most 512; the draft asks for 16 to 256. */
+#define FHSM_KMAC_MIN_KEY     4u
+#define FHSM_KMAC_MAX_KEY     512u
+#define FHSM_KMAC_MAX_CUSTOM  512u
+#define FHSM_KMAC_MIN_OUT     4u
+#define FHSM_KMAC_MAX_OUT     512u
+static int mech_is_kmac(CK_ULONG m) {
+    return m == 0x0000001EUL /* CKM_KMAC128 */ || m == 0x00000022UL /* CKM_KMAC256 */;
+}
+
 static void fhsm_mech_keysizes_for(const char *fam,
                                     CK_ULONG *mn, CK_ULONG *mx) {
     *mn = 0; *mx = 0;
@@ -2539,7 +2554,9 @@ static void fhsm_mech_keysizes_for(const char *fam,
     if (!strcmp(fam, "EC"))      { *mn = ec_min_bits(); *mx = FHSM_EC_MAX_BITS; return; }
     if (!strcmp(fam, "EdDSA") || !strcmp(fam, "ECM"))
                                  { *mn = 256u; *mx = FHSM_EC_MAX_BITS; return; }
-    if (!strcmp(fam, "HMAC") || !strcmp(fam, "KMAC") || !strcmp(fam, "GENERIC")
+    /* In bytes, the lengths OpenSSL's KMAC takes. */
+    if (!strcmp(fam, "KMAC"))    { *mn = FHSM_KMAC_MIN_KEY; *mx = FHSM_KMAC_MAX_KEY; return; }
+    if (!strcmp(fam, "HMAC") || !strcmp(fam, "GENERIC")
         || !strcmp(fam, "SP800-108"))
                                  { *mn = 1;    *mx = 64;   return; }
 }
@@ -2565,7 +2582,8 @@ CK_RV C_GetMechanismList(CK_SLOT_ID slotID, CK_ULONG *pMechanismList,
 /* The signing mechanisms the message functions do not offer, because the
  * parameter their Init needs points at caller memory, which a message
  * process would read after §5.14 stops keeping it alive (msg_sig_param_ok):
- * CKM_AES_GMAC's IV, the context of CKM_HASH_ML_DSA and CKM_HASH_SLH_DSA.
+ * CKM_AES_GMAC's IV, the context of CKM_HASH_ML_DSA and CKM_HASH_SLH_DSA,
+ * the customization string of CKM_KMAC128 and CKM_KMAC256.
  * CKM_TLS_MAC and CKM_TLS12_MAC were refused at Init too, and are left out
  * with them rather than advertised and refused (pkcs11-check
  * TestRegistryMessageInit, an advertised operation rejected). */
@@ -2573,6 +2591,7 @@ static int msg_sig_unofferable(CK_ULONG m) {
     return m == 0x0000108EUL /* CKM_AES_GMAC */
         || m == 0x0000001FUL /* CKM_HASH_ML_DSA */
         || m == 0x00000034UL /* CKM_HASH_SLH_DSA */
+        || mech_is_kmac(m)
         || m == 0x000003E4UL /* CKM_TLS_MAC */
         || m == 0x000003D8UL /* CKM_TLS12_MAC */;
 }
@@ -3084,7 +3103,7 @@ typedef struct fhsm_op_s {
     size_t      gcm_tag_len;   /* in BYTES (ulTagBits / 8) */
     size_t      mac_out_len;   /* *_HMAC_GENERAL: the MAC length asked, in
                                 * bytes, from CK_MAC_GENERAL_PARAMS; 0 for
-                                * the full length */
+                                * the full length. KMAC: ulMacLength */
     /* Post-quantum context string captured at VerifyInit / SignInit.
      * Shared between CK_ML_DSA_PARAMS (PKCS#11 v3.2 §6.18 ; FIPS 204
      * §5.2.1) and CK_SLH_DSA_PARAMS (PKCS#11 v3.2 §6.19 ; FIPS 205
@@ -4022,6 +4041,7 @@ static int fhsm_kcv_of(uint32_t cls, uint32_t kt, const uint8_t *v, size_t vl,
             case 0x33: /* CKK_CHACHA20 */
             case 0x34: /* CKK_POLY1305 */
             case 0x42: /* CKK_HKDF */
+            case 0x4E: /* CKK_KMAC */
             case 0x28: /* CKK_SHA_1_HMAC */
             case 0x2B: case 0x2C: case 0x2D: case 0x2E:   /* SHA256/384/512/224 */
             case 0x43: case 0x44:                         /* SHA512_224/_256 */
@@ -15625,6 +15645,38 @@ static fhsm_rv_t op_init(fhsm_op_t *op, CK_SESSION_HANDLE hSession,
         op->tls_side = (uint8_t)tp.ulServerOrClient;
         op->mac_out_len = (size_t)tp.ulMacLength;
     }
+    /* CKM_KMAC128 and CKM_KMAC256 (PKCS#11 v3.3 draft): CK_KMAC_PARAMS. The
+     * MAC length is part of what is computed, so a shorter MAC is not the
+     * start of a longer one; 0 asks for the XOF, which C_Sign and C_Verify do
+     * not have. hKey must be the key of the call: C_DigestXofInit, the only
+     * function that needs it, is not offered. The customization string is
+     * copied to where GCM keeps its AAD. */
+    if (mech_is_kmac(pMechanism->mechanism)) {
+        typedef struct { CK_OBJECT_HANDLE hKey; CK_ULONG ulMacLength;
+                         void *pCustomizationString;
+                         CK_ULONG ulCustomizationStringLen; } kmac_params_t;
+        kmac_params_t kp;
+        if (!pMechanism->pParameter || pMechanism->ulParameterLen != sizeof kp)
+            return FHSM_RV_MECHANISM_PARAM_INVALID;
+        memcpy(&kp, pMechanism->pParameter, sizeof kp);
+        if (kp.hKey != hKey
+            || kp.ulMacLength < FHSM_KMAC_MIN_OUT || kp.ulMacLength > FHSM_KMAC_MAX_OUT
+            || kp.ulCustomizationStringLen > FHSM_KMAC_MAX_CUSTOM
+            || (kp.ulCustomizationStringLen && !kp.pCustomizationString))
+            return FHSM_RV_MECHANISM_PARAM_INVALID;
+        fhsm_token_t *kt = fhsm_session_token(hSession);
+        const uint8_t *kkv = NULL; size_t kkvl = 0; uint32_t kcl = 0, kkt = 0;
+        if (kt && fhsm_token_object_get(kt, (uint32_t)hKey, &kkv, &kkvl, &kcl, &kkt) == FHSM_RV_OK
+            && (kkvl < FHSM_KMAC_MIN_KEY || kkvl > FHSM_KMAC_MAX_KEY))
+            return FHSM_RV_KEY_SIZE_RANGE;
+        if (kp.ulCustomizationStringLen) {
+            op->gcm_aad = OPENSSL_malloc((size_t)kp.ulCustomizationStringLen);
+            if (!op->gcm_aad) return FHSM_RV_HOST_MEMORY;
+            memcpy(op->gcm_aad, kp.pCustomizationString, (size_t)kp.ulCustomizationStringLen);
+            op->gcm_aad_len = (size_t)kp.ulCustomizationStringLen;
+        }
+        op->mac_out_len = (size_t)kp.ulMacLength;
+    }
     /* The AES MACs with a length. CKM_AES_MAC_GENERAL and
      * CKM_AES_CMAC_GENERAL take CK_MAC_GENERAL_PARAMS, 1 to 16 bytes; for
      * CMAC where NIST's rules apply at least 8, the 64 bits SP 800-38B
@@ -16671,6 +16723,22 @@ static fhsm_rv_t poly1305_mac(const uint8_t *kv, size_t kvl,
     return ok ? FHSM_RV_OK : FHSM_RV_FUNCTION_FAILED;
 }
 
+/* KMAC in one call: op->mac_out_len bytes into out, through the stream the
+ * multi-part functions open. */
+static fhsm_rv_t mac_stream_open(fhsm_token_t *t, fhsm_op_t *op);
+static fhsm_rv_t kmac_oneshot(fhsm_token_t *t, fhsm_op_t *op, const uint8_t *data,
+                              size_t len, uint8_t out[FHSM_KMAC_MAX_OUT]) {
+    fhsm_rv_t rv = mac_stream_open(t, op);
+    if (rv != FHSM_RV_OK) return rv;
+    size_t ol = 0;
+    int ok = (len == 0 || EVP_MAC_update(op->mac_ctx, data, len) == 1)
+          && EVP_MAC_final(op->mac_ctx, out, &ol, FHSM_KMAC_MAX_OUT) == 1
+          && ol == op->mac_out_len;
+    EVP_MAC_CTX_free(op->mac_ctx);
+    op->mac_ctx = NULL;
+    return ok ? FHSM_RV_OK : FHSM_RV_FUNCTION_FAILED;
+}
+
 /* CTS and XTS: the whole message in one pass, output as long as the input,
  * at least one block. The key type each one takes, and the one call. */
 static int aes_whole_msg_mech(CK_ULONG m) {
@@ -16796,6 +16864,9 @@ static CK_RV fhsm_check_key_mech_type(fhsm_token_t *t, CK_OBJECT_HANDLE hKey,
         case 0x1226: want = 0x33; break;                    /* CHACHA20 -> CKK_CHACHA20 */
         case 0x4021: want = 0x33; break;                    /* CHACHA20_POLY1305 -> CKK_CHACHA20 */
         case 0x1228: want = 0x34; break;                    /* POLY1305 -> CKK_POLY1305 */
+        case 0x001E: case 0x0022:                           /* KMAC128, KMAC256 */
+            return (kt == 0x10 || kt == 0x4E) ? FHSM_RV_OK  /* generic secret, CKK_KMAC */
+                                              : FHSM_RV_KEY_TYPE_INCONSISTENT;
         case 0x0132: case 0x0133: case 0x0136:              /* DES3 ECB/CBC/CBC_PAD */
         case 0x0134: case 0x0135: case 0x0137: case 0x0138: /* DES3 MAC/_GENERAL, CMAC_GENERAL/CMAC */
         case 0x1102: case 0x1103:                           /* DES3 ECB/CBC_ENCRYPT_DATA */
@@ -18143,6 +18214,7 @@ CK_RV C_SignInit(CK_SESSION_HANDLE hSession, CK_MECHANISM *pMechanism,
         case 0x3AUL: case 0x3BUL: case 0x3CUL: case 0x3DUL: /* CKM_HASH_SLH_DSA_SHA3_* */
         case 0x3EUL: case 0x3FUL:                           /* CKM_HASH_SLH_DSA_SHAKE* */
         case 0x3E4UL: case 0x3D8UL:                         /* CKM_TLS_MAC, CKM_TLS12_MAC */
+        case 0x1EUL: case 0x22UL:                           /* CKM_KMAC128, CKM_KMAC256 */
             break;
         case CKM_SHA1_RSA_PKCS: /* non-FIPS : all-mechanisms only */
         case CKM_SHA1_RSA_PKCS_PSS: /* non-FIPS : all-mechanisms only */
@@ -19010,6 +19082,21 @@ CK_RV C_Sign(CK_SESSION_HANDLE hSession, unsigned char *pData, CK_ULONG ulDataLe
         return audit_settle(audit_rv, prv, pSignature, pulSignatureLen);
     }
 
+    if (mech_is_kmac(op->mechanism)) {
+        const size_t need = op->mac_out_len;
+        if (pSignature == NULL) { *pulSignatureLen = need; return FHSM_RV_OK; }
+        if (*pulSignatureLen < need) { *pulSignatureLen = need; return 0x00000150UL; }
+        uint8_t km[FHSM_KMAC_MAX_OUT];
+        fhsm_rv_t krv = kmac_oneshot(t, op, pData, (size_t)ulDataLen, km);
+        if (krv == FHSM_RV_OK) memcpy(pSignature, km, need);
+        OPENSSL_cleanse(km, sizeof km);
+        *pulSignatureLen = krv == FHSM_RV_OK ? need : 0;
+        op->active = 0;
+        fhsm_rv_t audit_rv = fhsm_audit_event(FHSM_EV_SIGN, -1, (int)hSession,
+                                          fhsm_session_role(hSession), krv, FHSM_AUDIT_END);
+        return audit_settle(audit_rv, krv, pSignature, pulSignatureLen);
+    }
+
     if (mech_is_cbcmac(op->mechanism)) {
         size_t mac_len = op->mac_out_len;
         if (pSignature == NULL) { *pulSignatureLen = mac_len; return FHSM_RV_OK; }
@@ -19187,6 +19274,7 @@ CK_RV C_VerifyInit(CK_SESSION_HANDLE hSession, CK_MECHANISM *pMechanism,
         case 0x3AUL: case 0x3BUL: case 0x3CUL: case 0x3DUL: /* CKM_HASH_SLH_DSA_SHA3_* */
         case 0x3EUL: case 0x3FUL:                           /* CKM_HASH_SLH_DSA_SHAKE* */
         case 0x3E4UL: case 0x3D8UL:                         /* CKM_TLS_MAC, CKM_TLS12_MAC */
+        case 0x1EUL: case 0x22UL:                           /* CKM_KMAC128, CKM_KMAC256 */
             break;
         case CKM_HSS_OP:        /* verification only; strict mode: the provider's LMS */
             if (!fhsm_provider_mech_available(CKM_HSS_OP)) return FHSM_RV_MECHANISM_INVALID;
@@ -19320,6 +19408,17 @@ CK_RV C_Verify(CK_SESSION_HANDLE hSession, unsigned char *pData,
         op->active = 0;
         int vok = rv == FHSM_RV_OK && ulSigLen == 16 && fhsm_ct_memcmp(mac, pSig, 16) == 0;
         OPENSSL_cleanse(mac, sizeof mac);
+        if (rv != FHSM_RV_OK) return rv;
+        return audit_verify(hSession, vok ? FHSM_RV_OK : FHSM_RV_SIGNATURE_INVALID, 0);
+    }
+
+    if (mech_is_kmac(op->mechanism)) {
+        uint8_t km[FHSM_KMAC_MAX_OUT];
+        rv = kmac_oneshot(t, op, pData, (size_t)ulDataLen, km);
+        op->active = 0;
+        int vok = rv == FHSM_RV_OK && ulSigLen == op->mac_out_len
+               && fhsm_ct_memcmp(km, pSig, op->mac_out_len) == 0;
+        OPENSSL_cleanse(km, sizeof km);
         if (rv != FHSM_RV_OK) return rv;
         return audit_verify(hSession, vok ? FHSM_RV_OK : FHSM_RV_SIGNATURE_INVALID, 0);
     }
@@ -20051,6 +20150,7 @@ static int mech_sign_is_buffered_multipart(uint32_t m) {
     if (m == CKM_AES_CMAC || m == CKM_AES_GMAC) return 0;  /* stream via EVP_MAC */
     if (mech_is_cmac(m)) return 0;                           /* likewise, AES and 3DES */
     if (m == 0x00001228UL) return 0;                         /* CKM_POLY1305, EVP_MAC */
+    if (mech_is_kmac(m)) return 0;                           /* likewise */
     if (mech_is_cbcmac(m)) return 0;                         /* cbcmac_update */
     if (fhsm_hmac_hash_of(m, &h, &n)) return 0;            /* streams via EVP_MAC */
     return 1;
@@ -20075,6 +20175,7 @@ static size_t mac_stream_len(const fhsm_op_t *op) {
         return (op->mac_out_len && op->mac_out_len <= n) ? op->mac_out_len : n;
     if (mech_is_cmac(op->mechanism)) return cmac_tag_len(op);
     if (op->mechanism == 0x00001228UL /* CKM_POLY1305 */) return 16;
+    if (mech_is_kmac(op->mechanism)) return op->mac_out_len;
     if (op->mechanism == CKM_AES_GMAC)
         return (op->gcm_tag_len && op->gcm_tag_len <= 16) ? op->gcm_tag_len : 16;
     return 0;
@@ -20119,6 +20220,14 @@ static fhsm_rv_t mac_stream_open(fhsm_token_t *t, fhsm_op_t *op) {
         if (kt != 0x34u) return FHSM_RV_KEY_TYPE_INCONSISTENT;
         if (kvl != 32) return FHSM_RV_KEY_SIZE_RANGE;
         mac_name = "POLY1305";
+    } else if (mech_is_kmac(op->mechanism)) {
+        if (kt != 0x10u && kt != 0x4Eu) return FHSM_RV_KEY_TYPE_INCONSISTENT;
+        if (kvl < FHSM_KMAC_MIN_KEY || kvl > FHSM_KMAC_MAX_KEY) return FHSM_RV_KEY_SIZE_RANGE;
+        /* The length goes into the MAC, so it is set before the data. */
+        params[np++] = OSSL_PARAM_construct_size_t("size", &op->mac_out_len);
+        if (op->gcm_aad_len)
+            params[np++] = OSSL_PARAM_construct_octet_string("custom", op->gcm_aad, op->gcm_aad_len);
+        mac_name = op->mechanism == 0x0000001EUL ? "KMAC-128" : "KMAC-256";
     } else {
         return FHSM_RV_MECHANISM_INVALID;
     }
@@ -20399,7 +20508,7 @@ CK_RV C_SignFinal(CK_SESSION_HANDLE hSession, unsigned char *pSig,
     }
     if (pSig == NULL) { *pulSigLen = fmac; return FHSM_RV_OK; }
     if (*pulSigLen < fmac) { *pulSigLen = fmac; return 0x00000150UL; }
-    uint8_t full[EVP_MAX_MD_SIZE];
+    uint8_t full[FHSM_KMAC_MAX_OUT];     /* KMAC's is the longest */
     size_t out_len = 0;
     fhsm_rv_t rv = FHSM_RV_OK;
     /* No Update issued: the MAC of the empty message, through the same
@@ -20617,7 +20726,7 @@ CK_RV C_VerifyFinal(CK_SESSION_HANDLE hSession, unsigned char *pSig,
         op->active = 0;
         return FHSM_RV_MECHANISM_INVALID;
     }
-    uint8_t mac[EVP_MAX_MD_SIZE];
+    uint8_t mac[FHSM_KMAC_MAX_OUT];      /* as in C_SignFinal */
     size_t mac_len = 0;
     fhsm_rv_t rv = FHSM_RV_OK;
     /* No Update issued: the MAC of the empty message, as in C_SignFinal. */

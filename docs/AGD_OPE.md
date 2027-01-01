@@ -77,7 +77,7 @@ Pick mechanisms from the **approved set** listed in `docs/MECHANISMS.md` and `do
 | Symmetric encryption at rest          | `CKM_AES_GCM` (96-bit IV, 128-bit tag) — **not** `CKM_AES_CBC_PAD`, see §3.1 |
 | Symmetric encryption in transit       | `CKM_AES_GCM` or `CKM_AES_CCM`         |
 | Symmetric authentication              | `CKM_SHA256_HMAC` or `CKM_AES_CMAC`    |
-| Streaming MAC (large messages)        | `CKM_SHA256_HMAC` or `CKM_AES_CMAC` in parts (`C_SignUpdate`). KMAC is not offered: PKCS#11 v3.2 defines no KMAC mechanism, and `CKM_KMAC128` / `CKM_KMAC256` were removed on 2026-09-14. |
+| Streaming MAC (large messages)        | `CKM_SHA256_HMAC`, `CKM_AES_CMAC` or `CKM_KMAC128` / `CKM_KMAC256` in parts (`C_SignUpdate`). The two KMAC mechanisms have the values of the PKCS#11 v3.3 draft; PKCS#11 v3.2 has none. Use a key of at least 128 bits with KMAC128 and 256 bits with KMAC256. |
 | Storage encryption by sector or block | `CKM_AES_XTS` with a `CKK_AES_XTS` key, the tweak naming the sector — confidentiality only, see §3.1 |
 | Asymmetric signature (classical)      | `CKM_SHA384_RSA_PKCS_PSS` or `CKM_ECDSA_SHA384` |
 | Asymmetric signature (PQ)             | `CKM_ML_DSA` (parameter set ML-DSA-65) |
