@@ -11087,7 +11087,8 @@ CK_RV C_DecapsulateKey(CK_SESSION_HANDLE hSession, CK_MECHANISM *pMechanism,
     { CK_RV pl = fhsm_check_private_login_cls(hSession, pTemplate, ulCount, CKO_SECRET_KEY, 1);
       if (pl != FHSM_RV_OK) return pl; }
     /* A hidden private key is a missing one (GHSA-h2r5-32gc-wfx4). */
-    { CK_RV vr = fhsm_key_handle_visible(t, hPrivateKey, FHSM_RV_KEY_HANDLE_INVALID);
+    { CK_RV vr = fhsm_key_handle_visible(t, hPrivateKey,
+                                         0x000000F0UL /* CKR_UNWRAPPING_KEY_HANDLE_INVALID */);
       if (vr != FHSM_RV_OK) return vr; }
 
     const uint8_t *kv = NULL; size_t kvl = 0;
@@ -11095,8 +11096,10 @@ CK_RV C_DecapsulateKey(CK_SESSION_HANDLE hSession, CK_MECHANISM *pMechanism,
     fhsm_rv_t rv = fhsm_token_object_get(t, (uint32_t)hPrivateKey,
                                           &kv, &kvl, &cl, &kt);
     if (rv != FHSM_RV_OK) return rv;
+    /* PKCS#11 v3.2 gives C_DecapsulateKey the codes of C_UnwrapKey for the key
+     * and the ciphertext, not those of C_EncapsulateKey (§5.18.9). */
     if (cl != CKO_PRIVATE_KEY || kt != CKK_ML_KEM)
-        return FHSM_RV_KEY_TYPE_INCONSISTENT;
+        return 0x000000F2UL;   /* CKR_UNWRAPPING_KEY_TYPE_INCONSISTENT */
     { CK_RV ac = fhsm_check_allowed_mech(t, hPrivateKey, pMechanism->mechanism); if (ac != FHSM_RV_OK) return ac; }
     /* CKA_DECAPSULATE=FALSE (§5.14.8 : CKR_KEY_FUNCTION_NOT_PERMITTED). */
     { uint8_t f2 = 0;
@@ -11166,7 +11169,7 @@ CK_RV C_DecapsulateKey(CK_SESSION_HANDLE hSession, CK_MECHANISM *pMechanism,
         }
     }
     /* A ciphertext of the wrong size is the caller's error, and says so:
-     * CKR_ENCRYPTED_DATA_LEN_RANGE, where it fell through to OpenSSL's
+     * CKR_WRAPPED_KEY_LEN_RANGE, where it fell through to OpenSSL's
      * refusal and came back CKR_FUNCTION_FAILED. FIPS 203 fixes the size per
      * parameter set (768, 1088, 1568 bytes); the length is public, so checking
      * it first leaks nothing implicit rejection protects. Found with OpenSC
@@ -11177,10 +11180,10 @@ CK_RV C_DecapsulateKey(CK_SESSION_HANDLE hSession, CK_MECHANISM *pMechanism,
                       : EVP_PKEY_is_a(pkey, "ML-KEM-768")  ? 1088
                       : EVP_PKEY_is_a(pkey, "ML-KEM-1024") ? 1568 : 0;
         if (want != 0 && ulCiphertextLen != want) {
-            MLKEM_DBG("ciphertext %lu bytes, %lu expected -- ENCRYPTED_DATA_LEN_RANGE",
+            MLKEM_DBG("ciphertext %lu bytes, %lu expected -- WRAPPED_KEY_LEN_RANGE",
                       (unsigned long)ulCiphertextLen, (unsigned long)want);
             EVP_PKEY_free(pkey);
-            return FHSM_RV_ENCRYPTED_DATA_LEN_RANGE;
+            return 0x00000112UL;   /* CKR_WRAPPED_KEY_LEN_RANGE */
         }
     }
     EVP_PKEY_CTX *ctx = EVP_PKEY_CTX_new(pkey, NULL);

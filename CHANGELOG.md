@@ -55,6 +55,14 @@ project adheres to [Semantic Versioning](https://semver.org/).
   `CKR_ATTRIBUTE_VALUE_INVALID` by every call that makes or changes an object.
   It was cut, and the call answered `CKR_OK`. NULs at the end are still
   dropped, so a label passed with its terminator works as before.
+* **`C_DecapsulateKey` refuses with the codes PKCS#11 v3.2 lists for it**
+  (§5.18.9), which are those of `C_UnwrapKey`: a ciphertext of the wrong size
+  is `CKR_WRAPPED_KEY_LEN_RANGE` (was `CKR_ENCRYPTED_DATA_LEN_RANGE`), an
+  unknown key `CKR_UNWRAPPING_KEY_HANDLE_INVALID` (was
+  `CKR_KEY_HANDLE_INVALID`), and a key that is not an ML-KEM private key
+  `CKR_UNWRAPPING_KEY_TYPE_INCONSISTENT` (was `CKR_KEY_TYPE_INCONSISTENT`).
+  The same calls are refused as before. Found by pkcs11-check;
+  `tests/test_pqc_params.c`.
 
 ## [2.12.0] --- 2026-12-30
 

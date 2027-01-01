@@ -17,8 +17,10 @@
  *       halves read back the CKA_PARAMETER_SET selector they were made with
  *   (2) an EC key has no CKA_PARAMETER_SET: CKR_OK, ulValueLen = -1
  *   (3) ML-KEM-512/768/1024: a ciphertext one byte short or one byte long is
- *       refused with CKR_ENCRYPTED_DATA_LEN_RANGE, and the right one still
+ *       refused with CKR_WRAPPED_KEY_LEN_RANGE, and the right one still
  *       decapsulates
+ *   (4) C_DecapsulateKey under a handle that does not exist, and under the
+ *       public half: the two CKR_UNWRAPPING_KEY_* codes of §5.18.9
  * ======================================================================== */
 #include <dlfcn.h>
 #include <stdio.h>
@@ -31,7 +33,9 @@ typedef struct { CK_ULONG type; void *pValue; CK_ULONG ulValueLen; } CK_ATTRIBUT
 typedef struct { CK_ULONG mechanism; void *pParameter; CK_ULONG ulParameterLen; } CK_MECHANISM;
 
 #define CKR_OK                        0UL
-#define CKR_ENCRYPTED_DATA_LEN_RANGE  0x41UL
+#define CKR_WRAPPED_KEY_LEN_RANGE     0x112UL
+#define CKR_UNWRAPPING_KEY_HANDLE_INVALID     0xF0UL
+#define CKR_UNWRAPPING_KEY_TYPE_INCONSISTENT  0xF2UL
 #define CKF_RW                        6UL
 #define CKA_TOKEN                     0x1UL
 #define CKA_SIGN                      0x108UL
@@ -191,13 +195,19 @@ int main(void)
         ct[ct_len] = 0;
         rv = C_DecapsulateKey(s, &m, kem_priv[i], NULL, 0, ct, ct_len - 1, &ss);
         snprintf(what, sizeof what, "(3) %s: one byte short refused (rv=0x%lx)", kem_names[i], rv);
-        ok(rv == CKR_ENCRYPTED_DATA_LEN_RANGE, what);
+        ok(rv == CKR_WRAPPED_KEY_LEN_RANGE, what);
         rv = C_DecapsulateKey(s, &m, kem_priv[i], NULL, 0, ct, ct_len + 1, &ss);
         snprintf(what, sizeof what, "(3) %s: one byte long refused (rv=0x%lx)", kem_names[i], rv);
-        ok(rv == CKR_ENCRYPTED_DATA_LEN_RANGE, what);
+        ok(rv == CKR_WRAPPED_KEY_LEN_RANGE, what);
         rv = C_DecapsulateKey(s, &m, kem_priv[i], NULL, 0, ct, ct_len, &ss);
         snprintf(what, sizeof what, "(3) %s: the right length decapsulates (rv=0x%lx)", kem_names[i], rv);
         ok(rv == CKR_OK, what);
+        rv = C_DecapsulateKey(s, &m, 0x7FFFFFF0UL, NULL, 0, ct, ct_len, &ss);
+        snprintf(what, sizeof what, "(4) %s: no such key (rv=0x%lx)", kem_names[i], rv);
+        ok(rv == CKR_UNWRAPPING_KEY_HANDLE_INVALID, what);
+        rv = C_DecapsulateKey(s, &m, kem_pub[i], NULL, 0, ct, ct_len, &ss);
+        snprintf(what, sizeof what, "(4) %s: the public half is refused (rv=0x%lx)", kem_names[i], rv);
+        ok(rv == CKR_UNWRAPPING_KEY_TYPE_INCONSISTENT, what);
     }
 
     printf("\n%s\n", fails ? "FAILED" : "all passed");
