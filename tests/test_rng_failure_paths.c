@@ -70,7 +70,7 @@ static int same_file(const char *path, const uint8_t *before, size_t blen) {
 }
 
 /* Child exit codes: 0 as expected, 1 not as expected, 2 setup failed. */
-enum { C_INIT, C_REINIT, C_INIT_USER_PIN, C_SET_PIN, C_STORE_WRITE,
+enum { C_INIT, C_REINIT, C_INIT_USER_PIN, C_SET_PIN, C_OBJECT_ADD, C_STORE_WRITE,
        C_PENDING, CTRL_INIT, CTRL_PENDING };
 
 static int child(int which, const char *dir) {
@@ -98,10 +98,16 @@ static int child(int which, const char *dir) {
     case C_REINIT:
     case C_INIT_USER_PIN:
     case C_SET_PIN:
+    case C_OBJECT_ADD:
     case C_STORE_WRITE:
         if (fhsm_token_init(path, SO_PIN, "t", &t) != FHSM_RV_OK) return 2;
         if (which == C_INIT_USER_PIN
             && fhsm_token_login(t, FHSM_ROLE_SO, SO_PIN, strlen(SO_PIN)) != FHSM_RV_OK)
+            return 2;
+        /* A change to an object that exists draws only the blob's nonce. */
+        if (which == C_STORE_WRITE
+            && fhsm_token_object_add(t, CKO_DATA_, 0, "d", val, sizeof val,
+                                     NULL, 0, 0, &h) != FHSM_RV_OK)
             return 2;
         before = slurp(path, &blen);
         if (!before) return 2;
@@ -114,6 +120,8 @@ static int child(int which, const char *dir) {
                 rv = fhsm_token_init_user_pin(t, USER_PIN);
             else if (which == C_SET_PIN)
                 rv = fhsm_token_set_pin(t, FHSM_ROLE_SO, SO_PIN, "new-so-pin-99");
+            else if (which == C_STORE_WRITE)
+                rv = fhsm_token_object_set_flags2(t, h, FHSM_OBJF2_NOT_COPYABLE);
             else
                 rv = fhsm_token_object_add(t, CKO_DATA_, 0, "d", val, sizeof val,
                                            NULL, 0, 0, &h);
@@ -176,6 +184,7 @@ int main(void)
     run(C_REINIT,        dir, "C_InitToken, existing token: refused, file unchanged");
     run(C_INIT_USER_PIN, dir, "C_InitPIN: refused, file unchanged");
     run(C_SET_PIN,       dir, "C_SetPIN: refused, file unchanged");
+    run(C_OBJECT_ADD,    dir, "a new object (its tag): refused, file unchanged");
     run(C_STORE_WRITE,   dir, "store write (blob nonce): refused, file unchanged");
     run(C_PENDING,       dir, "object before login (pending tag): refused, no hang");
 

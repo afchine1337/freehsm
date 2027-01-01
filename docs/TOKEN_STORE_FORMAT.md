@@ -257,11 +257,11 @@ store (#45).
   only the section changes.
 * **The login.** The first login loads the blob and adds the pending objects
   of the view, with their handles; one the blob holds already -- another
-  process's login took it in -- is dropped. A pending record carries a
-  random 6-byte tag in the v5 record's pad after the two certificate hash
-  lengths, which names it across processes and renames; once in the blob it
-  has none, and an object of the same class, key type, value, label and
-  `CKA_ID` counts as the same. `FHSM_OBJF3_PENDING` and `CKA_TRUSTED` are cleared:
+  process's login took it in -- is dropped. It is known by its tag, the
+  random 6 bytes after the two certificate hash lengths of the v5 record,
+  which name an object across processes and renames. A build up to 2.12.0
+  clears the tag when it takes the object in; an object without one, of the
+  same class, key type, value, label and `CKA_ID`, then counts as the same. `FHSM_OBJF3_PENDING` and `CKA_TRUSTED` are cleared:
   the record came from a section anyone who can write the file can write,
   and only the SO sets `CKA_TRUSTED`. The write that follows encrypts them in
   the blob.
@@ -677,7 +677,7 @@ object_count x records:
     u8   object_id[64]       DER of the object identifier, over object_id_len
     u8   hash_subj_len       <= 64
     u8   hash_iss_len        <= 64
-    u8   pad[6]              zero
+    u8   tag[6]              random, the object's own; zero up to 2.12.0
     u8   hash_subj[64]       CKA_HASH_OF_SUBJECT_PUBLIC_KEY, over hash_subj_len
     u8   hash_iss[64]        CKA_HASH_OF_ISSUER_PUBLIC_KEY, over hash_iss_len
     u8   value[value_len]
@@ -738,6 +738,23 @@ Properties:
 
 `tests/test_store_v5.c` covers both attributes through PKCS#11, across a
 `C_Finalize`.
+
+### The tag, and `CKA_UNIQUE_ID`
+
+The 6 bytes after the two hash lengths were a pad. Builds 2.10.0 to 2.12.0
+wrote a tag there for a pending object, and zero for any other. Since then
+every object is given one when it is made, drawn from the module's RNG, and
+keeps it; a copy is given its own.
+
+`CKA_UNIQUE_ID` is not stored. It is `<serial>-<tag>`, the tag as 12 hex
+digits; for a record whose tag is zero, `<serial>-<number>`, the record's
+first field as 8 hex digits. That number is the object's own in the file and
+does not change. A session object has a tag too, in memory only.
+
+No version bump: a build that predates this reads the bytes only on a pending
+record, and ignores them elsewhere. It writes them back as zero, and the
+objects of a token it has written then have the second form of identifier.
+Nothing else is lost.
 
 ## Versioning policy
 

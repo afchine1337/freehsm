@@ -3980,6 +3980,8 @@ static CK_RV fhsm_object_id_check(const CK_ATTRIBUTE *a) {
 }
 
 #define CKA_HASH_OF_SUBJECT_PUBLIC_KEY_ATTR  0x0000008AUL
+#define CKA_PUBLIC_KEY_INFO_ATTR             0x00000129UL
+#define CKA_UNIQUE_ID_ATTR                   0x00000004UL
 #define CKA_HASH_OF_ISSUER_PUBLIC_KEY_ATTR   0x0000008BUL
 #define CKA_CHECK_VALUE_ATTR                 0x00000090UL
 
@@ -4112,7 +4114,28 @@ static CK_RV fhsm_cert_hash_check(const CK_ATTRIBUTE *a) {
     return FHSM_RV_OK;
 }
 
-/* Both of them, from a template, onto the certificate `handle`. They were
+/* A certificate's CKA_PUBLIC_KEY_INFO in a creation template: the DER
+ * SubjectPublicKeyInfo of its key. Not stored: C_GetAttributeValue takes it
+ * from the certificate, which PKCS#11 v3.2 (4.6.3) recommends. So a value
+ * that is not the certificate's own is refused, since it could not be read
+ * back. An empty one is the attribute's default, and says nothing. */
+static CK_RV fhsm_cert_spki_check(CK_ATTRIBUTE *tmpl, CK_ULONG n,
+                                  const uint8_t *cert, size_t cert_len) {
+    long pi = find_attr(tmpl, n, CKA_PUBLIC_KEY_INFO_ATTR);
+    if (pi < 0 || tmpl[pi].ulValueLen == 0) return FHSM_RV_OK;
+    if (!tmpl[pi].pValue) return FHSM_RV_ATTRIBUTE_VALUE_INVALID;
+    const uint8_t *p = cert;
+    X509 *x = d2i_X509(NULL, &p, (long)cert_len);
+    unsigned char *der = NULL;
+    int l = x ? i2d_X509_PUBKEY(X509_get_X509_PUBKEY(x), &der) : -1;
+    const int same = l > 0 && (CK_ULONG)l == tmpl[pi].ulValueLen
+                     && memcmp(der, tmpl[pi].pValue, (size_t)l) == 0;
+    OPENSSL_free(der);
+    X509_free(x);
+    return same ? FHSM_RV_OK : FHSM_RV_ATTRIBUTE_VALUE_INVALID;
+}
+
+/* Both hashes, from a template, onto the certificate `handle`. They were
  * accepted at creation and dropped: C_GetAttributeValue then answered
  * CKR_ATTRIBUTE_TYPE_INVALID for an attribute the caller had just set (found
  * by python-pkcs11's test_import_ca_certificate). */
@@ -5368,7 +5391,7 @@ static CK_RV fhsm_check_trusted_attr(CK_SESSION_HANDLE hSession,
         if (ty == CKA_LOCAL_ATTR || ty == CKA_NEVER_EXTRACTABLE_ATTR
             || ty == CKA_ALWAYS_SENSITIVE_ATTR
             || ty == 0x00000166UL /* CKA_KEY_GEN_MECHANISM */
-            || ty == 0x00000004UL /* CKA_UNIQUE_ID */)
+            || ty == CKA_UNIQUE_ID_ATTR)
             return 0x00000010UL;   /* CKR_ATTRIBUTE_READ_ONLY */
     }
     long i = find_attr(tmpl, n, CKA_TRUSTED_ATTR);
@@ -6215,6 +6238,8 @@ CK_RV C_CreateObject(CK_SESSION_HANDLE hSession,
      * trips DER through the token). The CKA_CERTIFICATE_TYPE value is
      * carried in the store's key_type field (CKC_X_509 = 0). */
     if (a.path == FHSM_CREATE_PATH_CERT_X509) {
+        { CK_RV pr = fhsm_cert_spki_check(pTemplate, ulCount, a.value_data, a.value_len);
+          if (pr != FHSM_RV_OK) return pr; }
         uint32_t handle = 0;
         fhsm_rv_t rv = fhsm_obj_add(
             t, hSession, pTemplate, ulCount, (uint32_t)CKO_CERTIFICATE, (uint32_t)a.cert_type,
@@ -12783,7 +12808,7 @@ static int extract_pubkey_attr(fhsm_token_t *t, uint32_t handle,
     return rc;
 }
 
-/* Extract a DER-encoded X.509 field (subject / issuer / serial number)
+/* Extract a DER-encoded X.509 field (subject / issuer / serial number / key)
  * from a stored CKO_CERTIFICATE object. Two-pass like
  * extract_pubkey_attr: out==NULL queries size (returns -2 with *out_len
  * set), otherwise fills. Returns 0 on success, -1 if not applicable,
@@ -12805,6 +12830,8 @@ static int extract_cert_attr(fhsm_token_t *t, uint32_t handle,
         der_len = i2d_X509_NAME(X509_get_issuer_name(x), &der);
     else if (type == CKA_SERIAL_NUMBER_ATTR)
         der_len = i2d_ASN1_INTEGER(X509_get_serialNumber(x), &der);
+    else if (type == CKA_PUBLIC_KEY_INFO_ATTR)
+        der_len = i2d_X509_PUBKEY(X509_get_X509_PUBKEY(x), &der);
     if (der_len > 0 && der) {
         if (*out_len < (size_t)der_len) { *out_len = (size_t)der_len; rc = -2; }
         else { memcpy(out, der, (size_t)der_len); *out_len = (size_t)der_len; rc = 0; }
@@ -12938,6 +12965,7 @@ CK_RV C_GetAttributeValue(CK_SESSION_HANDLE hSession, CK_OBJECT_HANDLE hObject,
          * case block. */
         CK_ULONG allowed_raw[FHSM_POLICY_MECH_MAX];
         uint8_t kcv_raw[3];
+        char uid_raw[FHSM_UNIQUE_ID_MAX];
         /* A domain parameter object's own attributes (fhsm_dp_attr). */
         uint8_t dp_raw[DP_FFC_MAX + 8];
         size_t dp_len = 0;
@@ -12948,6 +12976,14 @@ CK_RV C_GetAttributeValue(CK_SESSION_HANDLE hSession, CK_OBJECT_HANDLE hObject,
         if (dp_hit > 0) { src = dp_raw; src_len = dp_len; }
         else switch (pTemplate[i].type) {
             case CKA_CLASS:     src = &tmp_class; src_len = sizeof(CK_ULONG); break;
+            /* Every object has one (4.4.1). It answered
+             * CKR_ATTRIBUTE_TYPE_INVALID. */
+            case CKA_UNIQUE_ID_ATTR:
+                if (fhsm_token_object_get_unique_id(t, (uint32_t)hObject, uid_raw)
+                        != FHSM_RV_OK) {
+                    pTemplate[i].ulValueLen = (CK_ULONG)-1; fhsm_type_invalid = 1; continue;
+                }
+                src = uid_raw; src_len = strlen(uid_raw); break;
             case CKA_KEY_TYPE:
                 /* Certificates have no CKA_KEY_TYPE (PKCS#11 v3.2
                  * par. 4.6.3) ; the store's key_type field carries
@@ -13512,11 +13548,18 @@ CK_RV C_GetAttributeValue(CK_SESSION_HANDLE hSession, CK_OBJECT_HANDLE hObject,
             }
             case CKA_SUBJECT_ATTR:
             case CKA_ISSUER_ATTR:
-            case CKA_SERIAL_NUMBER_ATTR: {
+            case CKA_SERIAL_NUMBER_ATTR:
+            case CKA_PUBLIC_KEY_INFO_ATTR: {
+                /* CKA_PUBLIC_KEY_INFO of a certificate this module cannot
+                 * read is empty, the attribute's default; of anything but a
+                 * certificate, absent. */
+                const int spki = pTemplate[i].type == CKA_PUBLIC_KEY_INFO_ATTR
+                                 && cko_class == CKO_CERTIFICATE;
                 if (pTemplate[i].pValue == NULL) {
                     size_t need = 0;
                     int e1 = extract_cert_attr(t, (uint32_t)hObject,
                                                 pTemplate[i].type, NULL, &need);
+                    if (e1 == -1 && spki) { pTemplate[i].ulValueLen = 0; continue; }
                     if (e1 == -1) { pTemplate[i].ulValueLen = (CK_ULONG)-1; fhsm_type_invalid = 1; continue; }
                     pTemplate[i].ulValueLen = (CK_ULONG)need;
                 } else {
@@ -13529,6 +13572,7 @@ CK_RV C_GetAttributeValue(CK_SESSION_HANDLE hSession, CK_OBJECT_HANDLE hObject,
                      * retry, where this said CKR_ATTRIBUTE_TYPE_INVALID
                      * (#33 C4). */
                     if (e2 == 0) pTemplate[i].ulValueLen = (CK_ULONG)out_len;
+                    else if (e2 == -1 && spki) pTemplate[i].ulValueLen = 0;
                     else if (e2 == -2) { pTemplate[i].ulValueLen = (CK_ULONG)-1; fhsm_buf_too_small = 1; }
                     else { pTemplate[i].ulValueLen = (CK_ULONG)-1; fhsm_type_invalid = 1; }
                 }
@@ -13893,6 +13937,7 @@ CK_RV C_SetAttributeValue(CK_SESSION_HANDLE hSession,
                 break;
             case CKA_HASH_OF_SUBJECT_PUBLIC_KEY_ATTR:
             case CKA_HASH_OF_ISSUER_PUBLIC_KEY_ATTR:
+            case CKA_PUBLIC_KEY_INFO_ATTR:
                 /* Set at creation and not changed after: a certificate's
                  * attributes are fixed once it exists, as its CKA_VALUE is.
                  * Other classes do not have them. */
@@ -14329,6 +14374,7 @@ CK_RV C_CopyObject(CK_SESSION_HANDLE hSession, CK_OBJECT_HANDLE hObject,
                 return 0x00000010UL;                 /* CKR_ATTRIBUTE_READ_ONLY */
             case CKA_HASH_OF_SUBJECT_PUBLIC_KEY_ATTR:
             case CKA_HASH_OF_ISSUER_PUBLIC_KEY_ATTR:
+            case CKA_PUBLIC_KEY_INFO_ATTR:
                 /* Fixed, as in C_SetAttributeValue; carried from the source. */
                 if (src_class != CKO_CERTIFICATE)
                     return 0x00000012UL;             /* CKR_ATTRIBUTE_TYPE_INVALID */

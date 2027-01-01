@@ -19,6 +19,20 @@ project adheres to [Semantic Versioning](https://semver.org/).
   and are in both profiles. The module had KMAC until 2026-09-14, on values
   that PKCS#11 never assigned. Tested against NIST's six samples;
   `tests/test_kmac.c`.
+* **`CKA_UNIQUE_ID` can be read, and searched for, on every object**
+  (PKCS#11 v3.2 §4.4.1). It is the token's serial number and a random tag of
+  6 bytes that the object is given when it is made. It does not change while
+  the object exists; a copy has its own. Objects made by an older version have
+  one too, from their number in the token file. The file format is the same:
+  the tag goes in bytes that were zero. An older version that writes the token
+  clears them, and the identifiers of its objects then change, so upgrade
+  every process that uses a token together. The attribute answered
+  `CKR_ATTRIBUTE_TYPE_INVALID`. Found by pkcs11-check;
+  `tests/test_unique_id.c`.
+* **`CKA_PUBLIC_KEY_INFO` of a certificate**, taken from the certificate. In a
+  creation template, a value that is not the certificate's own key is refused
+  with `CKR_ATTRIBUTE_VALUE_INVALID`. It was accepted, dropped, and could not
+  be read back. Found by pkcs11-check; `tests/test_unique_id.c`.
 
 ### Fixed
 * **`C_UnwrapKey` takes the curves `C_CreateObject` takes, and no others.** It
@@ -49,6 +63,9 @@ project adheres to [Semantic Versioning](https://semver.org/).
   pkcs11-check refused to start, the script summarised the report of an
   earlier run and exited 0. It now checks the exit code of the harness and
   that the report was written by this run.
+* **Two identical public objects made without a login are both kept** by the
+  next login. It took the second for a copy of the first and dropped it;
+  `tests/test_unique_id.c`.
 
 ### Changed
 * **A `CKA_LABEL` above 63 bytes, or with a NUL inside, is refused** with

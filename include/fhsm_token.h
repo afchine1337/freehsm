@@ -298,6 +298,14 @@ fhsm_rv_t fhsm_token_object_set_keygen_mech(fhsm_token_t *t, uint32_t handle,
 fhsm_rv_t fhsm_token_object_get_keygen_mech(fhsm_token_t *t, uint32_t handle,
                                             uint32_t *out_mechanism, int *out_set);
 
+/* CKA_UNIQUE_ID of an object, NUL-terminated: the token's serial number and
+ * the random tag the object was given when it was made. It does not change
+ * while the object exists, across processes and logins included; a copy has
+ * its own. */
+#define FHSM_UNIQUE_ID_MAX 80u   /* 63 + '-' + 12 + NUL, rounded up */
+fhsm_rv_t fhsm_token_object_get_unique_id(fhsm_token_t *t, uint32_t handle,
+                                          char out[FHSM_UNIQUE_ID_MAX]);
+
 fhsm_rv_t fhsm_token_object_get_id(fhsm_token_t *t, uint32_t handle,
                                     const uint8_t **out, size_t *out_len);
 
