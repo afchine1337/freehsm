@@ -19739,10 +19739,12 @@ static fhsm_rv_t verify_asymmetric(CK_SESSION_HANDLE hSession, fhsm_token_t *t,
     }
     if (!pkey) { op->active = 0; return FHSM_RV_FUNCTION_FAILED; }
 
-    /* Every scheme from here on has signatures of one length for a key. It
-     * is checked before OpenSSL sees the signature, which for CKM_RSA_X_509
-     * and RSA-PSS accepts one whose leading zero bytes were dropped
-     * (RFC 8017 §8.1.2 step 1 refuses it). */
+    /* Every scheme from here on has signatures of one length for a key, but
+     * ECDSA: there r and s may both be written shorter, as two halves of the
+     * same length (PKCS#11 v3.2 §6.3.1), so any even length up to 2 nLen
+     * goes on. The length is checked before OpenSSL sees the signature,
+     * which for CKM_RSA_X_509 and RSA-PSS accepts one whose leading zero
+     * bytes were dropped (RFC 8017 §8.1.2 step 1 refuses it). */
     {
         const int is_rs = mech_is_rs(op->mechanism);
         const int ks = is_rs ? 0 : EVP_PKEY_get_size(pkey);
@@ -19752,7 +19754,10 @@ static fhsm_rv_t verify_asymmetric(CK_SESSION_HANDLE hSession, fhsm_token_t *t,
             EVP_PKEY_free(pkey); op->active = 0;
             return FHSM_RV_FUNCTION_FAILED;
         }
-        if (ulSigLen != want) {
+        const int len_ok = is_rs && !mech_is_dsa(op->mechanism)
+                         ? ulSigLen != 0 && ulSigLen % 2 == 0 && ulSigLen <= want
+                         : ulSigLen == want;
+        if (!len_ok) {
             EVP_PKEY_free(pkey); op->active = 0;
             return (fhsm_rv_t)audit_verify(hSession, FHSM_RV_SIGNATURE_LEN_RANGE, 0);
         }
@@ -19865,13 +19870,7 @@ static fhsm_rv_t verify_asymmetric(CK_SESSION_HANDLE hSession, fhsm_token_t *t,
     CK_ULONG sig_to_verify_len = ulSigLen;
     uint8_t *der_buf = NULL;
     if (mech_is_rs(op->mechanism)) {
-        size_t nlen = rs_half_len(pkey, op->mechanism);
-        if (nlen == 0 || ulSigLen != 2 * nlen) {
-            EVP_PKEY_free(pkey);
-            op->active = 0;
-            return FHSM_RV_SIGNATURE_INVALID;
-        }
-        size_t der_len = fhsm_ecdsa_raw_to_der(pSig, ulSigLen, nlen, &der_buf);
+        size_t der_len = fhsm_ecdsa_raw_to_der(pSig, ulSigLen, &der_buf);
         if (der_len == 0 || !der_buf) {
             EVP_PKEY_free(pkey);
             op->active = 0;

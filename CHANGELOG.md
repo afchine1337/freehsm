@@ -81,6 +81,12 @@ project adheres to [Semantic Versioning](https://semver.org/).
   dropped is refused.** It verified, where RFC 8017 §8.1.2 asks for the
   length of the modulus. It was the signer's own signature, written shorter;
   `tests/test_sig_len.c`.
+* **An ECDSA signature may be shorter than twice the length of the curve's
+  order**, as PKCS#11 v3.2 §6.3.1 allows: `r` and `s` in two halves of the
+  same length, without the zero bytes that both start with. Only the full
+  length verified. This is one signature in four on P-521, for a program that
+  drops these bytes. `C_Sign` still gives the full length. Found by
+  pkcs11-check; `tests/test_sig_len.c`.
 * **An ECDSA or DSA signature of the wrong length leaves a `verify` line** in
   the audit log, as every other refused signature does.
 * **`C_Verify` with a NULL signature and a length that is not 0** is
