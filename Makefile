@@ -1232,7 +1232,8 @@ tests/test_verify_signature: tests/test_verify_signature.c libfreehsm.so
 	$(CC) $(CFLAGS) -o $@ $< -ldl
 
 # Message-based encryption and decryption (v3.0): AES-GCM against C_Encrypt,
-# the IV generators, multipart messages, AES-CCM, ChaCha20-Poly1305.
+# the IV generators, multipart messages, AES-CCM, ChaCha20-Poly1305, and the
+# counter that stays with the key (a child process changes the store).
 tests/test_message_crypt: tests/test_message_crypt.c libfreehsm.so
 	$(CC) $(CFLAGS) -o $@ $< -ldl
 

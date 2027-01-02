@@ -64,6 +64,18 @@ project adheres to [Semantic Versioning](https://semver.org/).
   `tests/test_ccm_multipart.c`.
 
 ### Fixed
+* **The counter IVs of `C_EncryptMessage` no longer start again at each
+  `C_MessageEncryptInit`.** With `CKG_GENERATE_COUNTER` or
+  `CKG_GENERATE_COUNTER_XOR`, two operations with one key and the same fixed
+  bits used the same IVs, for AES-GCM and AES-CCM. Messages that share a key
+  and an IV are no longer secret, and with AES-GCM can be forged. The counter
+  now belongs to the key: it starts at zero, and every operation and session
+  of the process continues it. A program that expects zero again after an Init
+  must read the IV, which is written back. The counter still starts again in
+  another process, after `C_Finalize` and for a copy of the key: see
+  `docs/MECHANISMS.md`. `CKG_GENERATE`, `CKG_GENERATE_RANDOM` and the IVs that
+  the program gives are not concerned. Found by pkcs11-check;
+  `tests/test_message_crypt.c`.
 * **`C_UnwrapKey` takes the curves `C_CreateObject` takes, and no others.** It
   unwrapped an X25519 or X448 private key in a module that does not offer
   them, and `C_DeriveKey` then refused the key. It checked no EC curve either.

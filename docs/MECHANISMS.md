@@ -61,6 +61,20 @@ The parts must add up to `ulDataLen`, as PKCS#11 v3.2 §6.13.4 requires.
 `C_Encrypt` and `C_Decrypt` do not read `ulDataLen`: they take the length
 of their input.
 
+### The counter IVs of the message functions
+
+With `CKG_GENERATE_COUNTER` and `CKG_GENERATE_COUNTER_XOR`, AES-GCM and
+AES-CCM messages take their IVs from a counter that belongs to the key. It
+starts at zero, and a new `C_MessageEncryptInit` or a new session continues
+it, so a receiver that computes the IV must not start again at zero there.
+The IV used is always written back to `pIv` or `pNonce`.
+
+The counter is in memory only. It starts again at zero after `C_Finalize`,
+in another process, and for a copy of the key. An IV used twice with one key
+exposes the messages, and with AES-GCM lets an attacker forge others. For a
+key that outlives the process, or that several processes use, take
+`CKG_GENERATE`, or give different fixed bits to each process and each run.
+
 ### AES-GMAC requires an IV
 
 `CKM_AES_GMAC` without a parameter block is

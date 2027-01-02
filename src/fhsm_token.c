@@ -221,6 +221,9 @@ typedef struct fhsm_object_s {
      * (fhsm_token_object_get_unique_id). All zero for a token object written
      * by an older build, which has none and is not given one. */
     uint8_t  obj_tag[FHSM_OBJ_TAG_LEN];
+    /* In-memory only: the key's next IV counter value, see
+     * fhsm_token_object_next_iv_counter. */
+    uint64_t iv_counter;
     uint8_t  seen;          /* reconcile()'s own mark */
 } fhsm_object_t;
 
@@ -1647,8 +1650,10 @@ static fhsm_rv_t reconcile(fhsm_token_t *t, const uint8_t *buf, size_t len,
         if (in->sid >= t->next_sid) t->next_sid = in->sid + 1;
         fhsm_object_t *m = rec_match(t, in, val);
         if (m) {
-            /* The record's fields, but the handle, and the value in place. */
+            /* The record's fields, but the handle, and the value in place.
+             * The IV counter is not in the record, and must not go back. */
             in->handle       = m->handle;
+            in->iv_counter   = m->iv_counter;
             in->value        = m->value;
             in->value_secure = m->value_secure;
             if (!tag_set(in->obj_tag))
@@ -4271,6 +4276,27 @@ fhsm_rv_t fhsm_token_object_get_unique_id(fhsm_token_t *t, uint32_t handle,
     }
     pthread_mutex_unlock(&t->mu);
     return FHSM_RV_KEY_HANDLE_INVALID;
+}
+
+fhsm_rv_t fhsm_token_object_next_iv_counter(fhsm_token_t *t, uint32_t handle,
+                                            uint64_t max, uint64_t *out) {
+    if (!t || !out) return FHSM_RV_ARGUMENTS_BAD;
+    fhsm_rv_t rv = FHSM_RV_KEY_HANDLE_INVALID;
+    pthread_mutex_lock(&t->mu);
+    for (uint32_t i = 0; i < t->object_count; ++i) {
+        fhsm_object_t *o = &t->objects[i];
+        if (o->handle != handle) continue;
+        /* UINT64_MAX is never given: the value after it would be zero. */
+        if (o->iv_counter > max || o->iv_counter == UINT64_MAX) {
+            rv = FHSM_RV_MECHANISM_PARAM_INVALID;
+        } else {
+            *out = o->iv_counter++;
+            rv = FHSM_RV_OK;
+        }
+        break;
+    }
+    pthread_mutex_unlock(&t->mu);
+    return rv;
 }
 
 /* The third flags byte. Same shape as the second: the bits change no

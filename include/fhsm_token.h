@@ -306,6 +306,15 @@ fhsm_rv_t fhsm_token_object_get_keygen_mech(fhsm_token_t *t, uint32_t handle,
 fhsm_rv_t fhsm_token_object_get_unique_id(fhsm_token_t *t, uint32_t handle,
                                           char out[FHSM_UNIQUE_ID_MAX]);
 
+/* The next value of a key's IV counter, for CKG_GENERATE_COUNTER and
+ * CKG_GENERATE_COUNTER_XOR: 0, then 1, and never the same one twice while this
+ * process has the token open, whatever the session or the operation. It is in
+ * memory only: another process, or this one after C_Finalize, starts again at
+ * zero. FHSM_RV_MECHANISM_PARAM_INVALID, and no value used, when the next one
+ * is above `max`. */
+fhsm_rv_t fhsm_token_object_next_iv_counter(fhsm_token_t *t, uint32_t handle,
+                                            uint64_t max, uint64_t *out);
+
 fhsm_rv_t fhsm_token_object_get_id(fhsm_token_t *t, uint32_t handle,
                                     const uint8_t **out, size_t *out_len);
 
