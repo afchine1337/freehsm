@@ -11,7 +11,8 @@
  *       signature R = neutral, S = 0 verifies on any message;
  *   (S) CKA_SEED beside the CKA_VALUE of an ML-KEM or ML-DSA private key:
  *       the key's own seed is taken, one of another length or of another key
- *       is refused, and so is a seed alone.
+ *       is refused, and so is a seed alone. Reading it back is in
+ *       test_pqc_seed.c.
  *
  * The points of (E) were computed apart from the module, with the cofactor
  * multiplied out. The keys of (S) are expanded from their seeds by libcrypto

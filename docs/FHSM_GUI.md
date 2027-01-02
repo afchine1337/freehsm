@@ -207,8 +207,8 @@ Any attribute also takes `hex:...` and `file:/path` (the file's bytes, up to
 pasted into a template. A mistake is refused before anything is sent, with its
 line number.
 
-A key's secret values — `CKA_VALUE`, the private exponent, the primes and the
-CRT coefficients — are read only when *Read secret values* is ticked, and
+A key's secret values — `CKA_VALUE`, `CKA_SEED`, the private exponent, the
+primes and the CRT coefficients — are read only when *Read secret values* is ticked, and
 then only if the module gives them: a key marked sensitive answers
 `CKR_ATTRIBUTE_SENSITIVE`, shown as such.
 

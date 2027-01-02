@@ -1312,6 +1312,10 @@ tests/test_find_label_id: tests/test_find_label_id.c libfreehsm.so
 tests/test_unique_id: tests/test_unique_id.c libfreehsm.so
 	$(CC) $(CFLAGS) -o $@ $< -ldl $(LDFLAGS)
 
+# CKA_SEED of ML-KEM and ML-DSA private keys.
+tests/test_pqc_seed: tests/test_pqc_seed.c libfreehsm.so
+	$(CC) $(CFLAGS) -o $@ $< $(OPENSSL_LDFLAGS)
+
 # A signature or MAC of the wrong length is CKR_SIGNATURE_LEN_RANGE.
 tests/test_sig_len: tests/test_sig_len.c libfreehsm.so
 	$(CC) $(CFLAGS) -o $@ $< -ldl $(LDFLAGS)
@@ -1802,6 +1806,7 @@ TEST_BINS = \
 	tests/test_unique_id \
 	tests/test_key_spki \
 	tests/test_sig_len \
+	tests/test_pqc_seed \
 	tests/test_heap_memlock \
 	tests/test_unload_thread \
 	tests/test_import_checks \
@@ -2109,6 +2114,8 @@ tests: $(TEST_BINS) tools/fhsm-token tools/fhsm-csr tools/fhsm-ca tools/fhsm-sig
 		$(TEST_LD) ./tests/test_key_spki
 	FHSM_INTEGRITY_ALLOW_UNSIGNED=1 FHSM_TOKENS_DIR=$$(mktemp -d) OPENSSL_CONF=/dev/null \
 		$(TEST_LD) ./tests/test_sig_len
+	FHSM_INTEGRITY_ALLOW_UNSIGNED=1 FHSM_TOKENS_DIR=$$(mktemp -d) OPENSSL_CONF=/dev/null \
+		$(TEST_LD) ./tests/test_pqc_seed
 	FHSM_INTEGRITY_ALLOW_UNSIGNED=1 FHSM_TOKENS_DIR=$$(mktemp -d) OPENSSL_CONF=/dev/null \
 		$(TEST_LD) ./tests/test_heap_memlock
 	FHSM_INTEGRITY_ALLOW_UNSIGNED=1 FHSM_TOKENS_DIR=$$(mktemp -d) OPENSSL_CONF=/dev/null \
