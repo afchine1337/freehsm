@@ -1358,6 +1358,10 @@ tests/test_init_null_cancel: tests/test_init_null_cancel.c libfreehsm.so
 tests/test_gcm_multipart_decrypt: tests/test_gcm_multipart_decrypt.c libfreehsm.so
 	$(CC) $(CFLAGS) -o $@ $< -ldl
 
+# AES-CCM in parts: kept, then one pass in the Final; SP 800-38C examples.
+tests/test_ccm_multipart: tests/test_ccm_multipart.c libfreehsm.so
+	$(CC) $(CFLAGS) -o $@ $< -ldl
+
 # A single-part call does not finish an operation that has taken a part
 # (#37 M1): C_Digest, C_Sign, C_Verify, C_Encrypt, C_Decrypt.
 tests/test_single_part_after_update: tests/test_single_part_after_update.c libfreehsm.so
@@ -1807,6 +1811,7 @@ TEST_BINS = \
 	tests/test_key_spki \
 	tests/test_sig_len \
 	tests/test_pqc_seed \
+	tests/test_ccm_multipart \
 	tests/test_heap_memlock \
 	tests/test_unload_thread \
 	tests/test_import_checks \
@@ -2116,6 +2121,8 @@ tests: $(TEST_BINS) tools/fhsm-token tools/fhsm-csr tools/fhsm-ca tools/fhsm-sig
 		$(TEST_LD) ./tests/test_sig_len
 	FHSM_INTEGRITY_ALLOW_UNSIGNED=1 FHSM_TOKENS_DIR=$$(mktemp -d) OPENSSL_CONF=/dev/null \
 		$(TEST_LD) ./tests/test_pqc_seed
+	FHSM_INTEGRITY_ALLOW_UNSIGNED=1 FHSM_TOKENS_DIR=$$(mktemp -d) OPENSSL_CONF=/dev/null \
+		$(TEST_LD) ./tests/test_ccm_multipart
 	FHSM_INTEGRITY_ALLOW_UNSIGNED=1 FHSM_TOKENS_DIR=$$(mktemp -d) OPENSSL_CONF=/dev/null \
 		$(TEST_LD) ./tests/test_heap_memlock
 	FHSM_INTEGRITY_ALLOW_UNSIGNED=1 FHSM_TOKENS_DIR=$$(mktemp -d) OPENSSL_CONF=/dev/null \
