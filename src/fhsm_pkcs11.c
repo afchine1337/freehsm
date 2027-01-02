@@ -2985,15 +2985,14 @@ static int vsig_refused(CK_SESSION_HANDLE h) {
  *
  * The IV or nonce of a multipart message is fixed at Begin, where it may be
  * generated and is returned, and the AAD given at Begin is kept; the tag goes
- * to or comes from the parameter of the last Next. `counter` is the message
- * counter of CKG_GENERATE_COUNTER and CKG_GENERATE_COUNTER_XOR, from zero at
- * Init (§6.13.3). */
+ * to or comes from the parameter of the last Next. The counter of
+ * CKG_GENERATE_COUNTER and CKG_GENERATE_COUNTER_XOR is not here but with the
+ * key: here it started again at each Init, and gave the same IVs again. */
 typedef struct {
     int       on;
     int       in_msg;
     CK_ULONG  mech;
     CK_OBJECT_HANDLE key;
-    uint64_t  counter;
     uint8_t   iv[64];
     size_t    iv_len;
     uint8_t  *aad;
@@ -21287,7 +21286,11 @@ CK_RV C_VerifySignatureFinal(CK_SESSION_HANDLE hSession) {
  * the caller's; CKG_GENERATE and CKG_GENERATE_RANDOM, the non-fixed bits
  * from the DRBG -- a counter would repeat across sessions under one key;
  * CKG_GENERATE_COUNTER, a counter from zero in the non-fixed bits;
- * CKG_GENERATE_COUNTER_XOR, the counter xored into them. The fixed bits are
+ * CKG_GENERATE_COUNTER_XOR, the counter xored into them. "The initial IV
+ * counter is zero" (§6.13.2) and "each IV must be unique for a given session"
+ * (§6.13.7): both hold with one counter per key, which a new
+ * C_MessageEncryptInit and a new session continue
+ * (fhsm_token_object_next_iv_counter). The fixed bits are
  * the ulIvFixedBits leading bits of pIv, kept as given, and the whole IV is
  * written back to pIv. A counter that no longer fits the non-fixed bits is
  * refused rather than wrapped.
@@ -21362,7 +21365,8 @@ static CK_RV msg_read_params(CK_ULONG mech, const void *p, CK_ULONG pl, msg_para
 
 /* Fill the IV of an encryption by its generator (see above), into `iv`, from
  * the caller's pIv for the fixed bits. */
-static CK_RV msg_make_iv(fhsm_msg_t *m, const msg_params_t *pp, uint8_t *iv) {
+static CK_RV msg_make_iv(CK_SESSION_HANDLE h, const fhsm_msg_t *m, const msg_params_t *pp,
+                         uint8_t *iv) {
     /* The generator and fixed bits matter to an encryption only; a
      * decryption ignores them (§6.13.3), so they are checked here. */
     if (pp->gen > 4 /* CKG_GENERATE_COUNTER_XOR */ || pp->fixed_bits > pp->iv_len * 8)
@@ -21383,8 +21387,11 @@ static CK_RV msg_make_iv(fhsm_msg_t *m, const msg_params_t *pp, uint8_t *iv) {
         return FHSM_RV_OK;
     }
     /* A counter, in the low free_bits of the IV: set, or xored in. */
-    const uint64_t c = m->counter;
-    if (free_bits < 64 && c >> free_bits) return FHSM_RV_MECHANISM_PARAM_INVALID;
+    uint64_t c = 0;
+    fhsm_rv_t cr = fhsm_token_object_next_iv_counter(
+        fhsm_session_token(h), (uint32_t)m->key,
+        free_bits < 64 ? ((uint64_t)1 << free_bits) - 1 : UINT64_MAX, &c);
+    if (cr != FHSM_RV_OK) return cr;
     for (size_t k = 0; k < free_bits && k < 64; ++k) {
         const size_t b = total - 1 - k;
         const uint8_t bit = (uint8_t)(0x80u >> (b & 7));
@@ -21397,7 +21404,6 @@ static CK_RV msg_make_iv(fhsm_msg_t *m, const msg_params_t *pp, uint8_t *iv) {
     if (pp->gen == 2)          /* the bits above the counter's 64 are zero */
         for (size_t b = pp->fixed_bits; b + 64 < total; ++b)
             iv[b >> 3] &= (uint8_t)~(0x80u >> (b & 7));
-    m->counter++;
     return FHSM_RV_OK;
 }
 
@@ -21526,7 +21532,7 @@ static CK_RV msg_begin(CK_SESSION_HANDLE h, fhsm_msg_t *tab, int enc, void *pPar
     if (rv != FHSM_RV_OK) return rv;
     if ((ulAADLen && !pAAD) || ulAADLen > FHSM_AAD_MAX) return FHSM_RV_ARGUMENTS_BAD;
     if (enc) {
-        rv = msg_make_iv(m, &pp, m->iv);
+        rv = msg_make_iv(h, m, &pp, m->iv);
         if (rv != FHSM_RV_OK) return rv;
         memcpy(pp.iv, m->iv, pp.iv_len);
     } else {
@@ -21631,7 +21637,7 @@ CK_RV C_EncryptMessage(CK_SESSION_HANDLE hSession, void *pParameter, CK_ULONG ul
     CK_RV rv = msg_read_params(m->mech, pParameter, ulParameterLen, &pp);
     if (rv != FHSM_RV_OK) return rv;
     uint8_t iv[64];
-    rv = msg_make_iv(m, &pp, iv);
+    rv = msg_make_iv(hSession, m, &pp, iv);
     if (rv != FHSM_RV_OK) return rv;
     /* pPlaintext and pCiphertext may be one buffer (§5.9.2): the plaintext is
      * read whole by C_Encrypt before msg_encrypt_one writes. */

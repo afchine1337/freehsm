@@ -484,6 +484,8 @@ p11->C_Encrypt(s, plaintext, plen, ciphertext, &clen);
 
 `clen` on entry is the output buffer capacity ; on exit it is the actual ciphertext length (plaintext length + 16 for the tag). For multi-part processing, use `C_EncryptUpdate`/`C_EncryptFinal`. With `CKM_AES_CCM`, all the output comes from `C_EncryptFinal`, and `ulDataLen` must be the exact length of the message: see `docs/MECHANISMS.md`.
 
+With `C_EncryptMessage`, prefer the IV generator `CKG_GENERATE`. The counter generators start again at zero in each process, and an IV must never be used twice with the same key: see `docs/MECHANISMS.md`.
+
 ### 5.3 `C_Sign` (ECDSA-P-384 + SHA-384)
 
 ```c

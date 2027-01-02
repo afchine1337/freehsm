@@ -13,11 +13,21 @@
  * and the IV written back; multipart messages, with the size query and a
  * retry after CKR_BUFFER_TOO_SMALL; a changed tag refused; the process
  * states. AES-CCM and, where the build has it, ChaCha20-Poly1305 round-trip.
+ *
+ * The counter generators: PKCS#11 v3.2 §6.13.7 wants each IV unique for a
+ * session, and a counter that starts again at each C_MessageEncryptInit gives
+ * two messages one key and one IV. The counter is the key's: it goes on in a
+ * new operation, a new session, the other mechanism, after a logout, and when
+ * the store is read again because another process changed it -- which a child,
+ * this program run with the argument "child", does.
  * The ten functions are checked in slots 72 to 81 of the v3.0 list.
  * ======================================================================== */
 #include <dlfcn.h>
 #include <stdio.h>
 #include <string.h>
+#include <sys/types.h>
+#include <sys/wait.h>
+#include <unistd.h>
 
 typedef unsigned long CK_RV, CK_ULONG, CK_SLOT_ID, CK_SESSION_HANDLE,
                       CK_OBJECT_HANDLE, CK_FLAGS;
@@ -51,6 +61,7 @@ typedef struct { CK_BYTE *pNonce; CK_ULONG ulNonceLen; CK_BYTE *pTag; } CHACHA_M
 #define CKF_MULTI_MESSAGE             0x20UL
 #define CKA_CLASS                     0UL
 #define CKA_TOKEN                     1UL
+#define CKA_LABEL                     3UL
 #define CKA_VALUE                     0x11UL
 #define CKA_KEY_TYPE                  0x100UL
 #define CKA_ENCRYPT                   0x104UL
@@ -91,6 +102,10 @@ static CK_RV (*C_Login)(CK_SESSION_HANDLE,CK_ULONG,CK_BYTE*,CK_ULONG);
 static CK_RV (*C_Logout)(CK_SESSION_HANDLE);
 static CK_RV (*C_InitPIN)(CK_SESSION_HANDLE,CK_BYTE*,CK_ULONG);
 static CK_RV (*C_CreateObject)(CK_SESSION_HANDLE,CK_ATTRIBUTE*,CK_ULONG,CK_OBJECT_HANDLE*);
+static CK_RV (*C_CloseSession)(CK_SESSION_HANDLE);
+static CK_RV (*C_FindObjectsInit)(CK_SESSION_HANDLE,CK_ATTRIBUTE*,CK_ULONG);
+static CK_RV (*C_FindObjects)(CK_SESSION_HANDLE,CK_OBJECT_HANDLE*,CK_ULONG,CK_ULONG*);
+static CK_RV (*C_FindObjectsFinal)(CK_SESSION_HANDLE);
 static CK_RV (*C_GetMechanismInfo)(CK_SLOT_ID,CK_ULONG,CK_MECHANISM_INFO*);
 static CK_RV (*C_EncryptInit)(CK_SESSION_HANDLE,CK_MECHANISM*,CK_OBJECT_HANDLE);
 static CK_RV (*C_Encrypt)(CK_SESSION_HANDLE,CK_BYTE*,CK_ULONG,CK_BYTE*,CK_ULONG*);
@@ -222,7 +237,7 @@ static void test_gcm(CK_SESSION_HANDLE s, CK_OBJECT_HANDLE k, CK_OBJECT_HANDLE k
         CK_BYTE w1[12] = { 0xA1,0xB2,0xC3,0xD4, 0,0,0,0, 0,0,0,1 };
         CK_MECHANISM em = { CKM_AES_GCM, &p, sizeof p };
         ok(C_MessageEncryptFinal(s) == CKR_OK && C_MessageEncryptInit(s, &em, k) == CKR_OK,
-           "a new process starts its counter at zero");
+           "a new process, for the counters");
         memset(iv, 0xEE, sizeof iv); memcpy(iv, fixed, 4);
         p.ivGenerator = CKG_GENERATE_COUNTER; p.ulIvFixedBits = 32;
         cl = sizeof ct;
@@ -345,7 +360,162 @@ static void test_chacha(CK_SESSION_HANDLE s, CK_OBJECT_HANDLE k)
     printf("\n");
 }
 
-int main(void)
+/* An AES key kept in the token, with a label. */
+static CK_OBJECT_HANDLE make_token_key(CK_SESSION_HANDLE s, const char *name)
+{
+    CK_ULONG kl = CKO_SECRET_KEY, kt = CKK_AES;
+    CK_BYTE v[32]; memset(v, 0x5C, sizeof v);
+    char lab[32]; snprintf(lab, sizeof lab, "%s", name);
+    CK_ATTRIBUTE t[] = {
+        { CKA_CLASS, &kl, sizeof kl }, { CKA_KEY_TYPE, &kt, sizeof kt },
+        { CKA_VALUE, v, sizeof v }, { CKA_TOKEN, &g_yes, 1 },
+        { CKA_ENCRYPT, &g_yes, 1 }, { CKA_DECRYPT, &g_yes, 1 },
+        { CKA_LABEL, lab, (CK_ULONG)strlen(lab) },
+    };
+    CK_OBJECT_HANDLE h = 0;
+    return C_CreateObject(s, t, 7, &h) == CKR_OK ? h : 0;
+}
+
+/* The object with this label, or 0 when there is not exactly one. */
+static CK_OBJECT_HANDLE find_label(CK_SESSION_HANDLE s, const char *name)
+{
+    char lab[32]; snprintf(lab, sizeof lab, "%s", name);
+    CK_ATTRIBUTE t = { CKA_LABEL, lab, (CK_ULONG)strlen(lab) };
+    CK_OBJECT_HANDLE h[4]; CK_ULONG n = 0;
+    if (C_FindObjectsInit(s, &t, 1) != CKR_OK) return 0;
+    CK_RV rv = C_FindObjects(s, h, 4, &n);
+    (void)C_FindObjectsFinal(s);
+    return rv == CKR_OK && n == 1 ? h[0] : 0;
+}
+
+/* One AES-GCM message with a counter generator, in an operation of its own
+ * when `own` is set. `fixed` bits of 0xA5 bytes, zeros below them on input.
+ * The low 8 bytes of the IV come back in *low. */
+static CK_RV count_msg(CK_SESSION_HANDLE s, CK_OBJECT_HANDLE k, CK_ULONG gen, CK_ULONG fixed,
+                       int own, unsigned long long *low, CK_BYTE *ct)
+{
+    CK_BYTE iv[12], tag[16], out[64];
+    CK_ULONG cl = sizeof out;
+    GCM_MSG p;
+    CK_MECHANISM m = { CKM_AES_GCM, &p, sizeof p };
+    memset(iv, 0, sizeof iv); memset(iv, 0xA5, 4);
+    gcm_msg(&p, iv, fixed, gen, tag);
+    CK_RV rv = own ? C_MessageEncryptInit(s, &m, k) : CKR_OK;
+    if (rv != CKR_OK) return rv;
+    rv = C_EncryptMessage(s, &p, sizeof p, NULL, 0, g_pt, PTL, out, &cl);
+    if (own) (void)C_MessageEncryptFinal(s);
+    *low = 0;
+    for (int i = 4; i < 12; ++i) *low = (*low << 8) | iv[i];
+    if (ct) memcpy(ct, out, PTL);
+    return rv;
+}
+
+/* The same, in an operation of its own, is counter value `want`. */
+static int counts(CK_SESSION_HANDLE s, CK_OBJECT_HANDLE k, CK_ULONG gen, unsigned long long want)
+{
+    unsigned long long low = 99;
+    CK_RV rv = count_msg(s, k, gen, 32, 1, &low, NULL);
+    if (rv == CKR_OK && low == want) return 1;
+    printf("    rv 0x%lx, counter %llu, expected %llu\n", rv, low, want);
+    return 0;
+}
+
+/* Another process, which adds a key to the token. */
+static int run_child(void)
+{
+    fflush(stdout);
+    pid_t pid = fork();
+    if (pid < 0) return 0;
+    if (pid == 0) {
+        char self[] = "test_message_crypt", arg[] = "child";
+        char *av[] = { self, arg, NULL };
+        execv("/proc/self/exe", av);
+        _exit(127);
+    }
+    int st = 0;
+    return waitpid(pid, &st, 0) == pid && WIFEXITED(st) && WEXITSTATUS(st) == 0;
+}
+
+static int child_main(void)
+{
+    CK_SESSION_HANDLE s = 0;
+    if (C_Initialize(NULL) || C_OpenSession(0,CKF_RW,NULL,NULL,&s)
+        || C_Login(s,1,(CK_BYTE*)USER_PIN,strlen(USER_PIN))) return 1;
+    const int good = make_token_key(s, "from-child") != 0;
+    C_Finalize(NULL);
+    return good ? 0 : 1;
+}
+
+static void test_counter(CK_SESSION_HANDLE s)
+{
+    printf("The counter of a key\n");
+    CK_OBJECT_HANDLE k = make_key(s, CKK_AES, 32, 1), k2 = make_key(s, CKK_AES, 32, 1);
+    CK_OBJECT_HANDLE k3 = make_key(s, CKK_AES, 32, 1);
+    unsigned long long a = 99, b = 99, c = 99;
+    CK_BYTE ca[64], cb[64];
+
+    ok(k && k2 && k3 && count_msg(s, k, CKG_GENERATE_COUNTER, 32, 1, &a, ca) == CKR_OK && a == 0,
+       "the first IV of a key is zero");
+    ok(count_msg(s, k, CKG_GENERATE_COUNTER, 32, 1, &b, cb) == CKR_OK && b == 1
+       && memcmp(ca, cb, PTL) != 0,
+       "a new C_MessageEncryptInit goes on, and the ciphertext differs");
+    ok(counts(s, k, CKG_GENERATE_COUNTER_XOR, 2), "CKG_GENERATE_COUNTER_XOR goes on too");
+
+    {
+        CK_BYTE iv[12], tag[16];
+        GCM_MSG p; CK_MECHANISM m = { CKM_AES_GCM, &p, sizeof p };
+        memset(iv, 0, sizeof iv);
+        gcm_msg(&p, iv, 32, CKG_GENERATE_COUNTER, tag);
+        ok(C_MessageEncryptInit(s, &m, k) == CKR_OK
+           && C_EncryptMessageBegin(s, &p, sizeof p, NULL, 0) == CKR_OK && iv[11] == 3,
+           "  and C_EncryptMessageBegin");
+        ok(C_MessageEncryptInit(s, NULL, 0) == CKR_OK && counts(s, k, CKG_GENERATE_COUNTER, 4),
+           "  whose value is not given again when the message is dropped");
+    }
+    {
+        CK_SESSION_HANDLE s2 = 0;
+        ok(C_OpenSession(0, CKF_RW, NULL, NULL, &s2) == CKR_OK
+           && counts(s2, k, CKG_GENERATE_COUNTER, 5),
+           "a second session goes on");
+        if (s2) (void)C_CloseSession(s2);
+        ok(counts(s, k, CKG_GENERATE_COUNTER, 6), "  and the first one after it");
+    }
+    {
+        CK_BYTE nonce[12], mac[16], ct[64]; CK_ULONG cl = sizeof ct;
+        CCM_MSG p = { PTL, nonce, 12, 32, CKG_GENERATE_COUNTER, mac, 16 };
+        CK_MECHANISM m = { CKM_AES_CCM, &p, sizeof p };
+        memset(nonce, 0, sizeof nonce);
+        ok(C_MessageEncryptInit(s, &m, k) == CKR_OK
+           && C_EncryptMessage(s, &p, sizeof p, NULL, 0, g_pt, PTL, ct, &cl) == CKR_OK
+           && nonce[11] == 7,
+           "AES-CCM takes the next value");
+        (void)C_MessageEncryptFinal(s);
+    }
+    ok(counts(s, k2, CKG_GENERATE_COUNTER, 0), "another key starts at zero");
+
+    /* 95 fixed bits leave one: two values, in all operations together. */
+    ok(count_msg(s, k3, CKG_GENERATE_COUNTER, 95, 1, &a, NULL) == CKR_OK && a == 0
+       && count_msg(s, k3, CKG_GENERATE_COUNTER, 95, 1, &b, NULL) == CKR_OK && b == 1,
+       "one bit for the counter: 0, then 1");
+    ok(count_msg(s, k3, CKG_GENERATE_COUNTER, 95, 1, &c, NULL) == CKR_MECHANISM_PARAM_INVALID,
+       "  then CKR_MECHANISM_PARAM_INVALID, also in a new operation");
+    ok(counts(s, k3, CKG_GENERATE_COUNTER, 2), "  which uses no value");
+
+    CK_OBJECT_HANDLE tk = make_token_key(s, "counter");
+    ok(tk && counts(s, tk, CKG_GENERATE_COUNTER, 0), "a key of the token starts at zero");
+    /* The logout ends the handle of a private key (§5.6.8), not its counter. */
+    ok(C_Logout(s) == CKR_OK && C_Login(s,1,(CK_BYTE*)USER_PIN,strlen(USER_PIN)) == CKR_OK
+       && (tk = find_label(s, "counter")) != 0
+       && counts(s, tk, CKG_GENERATE_COUNTER, 1),
+       "  and goes on after a logout and a login");
+    ok(run_child(), "  another process adds a key to the token");
+    ok(make_token_key(s, "after-child") && find_label(s, "from-child") != 0,
+       "  which this one sees, having read the store again");
+    ok(counts(s, tk, CKG_GENERATE_COUNTER, 2), "  and the counter goes on");
+    printf("\n");
+}
+
+int main(int argc, char **argv)
 {
     void *lib = dlopen("./libfreehsm.so", RTLD_NOW);
     if (!lib) { fprintf(stderr, "dlopen: %s\n", dlerror()); return 2; }
@@ -353,6 +523,7 @@ int main(void)
     SYM(C_Initialize); SYM(C_Finalize); SYM(C_InitToken); SYM(C_OpenSession);
     SYM(C_Login); SYM(C_Logout); SYM(C_InitPIN); SYM(C_CreateObject);
     SYM(C_GetMechanismInfo); SYM(C_EncryptInit); SYM(C_Encrypt); SYM(C_GetInterface);
+    SYM(C_CloseSession); SYM(C_FindObjectsInit); SYM(C_FindObjects); SYM(C_FindObjectsFinal);
     SYM(C_MessageEncryptInit); SYM(C_EncryptMessage); SYM(C_EncryptMessageBegin);
     SYM(C_EncryptMessageNext); SYM(C_MessageEncryptFinal);
     SYM(C_MessageDecryptInit); SYM(C_DecryptMessage); SYM(C_DecryptMessageBegin);
@@ -360,6 +531,8 @@ int main(void)
     if (!C_MessageEncryptInit || !C_MessageDecryptFinal || !C_EncryptMessageNext
         || !C_DecryptMessageNext || !C_GetInterface)
         { fprintf(stderr,"missing symbols\n"); return 2; }
+
+    if (argc > 1 && strcmp(argv[1], "child") == 0) return child_main();
 
     printf("Message-based encryption and decryption\n\n");
     CK_BYTE label[32]; memset(label,' ',32); memcpy(label,"msgcrypt",8);
@@ -397,6 +570,8 @@ int main(void)
     test_ccm(s, aes);
     if (cc) test_chacha(s, cc);
     else printf("ChaCha20-Poly1305\n  no ChaCha20 key in this build, skipped\n\n");
+
+    test_counter(s);
 
     C_Finalize(NULL);
     printf("%s\n", fails ? "FAILURES" : "all good");
