@@ -53,6 +53,15 @@ project adheres to [Semantic Versioning](https://semver.org/).
   template gave, which was checked and then dropped; without one, it has none.
   `fhsm-gui` reads the seed only with *Read secret values* ticked. Found by
   pkcs11-check; `tests/test_pqc_seed.c`.
+* **`CKM_AES_CCM` in several parts**, with `C_EncryptUpdate` and
+  `C_DecryptUpdate` (PKCS#11 v3.2 §6.13.4). They answered
+  `CKR_MECHANISM_INVALID`. The parts are kept, up to 16 MiB, and
+  `C_EncryptFinal` or `C_DecryptFinal` gives the whole output, so no data
+  comes out before the MAC is verified. The parts must add up to the
+  `ulDataLen` of `CK_CCM_PARAMS`, plus the MAC on decryption; any other length
+  is `CKR_DATA_LEN_RANGE` or `CKR_ENCRYPTED_DATA_LEN_RANGE`. `C_Encrypt` and
+  `C_Decrypt` still do not read `ulDataLen`. Found by pkcs11-check;
+  `tests/test_ccm_multipart.c`.
 
 ### Fixed
 * **`C_UnwrapKey` takes the curves `C_CreateObject` takes, and no others.** It

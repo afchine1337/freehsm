@@ -3101,6 +3101,8 @@ typedef struct fhsm_op_s {
     uint8_t    *gcm_aad;
     size_t      gcm_aad_len;
     size_t      gcm_tag_len;   /* in BYTES (ulTagBits / 8) */
+    size_t      ccm_data_len;  /* CK_CCM_PARAMS.ulDataLen: what the parts must
+                                * add up to, the MAC apart (ccm_update) */
     size_t      mac_out_len;   /* *_HMAC_GENERAL: the MAC length asked, in
                                 * bytes, from CK_MAC_GENERAL_PARAMS; 0 for
                                 * the full length. KMAC: ulMacLength */
@@ -16263,6 +16265,7 @@ static fhsm_rv_t op_init(fhsm_op_t *op, CK_SESSION_HANDLE hSession,
         }
         op->gcm_aad_len = aad_len;
         op->gcm_tag_len = mac_len;
+        op->ccm_data_len = (size_t)p[0];
         op->gcm_have    = 1;
     }
     /* For RSA-OAEP, capture and validate the OAEP params at Init time so
@@ -16944,6 +16947,79 @@ static fhsm_rv_t aes_whole_msg_crypt(CK_ULONG m, const uint8_t *kv, size_t kvl,
                             : aes_cts_crypt(kv, kvl, iv, enc, in, len, out);
 }
 
+/* AES-CCM (SP 800-38C), the whole message in one pass: C_Encrypt, C_Decrypt
+ * and the Finals of both. Nonce, AAD and MAC length are those of the
+ * CK_CCM_PARAMS captured at Init. OpenSSL's CCM has a strict order: nonce and
+ * MAC lengths, key and nonce, total length, AAD, then the data in one call.
+ *
+ * `in` may be NULL only for an empty message; EVP reads a NULL input as the
+ * declaration of a length, so an empty one is given an address. */
+static const EVP_CIPHER *aes_ccm_cipher(size_t kvl) {
+    return kvl == 16 ? EVP_aes_128_ccm()
+         : kvl == 24 ? EVP_aes_192_ccm()
+         : kvl == 32 ? EVP_aes_256_ccm() : NULL;
+}
+
+/* out takes len + op->gcm_tag_len bytes: the ciphertext, then the MAC. */
+static fhsm_rv_t aes_ccm_seal(const fhsm_op_t *op, const uint8_t *kv, size_t kvl,
+                              const uint8_t *in, size_t len, uint8_t *out) {
+    static const uint8_t none[1] = { 0 };
+    const EVP_CIPHER *c = aes_ccm_cipher(kvl);
+    if (!c) return FHSM_RV_KEY_SIZE_RANGE;
+    EVP_CIPHER_CTX *cx = EVP_CIPHER_CTX_new();
+    if (!cx) return FHSM_RV_HOST_MEMORY;
+    int n = 0, f = 0;
+    int ok = EVP_EncryptInit_ex(cx, c, NULL, NULL, NULL) == 1
+          && EVP_CIPHER_CTX_ctrl(cx, EVP_CTRL_CCM_SET_IVLEN,
+                                 (int)op->gcm_iv_len, NULL) == 1
+          && EVP_CIPHER_CTX_ctrl(cx, EVP_CTRL_CCM_SET_TAG,
+                                 (int)op->gcm_tag_len, NULL) == 1
+          && EVP_EncryptInit_ex(cx, NULL, NULL, kv, op->gcm_iv) == 1
+          && EVP_EncryptUpdate(cx, NULL, &n, NULL, (int)len) == 1
+          && (op->gcm_aad_len == 0
+              || EVP_EncryptUpdate(cx, NULL, &n, op->gcm_aad,
+                                   (int)op->gcm_aad_len) == 1)
+          && EVP_EncryptUpdate(cx, out, &n, in ? in : none, (int)len) == 1
+          && (size_t)n == len
+          && EVP_EncryptFinal_ex(cx, out + n, &f) == 1 && f == 0
+          && EVP_CIPHER_CTX_ctrl(cx, EVP_CTRL_CCM_GET_TAG,
+                                 (int)op->gcm_tag_len, out + len) == 1;
+    EVP_CIPHER_CTX_free(cx);
+    return ok ? FHSM_RV_OK : FHSM_RV_FUNCTION_FAILED;
+}
+
+/* in is len bytes of ciphertext, then the MAC; out takes len bytes. The MAC
+ * is set before the data and verified inside the one EVP_DecryptUpdate: there
+ * is no Final. A wrong one leaves zeros in out. */
+static fhsm_rv_t aes_ccm_open(const fhsm_op_t *op, const uint8_t *kv, size_t kvl,
+                              const uint8_t *in, size_t len, uint8_t *out) {
+    const EVP_CIPHER *c = aes_ccm_cipher(kvl);
+    if (!c) return FHSM_RV_KEY_SIZE_RANGE;
+    EVP_CIPHER_CTX *cx = EVP_CIPHER_CTX_new();
+    if (!cx) return FHSM_RV_HOST_MEMORY;
+    uint8_t mac[16];
+    memcpy(mac, in + len, op->gcm_tag_len);
+    int n = 0;
+    int ok = EVP_DecryptInit_ex(cx, c, NULL, NULL, NULL) == 1
+          && EVP_CIPHER_CTX_ctrl(cx, EVP_CTRL_CCM_SET_IVLEN,
+                                 (int)op->gcm_iv_len, NULL) == 1
+          && EVP_CIPHER_CTX_ctrl(cx, EVP_CTRL_CCM_SET_TAG,
+                                 (int)op->gcm_tag_len, mac) == 1
+          && EVP_DecryptInit_ex(cx, NULL, NULL, kv, op->gcm_iv) == 1
+          && EVP_DecryptUpdate(cx, NULL, &n, NULL, (int)len) == 1
+          && (op->gcm_aad_len == 0
+              || EVP_DecryptUpdate(cx, NULL, &n, op->gcm_aad,
+                                   (int)op->gcm_aad_len) == 1);
+    fhsm_rv_t rv = ok ? FHSM_RV_OK : FHSM_RV_FUNCTION_FAILED;
+    if (ok && (EVP_DecryptUpdate(cx, out, &n, in, (int)len) != 1
+               || (size_t)n != len)) {
+        fhsm_zeroize(out, len);
+        rv = FHSM_RV_ENCRYPTED_DATA_INVALID;
+    }
+    EVP_CIPHER_CTX_free(cx);
+    return rv;
+}
+
 /* Positive whitelist of mechanisms that C_Encrypt / C_Decrypt actually
  * implement. C_EncryptInit / C_DecryptInit with any other mechanism --- a
  * digest (CKM_SHA256), a signature, or an advertised-but-unimplemented
@@ -17508,45 +17584,17 @@ CK_RV C_Encrypt(CK_SESSION_HANDLE hSession, unsigned char *pData,
 
     /* --- AES-CCM path (SP 800-38C, symmetric) ---
      * Output layout is ciphertext || MAC. Nonce/AAD/MAC-length come from the
-     * CK_CCM_PARAMS captured at C_EncryptInit. OpenSSL's CCM requires the
-     * strict init sequence: set IV/tag length, key+nonce, declare the total
-     * plaintext length, feed AAD, then encrypt. (#125 CCM online path.) */
+     * CK_CCM_PARAMS captured at C_EncryptInit (aes_ccm_seal). (#125 CCM
+     * online path.) ulDataLen is not compared with its ulDataLen: the length
+     * of this call is the message's. */
     if (op->mechanism == 0x00001088UL /* CKM_AES_CCM */) {
         if (kt != CKK_AES) { op->active = 0; return FHSM_RV_KEY_TYPE_INCONSISTENT; }
         size_t mac_len = op->gcm_tag_len ? op->gcm_tag_len : 16;
         size_t need = ulDataLen + mac_len;
         if (pEnc == NULL) { *pulEncLen = need; return FHSM_RV_OK; }
         if (*pulEncLen < need) { *pulEncLen = need; return 0x00000150UL; }
-        {
-            const EVP_CIPHER *cph = (kvl == 16) ? EVP_aes_128_ccm() :
-                                    (kvl == 24) ? EVP_aes_192_ccm() :
-                                    (kvl == 32) ? EVP_aes_256_ccm() : NULL;
-            EVP_CIPHER_CTX *cx = NULL;
-            int cl2 = 0; size_t prod = 0;
-            if (!cph) { op->active = 0; return FHSM_RV_KEY_SIZE_RANGE; }
-            cx = EVP_CIPHER_CTX_new();
-            if (!cx) { op->active = 0; return FHSM_RV_HOST_MEMORY; }
-            rv = FHSM_RV_FUNCTION_FAILED;
-            if (EVP_EncryptInit_ex(cx, cph, NULL, NULL, NULL) != 1) goto cenc_out;
-            if (EVP_CIPHER_CTX_ctrl(cx, EVP_CTRL_CCM_SET_IVLEN,
-                                    (int)op->gcm_iv_len, NULL) != 1) goto cenc_out;
-            if (EVP_CIPHER_CTX_ctrl(cx, EVP_CTRL_CCM_SET_TAG,
-                                    (int)mac_len, NULL) != 1) goto cenc_out;
-            if (EVP_EncryptInit_ex(cx, NULL, NULL, kv, op->gcm_iv) != 1) goto cenc_out;
-            if (EVP_EncryptUpdate(cx, NULL, &cl2, NULL, (int)ulDataLen) != 1) goto cenc_out;
-            if (op->gcm_aad_len > 0 && EVP_EncryptUpdate(cx, NULL, &cl2,
-                                    op->gcm_aad, (int)op->gcm_aad_len) != 1) goto cenc_out;
-            if (EVP_EncryptUpdate(cx, pEnc, &cl2, pData, (int)ulDataLen) != 1) goto cenc_out;
-            prod = (size_t)cl2;
-            if (EVP_EncryptFinal_ex(cx, pEnc + prod, &cl2) != 1) goto cenc_out;
-            prod += (size_t)cl2;
-            if (EVP_CIPHER_CTX_ctrl(cx, EVP_CTRL_CCM_GET_TAG,
-                                    (int)mac_len, pEnc + prod) != 1) goto cenc_out;
-            *pulEncLen = prod + mac_len;
-            rv = FHSM_RV_OK;
-        cenc_out:
-            EVP_CIPHER_CTX_free(cx);
-        }
+        rv = aes_ccm_seal(op, kv, kvl, pData, (size_t)ulDataLen, pEnc);
+        if (rv == FHSM_RV_OK) *pulEncLen = need;
         op->active = 0;
         fhsm_rv_t audit_rv = fhsm_audit_event(FHSM_EV_ENCRYPT, -1, (int)hSession,
                                           fhsm_session_role(hSession), rv, FHSM_AUDIT_END);
@@ -18059,11 +18107,9 @@ CK_RV C_Decrypt(CK_SESSION_HANDLE hSession, unsigned char *pEnc, CK_ULONG ulEncL
     }
 
     /* --- AES-CCM path (SP 800-38C, symmetric) ---
-     * Input layout is ciphertext || MAC. For CCM, OpenSSL verifies the MAC
-     * inside the single EVP_DecryptUpdate call (there is no DecryptFinal) :
-     * the expected tag must be set BEFORE the data, and a non-positive
-     * return means authentication failed -> CKR_ENCRYPTED_DATA_INVALID with
-     * the partial plaintext zeroised. (#125 CCM online path.) */
+     * Input layout is ciphertext || MAC. A wrong MAC is
+     * CKR_ENCRYPTED_DATA_INVALID, with zeros in the output (aes_ccm_open).
+     * (#125 CCM online path.) */
     if (op->mechanism == 0x00001088UL /* CKM_AES_CCM */) {
         if (kt != CKK_AES) { op->active = 0; return FHSM_RV_KEY_TYPE_INCONSISTENT; }
         size_t cmac_len = op->gcm_tag_len ? op->gcm_tag_len : 16;
@@ -18071,36 +18117,8 @@ CK_RV C_Decrypt(CK_SESSION_HANDLE hSession, unsigned char *pEnc, CK_ULONG ulEncL
         size_t ct_len = ulEncLen - cmac_len;
         if (pData == NULL) { *pulDataLen = ct_len; return FHSM_RV_OK; }
         if (*pulDataLen < ct_len) { *pulDataLen = ct_len; return 0x00000150UL; }
-        {
-            const EVP_CIPHER *cph = (kvl == 16) ? EVP_aes_128_ccm() :
-                                    (kvl == 24) ? EVP_aes_192_ccm() :
-                                    (kvl == 32) ? EVP_aes_256_ccm() : NULL;
-            EVP_CIPHER_CTX *cx = NULL;
-            int cl2 = 0;
-            if (!cph) { op->active = 0; return FHSM_RV_KEY_SIZE_RANGE; }
-            cx = EVP_CIPHER_CTX_new();
-            if (!cx) { op->active = 0; return FHSM_RV_HOST_MEMORY; }
-            rv = FHSM_RV_FUNCTION_FAILED;
-            if (EVP_DecryptInit_ex(cx, cph, NULL, NULL, NULL) != 1) goto cdec_out;
-            if (EVP_CIPHER_CTX_ctrl(cx, EVP_CTRL_CCM_SET_IVLEN,
-                                    (int)op->gcm_iv_len, NULL) != 1) goto cdec_out;
-            if (EVP_CIPHER_CTX_ctrl(cx, EVP_CTRL_CCM_SET_TAG, (int)cmac_len,
-                                    (void *)(pEnc + ct_len)) != 1) goto cdec_out;
-            if (EVP_DecryptInit_ex(cx, NULL, NULL, kv, op->gcm_iv) != 1) goto cdec_out;
-            if (EVP_DecryptUpdate(cx, NULL, &cl2, NULL, (int)ct_len) != 1) goto cdec_out;
-            if (op->gcm_aad_len > 0 && EVP_DecryptUpdate(cx, NULL, &cl2,
-                                    op->gcm_aad, (int)op->gcm_aad_len) != 1) goto cdec_out;
-            if (EVP_DecryptUpdate(cx, pData, &cl2, pEnc, (int)ct_len) != 1) {
-                /* CCM authentication failure : zeroise partial output. */
-                fhsm_zeroize(pData, *pulDataLen);
-                rv = FHSM_RV_ENCRYPTED_DATA_INVALID;
-                goto cdec_out;
-            }
-            *pulDataLen = (size_t)cl2;
-            rv = FHSM_RV_OK;
-        cdec_out:
-            EVP_CIPHER_CTX_free(cx);
-        }
+        rv = aes_ccm_open(op, kv, kvl, pEnc, ct_len, pData);
+        if (rv == FHSM_RV_OK) *pulDataLen = ct_len;
         op->active = 0;
         fhsm_rv_t audit_rv = fhsm_audit_event(FHSM_EV_DECRYPT, -1, (int)hSession,
                                           fhsm_session_role(hSession), rv, FHSM_AUDIT_END);
@@ -22094,6 +22112,63 @@ static CK_RV cts_final(CK_SESSION_HANDLE hSession, fhsm_op_t *op, int enc,
                            rv, pLast, pulLastLen, 1);
 }
 
+/* AES-CCM in parts (§6.13.4). CCM authenticates the length before the data
+ * and OpenSSL takes the data in one call, so the parts are kept, as for
+ * AES-CTS, and the Final does the work. On decryption this is also what the
+ * section asks for: no data before the MAC is verified.
+ *
+ * The parts add up to the ulDataLen of CK_CCM_PARAMS, plus the MAC on
+ * decryption. A part that goes past it, or a message larger than
+ * FHSM_MULTIPART_MAX, is refused before it is copied; one that stops short is
+ * refused by the Final. */
+static size_t ccm_total(const fhsm_op_t *op, int enc) {
+    const size_t extra = enc ? 0 : op->gcm_tag_len;
+    return op->ccm_data_len > SIZE_MAX - extra ? SIZE_MAX : op->ccm_data_len + extra;
+}
+
+static CK_RV ccm_update(fhsm_op_t *op, int enc, const unsigned char *part,
+                        CK_ULONG len, const unsigned char *out, CK_ULONG *out_len) {
+    const size_t total = ccm_total(op, enc);
+    if (total > FHSM_MULTIPART_MAX || (size_t)len > total - op->mp_len) {
+        op_free_multipart(op);
+        op->active = 0;
+        return enc ? FHSM_RV_DATA_LEN_RANGE : FHSM_RV_ENCRYPTED_DATA_LEN_RANGE;
+    }
+    *out_len = 0;
+    if (out == NULL) return FHSM_RV_OK;      /* a length query takes nothing */
+    return op_append_multipart(op, part, (size_t)len);
+}
+
+/* CKR_BUFFER_TOO_SMALL and a length query keep the parts for the retry
+ * (§5.2); any other return ends the operation and drops them. */
+static CK_RV ccm_final(CK_SESSION_HANDLE hSession, fhsm_op_t *op, int enc,
+                       unsigned char *pLast, CK_ULONG *pulLastLen) {
+    static const uint8_t none[1] = { 0 };
+    const size_t out_len = enc ? op->mp_len + op->gcm_tag_len : op->ccm_data_len;
+    fhsm_rv_t rv = enc ? FHSM_RV_DATA_LEN_RANGE : FHSM_RV_ENCRYPTED_DATA_LEN_RANGE;
+    if (op->mp_len == ccm_total(op, enc)) {
+        if (pLast == NULL) { *pulLastLen = (CK_ULONG)out_len; return FHSM_RV_OK; }
+        if (*pulLastLen < out_len) {
+            *pulLastLen = (CK_ULONG)out_len;
+            return 0x00000150UL;
+        }
+        fhsm_token_t *t = fhsm_session_token(hSession);
+        const uint8_t *kv = NULL; size_t kvl = 0; uint32_t cl = 0, kt = 0;
+        rv = t ? fhsm_token_object_get(t, op->key_handle, &kv, &kvl, &cl, &kt)
+               : FHSM_RV_SESSION_HANDLE_INVALID;
+        if (rv == FHSM_RV_OK && kt != CKK_AES) rv = FHSM_RV_KEY_TYPE_INCONSISTENT;
+        const uint8_t *in = op->mp_buf ? op->mp_buf : none;
+        if (rv == FHSM_RV_OK)
+            rv = enc ? aes_ccm_seal(op, kv, kvl, in, op->mp_len, pLast)
+                     : aes_ccm_open(op, kv, kvl, in, out_len, pLast);
+    }
+    *pulLastLen = rv == FHSM_RV_OK ? (CK_ULONG)out_len : 0;
+    op_free_multipart(op);
+    op->active = 0;
+    return audit_op_output(op, enc ? FHSM_EV_ENCRYPT : FHSM_EV_DECRYPT, hSession,
+                           rv, pLast, pulLastLen, 1);
+}
+
 /* A copy of the input of one C_EncryptUpdate or C_DecryptUpdate, when the
  * output would be written over input that is not read yet.
  *
@@ -22143,6 +22218,8 @@ CK_RV C_EncryptUpdate(CK_SESSION_HANDLE hSession, unsigned char *pPart,
         *pulEncLen = 0;
         return op_append_multipart(op, pPart, (size_t)ulPartLen);
     }
+    if (op->mechanism == 0x00001088UL /* CKM_AES_CCM */)
+        return ccm_update(op, 1, pPart, ulPartLen, pEnc, pulEncLen);
     fhsm_rv_t rv = ensure_cipher_ctx(op, t, 1);
     if (rv != FHSM_RV_OK) { op->active = 0; return rv; }
     /* Output length : stream ciphers (GCM/CTR) emit exactly ulPartLen ; block
@@ -22190,6 +22267,8 @@ CK_RV C_EncryptFinal(CK_SESSION_HANDLE hSession, unsigned char *pLast,
     if (!pulLastLen) return FHSM_RV_ARGUMENTS_BAD;
     if (aes_whole_msg_mech(op->mechanism))
         return cts_final(hSession, op, 1, pLast, pulLastLen);
+    if (op->mechanism == 0x00001088UL /* CKM_AES_CCM */)
+        return ccm_final(hSession, op, 1, pLast, pulLastLen);
     /* Final output upper bound depends on the mechanism : GCM appends its
      * auth tag ; CBC-PAD flushes one padding block ; ECB/CBC/CTR emit
      * nothing (#125 #57 generic multipart). */
@@ -22336,6 +22415,8 @@ CK_RV C_DecryptUpdate(CK_SESSION_HANDLE hSession, unsigned char *pEnc,
         *pulPartLen = 0;
         return op_append_multipart(op, pEnc, (size_t)ulEncLen);
     }
+    if (op->mechanism == 0x00001088UL /* CKM_AES_CCM */)
+        return ccm_update(op, 0, pEnc, ulEncLen, pPart, pulPartLen);
     fhsm_rv_t rv = ensure_cipher_ctx(op, t, 0);
     if (rv != FHSM_RV_OK) { op->active = 0; return rv; }
     /* Refuse an undersized buffer before EVP writes, rather than overrun
@@ -22451,6 +22532,8 @@ CK_RV C_DecryptFinal(CK_SESSION_HANDLE hSession, unsigned char *pLast,
     if (!pulLastLen) return FHSM_RV_ARGUMENTS_BAD;
     if (aes_whole_msg_mech(op->mechanism))
         return cts_final(hSession, op, 0, pLast, pulLastLen);
+    if (op->mechanism == 0x00001088UL /* CKM_AES_CCM */)
+        return ccm_final(hSession, op, 0, pLast, pulLastLen);
     /* No multipart context : C_DecryptInit was called but no
      * C_DecryptUpdate ever created the cipher context. EVP_DecryptFinal_ex
      * on NULL segfaults (#125, pkcs11-check crash: test_mech_flags

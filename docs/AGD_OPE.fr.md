@@ -467,7 +467,7 @@ p11->C_EncryptInit(s, &mech, key);
 p11->C_Encrypt(s, plaintext, plen, ciphertext, &clen);
 ```
 
-`clen` en entrée est la capacité du buffer de sortie ; en sortie, c'est la longueur réelle du chiffré (longueur du clair + 16 pour le tag). Pour un traitement multipartes, utilisez `C_EncryptUpdate`/`C_EncryptFinal`.
+`clen` en entrée est la capacité du buffer de sortie ; en sortie, c'est la longueur réelle du chiffré (longueur du clair + 16 pour le tag). Pour un traitement multipartes, utilisez `C_EncryptUpdate`/`C_EncryptFinal`. Avec `CKM_AES_CCM`, tout le résultat sort de `C_EncryptFinal`, et `ulDataLen` doit être la longueur exacte du message : voir `docs/MECHANISMS.md`.
 
 ### 5.3 `C_Sign` (ECDSA-P-384 + SHA-384)
 

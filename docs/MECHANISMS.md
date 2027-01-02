@@ -49,6 +49,18 @@ at 8192 (reported by petrn, issue #15). It is now a bound on a heap
 allocation rather than the size of an array, and two orders of
 magnitude above anything the module is measured against.
 
+### AES-CCM in several parts
+
+`C_EncryptUpdate` and `C_DecryptUpdate` keep the parts and return no
+data; `C_EncryptFinal` or `C_DecryptFinal` returns all of it. A message
+is at most **16 MiB** this way, the MAC included on decryption. Longer is
+`CKR_DATA_LEN_RANGE` or `CKR_ENCRYPTED_DATA_LEN_RANGE`; `C_Encrypt` and
+`C_Decrypt` do not have this limit.
+
+The parts must add up to `ulDataLen`, as PKCS#11 v3.2 §6.13.4 requires.
+`C_Encrypt` and `C_Decrypt` do not read `ulDataLen`: they take the length
+of their input.
+
 ### AES-GMAC requires an IV
 
 `CKM_AES_GMAC` without a parameter block is
